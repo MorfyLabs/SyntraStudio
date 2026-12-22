@@ -180,6 +180,9 @@ def test_overlay_leaves_the_title_bar_free(qapp):  # noqa: F811
 
     during(lambda: dialogs.ask(w, "t", "x"), check)
     w.close()
+    # destruída pelo Qt, como no fixture ``host``: deixar para o coletor do Python derrubava o processo no CI
+    w.deleteLater()
+    qapp.processEvents()
 
 
 def test_name_and_text_prompts_are_inside_the_window(host):
