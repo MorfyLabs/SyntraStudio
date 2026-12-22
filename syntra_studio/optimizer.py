@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -15,6 +16,8 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .config import read_json, write_json
 
 log = logging.getLogger(__name__)
 
@@ -104,8 +107,23 @@ class CleanReport:
         return sum(i.files for i in self.items.values())
 
 
-def _walk_files(root: Path, pattern: str):
-    """Arquivos de ``root`` (sem seguir links). Rende (caminho, tamanho, última alteração)."""
+def _is_link(path) -> bool:
+    """Link simbólico ou junção NTFS: aponta para fora da pasta, nunca é percorrido (na dúvida, também não)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _walk_files(root: Path, pattern: str, dirs: list[str] | None = None):
+    """Arquivos de ``root`` (sem seguir links nem junções). Rende (caminho, tamanho, idade a partir de).
+
+    A data é a mais nova entre alteração e criação (no Windows): o que um instalador acabou de extrair guarda a
+    data de alteração original. ``dirs`` recebe as subpastas visitadas (pai sempre antes do filho).
+    """
+    if _is_link(root):
+        return
     stack = [root]
     while stack:
         folder = stack.pop()
@@ -118,10 +136,14 @@ def _walk_files(root: Path, pattern: str):
                 if e.is_symlink():
                     continue
                 if e.is_dir(follow_symlinks=False):
+                    if _is_link(e.path):
+                        continue
+                    if dirs is not None:
+                        dirs.append(e.path)
                     stack.append(Path(e.path))
                 elif pattern == "*" or Path(e.name).match(pattern):
                     st = e.stat(follow_symlinks=False)
-                    yield Path(e.path), st.st_size, st.st_mtime
+                    yield Path(e.path), st.st_size, max(st.st_mtime, st.st_ctime)
             except OSError:
                 continue
 
@@ -192,7 +214,8 @@ def clean(cat_ids, roots_of: Callable[[str], list[Path]] = category_roots, now: 
         for root in roots_of(cid):
             if not root.is_dir():
                 continue
-            for path, size, mtime in _walk_files(root, cat.pattern):
+            folders: list[str] = []
+            for path, size, mtime in _walk_files(root, cat.pattern, folders):
                 if max(0.0, now - mtime) < cat.min_age:
                     continue
                 try:
@@ -201,12 +224,11 @@ def clean(cat_ids, roots_of: Callable[[str], list[Path]] = category_roots, now: 
                     item.bytes += size
                 except OSError:
                     item.errors += 1
-            for folder, _dirs, _files in os.walk(root, topdown=False):  # pastas que ficaram vazias
-                if Path(folder) != root:
-                    try:
-                        os.rmdir(folder)
-                    except OSError:
-                        pass
+            for folder in reversed(folders):  # pastas que ficaram vazias (as de dentro primeiro)
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    pass
     return rep
 
 
@@ -440,7 +462,7 @@ class GameBooster:
 
     def __init__(self, get_cfg: Callable[[], dict], on_start: Callable[[str], None], on_done: Callable[[BoostReport], None],
                  name_of: Callable[[str], str] = lambda gid: gid,
-                 exclude: Callable[[], set[str]] = lambda: set()) -> None:
+                 exclude: Callable[[], set[str]] = lambda: set(), state_path: Path | None = None) -> None:
         self._get_cfg = get_cfg
         self._on_start = on_start
         self._on_done = on_done
@@ -449,6 +471,7 @@ class GameBooster:
         self._seen: set[str] | None = None
         self._busy = False
         self._restore: dict[str, bool] = {}
+        self._state_path = state_path  # o que ligar de volta, para o caso de o app cair com o jogo aberto
         self.last: BoostReport | None = None
 
     def tick(self, running: set[str]) -> None:
@@ -472,10 +495,33 @@ class GameBooster:
                          daemon=True).start()
         return True
 
+    def recover(self) -> None:
+        """Na abertura do app: liga de volta os atalhos que ficaram desligados numa sessão que caiu."""
+        if self._state_path is None:
+            return
+        saved = (read_json(self._state_path) or {}).get("restore")
+        if isinstance(saved, dict):
+            self._restore.update({k: bool(v) for k, v in saved.items() if k in ACCESS_KINDS})
+        self.restore_hotkeys()
+
     def restore_hotkeys(self) -> None:
+        if not self._restore:
+            return
         for kind, was in list(self._restore.items()):
-            set_hotkey(kind, was)
-        self._restore.clear()
+            if set_hotkey(kind, was):
+                del self._restore[kind]
+        self._persist()
+
+    def _persist(self) -> None:
+        if self._state_path is None:
+            return
+        try:
+            if self._restore:
+                write_json(self._state_path, {"restore": self._restore})
+            else:
+                self._state_path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("não salvou o estado das teclas: %s", exc)
 
     def _run(self, name: str, cfg: dict) -> None:
         t0 = time.monotonic()
@@ -494,6 +540,7 @@ class GameBooster:
                     now = hotkey_enabled(kind)
                     if now:
                         self._restore.setdefault(kind, True)
+                        self._persist()  # anota antes de desligar
                         rep.hotkeys_off = set_hotkey(kind, False) or rep.hotkeys_off
             time.sleep(max(0.0, 1.2 - (time.monotonic() - t0)))  # dá tempo de ler o "Otimizando…"
         except Exception:  # noqa: BLE001

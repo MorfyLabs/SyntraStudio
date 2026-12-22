@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 
 from .. import optimizer
+from ..config import config_dir
 from ..games import GAMES_BY_ID
 from .overlay_window import OverlayWindow
 
@@ -156,7 +157,8 @@ class BoostController(QObject):
         self.win = win
         self.notice = BoostNotice(win)
         self.booster = optimizer.GameBooster(lambda: win.prefs.optimizer, self.started.emit, self.finished.emit,
-                                             name_of=_game_name, exclude=self.playing)
+                                             name_of=_game_name, exclude=self.playing,
+                                             state_path=config_dir() / "teclas-modo-jogo.json")
         self.started.connect(self._started)
         self.finished.connect(self._finished)
 

@@ -878,7 +878,7 @@ class GameHero(QWidget):
         row.addWidget(self.cover, 0, Qt.AlignVCenter)
 
         col = QVBoxLayout()
-        col.setContentsMargins(24, 14, 18, 10)
+        col.setContentsMargins(16, 14, 8, 10)
         col.setSpacing(12)
         head = QHBoxLayout()
         head.setSpacing(16)
@@ -909,7 +909,7 @@ class GameHero(QWidget):
         row.addWidget(line)
 
         side = QVBoxLayout()
-        side.setContentsMargins(22, 8, 0, 8)
+        side.setContentsMargins(14, 8, 0, 8)
         side.setSpacing(8)
         self.sync = ToggleSwitch()
         self.sync.setAccessibleName("Sincronizar com o jogo")

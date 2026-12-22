@@ -202,6 +202,7 @@ class EffectEngine:
         self.paused = False  # PC suspendendo: nada pode reacender os LEDs
         self.test_color: RGB | None = None  # calibração: a mesma cor em todos, para comparar o tom
         # Identificar: dispositivo -> (aparelho, zona ou None, fim, ao terminar)
+        self._ended: list[Callable[[], None]] = []  # retornos de "Identificar" a rodar depois do quadro
         self.canvas = None  # Canvas compartilhado (efeito "canvas")
         self.game = None  # GameService: com um jogo aberto, a cena dele vai por cima do efeito
         self._gamed: set[str] = set()
@@ -221,6 +222,7 @@ class EffectEngine:
         if job is None:
             with self._tick_lock, self._lock:
                 self._jobs.pop(device.id, None)
+                self._blinks.pop(device.id, None)
             return
         with self._lock:
             self._jobs[device.id] = (device, job)
@@ -262,9 +264,22 @@ class EffectEngine:
 
     def tick(self) -> None:
         """Renderiza um quadro para todos os jobs (público para testes)."""
-        with self._tick_lock:
-            if not self.paused:
-                self._tick()
+        try:
+            with self._tick_lock:
+                if not self.paused:
+                    self._tick()
+        finally:  # fora do lock: o retorno de "Identificar" reaplica o aparelho, que pode chamar set_job(None)
+            self._run_ended()
+
+    def _run_ended(self) -> None:
+        ended, self._ended = self._ended, []
+        for cb in ended:
+            if self.paused:  # suspendendo: não reacende (o retorno da suspensão reaplica tudo)
+                break
+            try:
+                cb()
+            except Exception as exc:
+                log.warning("falha ao restaurar após identificar: %s", exc)
 
     def _tick(self) -> None:
         t = time.monotonic() - self._t0
@@ -277,13 +292,7 @@ class EffectEngine:
                 self._blinks.pop(k, None)
             self._dirty.update(ended)  # volta a enviar o efeito normal
             dirty, self._dirty = self._dirty, set()
-        for dev_id in ended:
-            cb = blinks[dev_id][3]
-            if cb:
-                try:
-                    cb()
-                except Exception as exc:
-                    log.warning("falha ao restaurar após identificar: %s", exc)
+        self._ended += [blinks[k][3] for k in ended if blinks[k][3]]
         for dev_id, (device, zone, until, _cb) in blinks.items():
             if until <= now:
                 continue

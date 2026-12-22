@@ -365,6 +365,7 @@ class RemoteLhmBackend:
         self._command = command or self.default_command()
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
+        self.generation = 0  # sobe a cada processo novo: quem comanda as fans precisa mandar tudo de novo
         self._start()
 
     @staticmethod
@@ -382,6 +383,7 @@ class RemoteLhmBackend:
         if not hello.get("ready"):
             self._kill()
             raise RuntimeError(hello.get("error") or "o processo dos sensores não iniciou")
+        self.generation += 1
 
     def _reply(self, timeout: float) -> dict:
         proc = self._proc
@@ -471,6 +473,12 @@ class FanService:
         self._touched: set[str] = set()
         self._applied: dict[str, float] = {}
         self._identify: dict[str, float] = {}  # controle -> até quando fica em 100%
+        self.recover_backoff = 5.0  # espera antes de recomeçar depois de várias leituras falhas (dobra até 5 min)
+        self._backoff = self.recover_backoff
+        self._resumed = threading.Event()
+        self._last_good: dict[str, Temp] = {}   # fonte de curva -> última leitura válida
+        self._missing: dict[str, int] = {}
+        self._failsafe_cause: frozenset = frozenset()
 
     def cadence(self, fans: list[FanChannel]) -> tuple[int, int]:
         """A cada quantas leituras atualizar (placa de vídeo, o resto). Sem ninguém olhando, só o que as curvas das
@@ -489,6 +497,41 @@ class FanService:
     def identify(self, control_id: str, seconds: float = 5.0) -> None:
         """Acelera a fan a 100% por alguns segundos para achá-la no gabinete."""
         self._identify[control_id] = time.monotonic() + seconds
+
+    def on_resume(self) -> None:
+        """PC voltou da suspensão: a placa pode ter esquecido os valores (quem limpa é a thread das fans)."""
+        self._resumed.set()
+
+    def _targets(self, cfg: dict, fans: list[FanChannel], temps: list[Temp], dt: float):
+        """``compute_targets`` tolerando até 2 leituras seguidas sem o sensor (temperatura alta age na hora)."""
+        limit = float(cfg.get("failsafe_temp", DEFAULT_FAILSAFE))
+        sources = set()
+        for f in fans:
+            s = fan_settings(cfg, f)
+            if s["mode"] == "curve":
+                sources.add(s["source"])
+        by_id = {t.id: t for t in temps}
+        for src in sources:
+            temp = by_id.get(src)
+            if temp is not None and temp.value is not None and temp.value > 0:
+                self._last_good[src], self._missing[src] = temp, 0
+                continue
+            self._missing[src] = self._missing.get(src, 0) + 1
+            if self._missing[src] <= 2 and src in self._last_good:
+                by_id[src] = self._last_good[src]
+        targets, failsafe = compute_targets(cfg, fans, list(by_id.values()), self._applied, dt)
+        causes = {}
+        for src in sources:
+            value = by_id[src].value if src in by_id else None
+            if value is None or value <= 0:
+                causes[(src, "sem leitura")] = value
+            elif value >= limit:
+                causes[(src, "temperatura alta")] = value
+        if frozenset(causes) != self._failsafe_cause:  # anota ao entrar e quando a causa muda
+            self._failsafe_cause = frozenset(causes)
+            for (src, why), value in causes.items():
+                log.warning("fans: modo de segurança (%s): sensor %s = %s (limite %g °C)", why, src, value, limit)
+        return targets, failsafe
 
     def identifying(self, control_id: str) -> bool:
         return self._identify.get(control_id, 0) > time.monotonic()
@@ -534,82 +577,112 @@ class FanService:
             with self._lock:
                 self._snap = Snapshot(available=False, error=str(exc), admin=admin)
             return
+        remote = isinstance(backend, RemoteLhmBackend)
+        self._backoff = self.recover_backoff
+        while True:
+            try:
+                self._control(backend, admin)
+            except Exception as exc:
+                log.exception("laço das fans falhou: %s", exc)
+                with self._lock:
+                    self._snap = Snapshot(False, f"falha na leitura: {exc}", admin)
+            finally:
+                self._release_fans(backend)
+            backend = None
+            while backend is None:  # recomeça com espera crescente: as curvas não podem ficar paradas para sempre
+                if self._stop.wait(self._backoff):
+                    return
+                self._backoff = min(self._backoff * 2, 300.0)
+                try:
+                    # o que rodava em processo separado não volta para dentro da interface
+                    backend = RemoteLhmBackend() if remote else self._make_backend()
+                except Exception as exc:
+                    log.warning("fans: não recomeçou: %s", exc)
+
+    def _release_fans(self, backend) -> None:
+        for cid in list(self._touched):  # nunca deixa uma fan presa num valor
+            try:
+                backend.set_default(cid)
+                self._touched.discard(cid)
+            except Exception:  # fica anotado: o próximo backend tenta de novo
+                pass
+        self._applied.clear()
+        try:
+            backend.close()
+        except Exception:
+            pass
+
+    def _control(self, backend, admin: bool) -> None:
         last = time.monotonic()
         first = True
         misses = 0
+        seen_generation = None
         prev_fans: list[FanChannel] = []
-        try:
-            while not self._stop.is_set():
-                now = time.monotonic()
-                dt, last = now - last, now
-                try:
-                    backend.gpu_every, backend.other_every = self.cadence(prev_fans)
-                    fans, temps = backend.read()
-                    rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
-                    known_rpm_ids = {sensor.id for sensor in rpm_sensors}
-                    # Algumas versões do LHM expõem RPM diretamente e outras também o associam
-                    # ao canal /control/. Une as fontes para não perder bomba/fan nem duplicar leituras.
-                    for fan in fans:
-                        if fan.rpm is None:
-                            continue
-                        sensor_id = fan.id.replace("/control/", "/fan/")
-                        if sensor_id not in known_rpm_ids:
-                            rpm_sensors.append(RpmSensor(sensor_id, fan.name, fan.hardware, fan.rpm))
-                            known_rpm_ids.add(sensor_id)
-                    misses = 0
-                except Exception as exc:  # leitura falhou uma vez: tenta de novo em vez de derrubar o controle
-                    misses += 1
-                    log.warning("leitura das fans falhou (%d/%d): %s", misses, MAX_READ_MISSES, exc)
-                    if misses >= MAX_READ_MISSES:
-                        raise
-                    self._stop.wait(self.interval)
-                    continue
-                prev_fans = fans
-                if first:
-                    first = False
-                    log.info("fans: %s (administrador: %s)", [f.name for f in fans] or "nenhuma", admin)
-                cfg = self.config.fans or {}
-                targets, failsafe = compute_targets(cfg, fans, temps, self._applied, dt)
-                for cid, until in list(self._identify.items()):
-                    if until > now:
-                        targets[cid] = 100.0
-                    else:
-                        self._identify.pop(cid, None)
-                for f in fans:
-                    t = targets.get(f.id)
-                    try:
-                        if t is None:
-                            if f.id in self._touched:  # voltou para automático
-                                backend.set_default(f.id)
-                                self._touched.discard(f.id)
-                                self._applied.pop(f.id, None)
-                        elif self._applied.get(f.id) != t:
-                            backend.set_percent(f.id, t)
-                            self._touched.add(f.id)
-                            self._applied[f.id] = t
-                    except Exception as exc:
-                        log.warning("falha ao ajustar %s: %s", f.name, exc)
-                if failsafe:
-                    log.warning("fans: modo de segurança (temperatura alta ou sensor sem leitura)")
-                with self._lock:
-                    self._snap = Snapshot(
-                        available=True, admin=admin, fans=fans, temps=temps, failsafe=failsafe,
-                        targets={k: v for k, v in targets.items() if v is not None},
-                        rpm_sensors=rpm_sensors, metrics=list(getattr(backend, "metrics", [])),
-                    )
-                self._stop.wait(self.interval)
-        except Exception as exc:
-            log.exception("laço das fans falhou: %s", exc)
-            with self._lock:
-                self._snap = Snapshot(False, f"falha na leitura: {exc}", admin)
-        finally:
-            for cid in list(self._touched):  # nunca deixa uma fan presa num valor
-                try:
-                    backend.set_default(cid)
-                except Exception:
-                    pass
-            self._touched.clear()
+        self._last_good.clear()
+        self._missing.clear()
+        while not self._stop.is_set():
+            now = time.monotonic()
+            dt, last = now - last, now
             try:
-                backend.close()
-            except Exception:
-                pass
+                backend.gpu_every, backend.other_every = self.cadence(prev_fans)
+                fans, temps = backend.read()
+                rpm_sensors = list(getattr(backend, "rpm_sensors", ()) or ())
+                known_rpm_ids = {sensor.id for sensor in rpm_sensors}
+                # Algumas versões do LHM expõem RPM diretamente e outras também o associam
+                # ao canal /control/. Une as fontes para não perder bomba/fan nem duplicar leituras.
+                for fan in fans:
+                    if fan.rpm is None:
+                        continue
+                    sensor_id = fan.id.replace("/control/", "/fan/")
+                    if sensor_id not in known_rpm_ids:
+                        rpm_sensors.append(RpmSensor(sensor_id, fan.name, fan.hardware, fan.rpm))
+                        known_rpm_ids.add(sensor_id)
+                misses = 0
+            except Exception as exc:  # leitura falhou uma vez: tenta de novo em vez de derrubar o controle
+                misses += 1
+                log.warning("leitura das fans falhou (%d/%d): %s", misses, MAX_READ_MISSES, exc)
+                if misses >= MAX_READ_MISSES:
+                    raise
+                self._stop.wait(self.interval)
+                continue
+            prev_fans = fans
+            if first:
+                first = False
+                log.info("fans: %s (administrador: %s)", [f.name for f in fans] or "nenhuma", admin)
+            cfg = self.config.fans or {}
+            generation = getattr(backend, "generation", 0)
+            if self._resumed.is_set():
+                self._resumed.clear()
+                self._applied.clear()
+                self._last_good.clear()
+            elif generation != seen_generation:  # o processo dos sensores reiniciou: manda tudo de novo
+                self._applied.clear()
+            seen_generation = generation
+            targets, failsafe = self._targets(cfg, fans, temps, dt)
+            for cid, until in list(self._identify.items()):
+                if until > now:
+                    targets[cid] = 100.0
+                else:
+                    self._identify.pop(cid, None)
+            for f in fans:
+                t = targets.get(f.id)
+                try:
+                    if t is None:
+                        if f.id in self._touched:  # voltou para automático
+                            backend.set_default(f.id)
+                            self._touched.discard(f.id)
+                            self._applied.pop(f.id, None)
+                    elif self._applied.get(f.id) != t:
+                        backend.set_percent(f.id, t)
+                        self._touched.add(f.id)
+                        self._applied[f.id] = t
+                except Exception as exc:
+                    log.warning("falha ao ajustar %s: %s", f.name, exc)
+            with self._lock:
+                self._snap = Snapshot(
+                    available=True, admin=admin, fans=fans, temps=temps, failsafe=failsafe,
+                    targets={k: v for k, v in targets.items() if v is not None},
+                    rpm_sensors=rpm_sensors, metrics=list(getattr(backend, "metrics", [])),
+                )
+            self._backoff = self.recover_backoff  # só uma volta completa zera a espera
+            self._stop.wait(self.interval)

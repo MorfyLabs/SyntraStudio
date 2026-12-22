@@ -27,6 +27,19 @@ ALARMS = [("fps", "FPS abaixo de", 1, 500), ("gpu_temp", "GPU acima de (°C)", 3
 
 
 class OverlayPage(QWidget):
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        """Janela estreita: as cores vão em 4 colunas (com 5 a página passava da largura)."""
+        super().resizeEvent(ev)
+        cols = 5 if self.width() >= 1100 else 4
+        grid = getattr(self, "_color_grid", None)
+        if grid is None or cols == self._color_cols:
+            return
+        self._color_cols = cols
+        for cell in self._color_cells:
+            grid.removeItem(cell)
+        for n, cell in enumerate(self._color_cells):
+            grid.addLayout(cell, n // cols, n % cols)
+
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
@@ -120,6 +133,7 @@ class OverlayPage(QWidget):
         cg = QGridLayout()
         cg.setHorizontalSpacing(14)
         self.color_btns: dict[str, ColorButton] = {}
+        self._color_cells: list[QHBoxLayout] = []
         for i, (key, name) in enumerate(COLOR_NAMES):
             b = ColorButton(cfg["colors"][key], f"Cor: {name}", lambda: win.prefs.recent_colors, lambda: win.palette)
             b.committed.connect(lambda c, key=key: self._color(key, c))
@@ -130,6 +144,8 @@ class OverlayPage(QWidget):
             cell.addStretch()
             cg.addLayout(cell, i // 5, i % 5)
             self.color_btns[key] = b
+            self._color_cells.append(cell)
+        self._color_grid, self._color_cols = cg, 5
         al.addLayout(cg)
         lay.addWidget(asec)
 

@@ -393,7 +393,7 @@ class Round5Page(QWidget):
             self._display_box.setDirection(direction)
             self.side_panel.setMaximumWidth(16777215 if narrow else 440)
         # Editor de widgets: a lista passa para cima das propriedades quando falta largura.
-        body_narrow = self.width() < 820
+        body_narrow = self.width() < 1150
         body_direction = QBoxLayout.TopToBottom if body_narrow else QBoxLayout.LeftToRight
         if self._layout_body.direction() != body_direction:
             self._layout_body.setDirection(body_direction)
@@ -1494,10 +1494,9 @@ class Round5Page(QWidget):
         cfg = self._round5_config()
         current = None if as_new else model.get_theme(cfg, self.active_theme_id())
         if current is None and name is None:
-            from PySide6.QtWidgets import QInputDialog
 
-            name, ok = QInputDialog.getText(self, "Salvar perfil do WC", "Nome do perfil:",
-                                            text=f"Perfil {len(model.themes(cfg)) + 1}")
+            name, ok = dialogs.get_text(self, "Salvar perfil do WC", "Nome do perfil:",
+                                            f"Perfil {len(model.themes(cfg)) + 1}")
             if not ok:
                 return None
         self.canvas.persist()
@@ -1668,13 +1667,12 @@ class Round5Page(QWidget):
             self.tabs.setCurrentWidget(self.layout_tab)
 
     def _rename_selected_theme(self) -> None:
-        from PySide6.QtWidgets import QInputDialog
 
         cfg = self._round5_config()
         theme = model.get_theme(cfg, self._selected_theme_id())
         if theme is None:
             return
-        name, ok = QInputDialog.getText(self, "Renomear perfil", "Nome do perfil:", text=theme["name"])
+        name, ok = dialogs.get_text(self, "Renomear perfil", "Nome do perfil:", theme["name"])
         if ok and name.strip():
             theme["name"] = name.strip()
             self.win.manager.save()

@@ -22,6 +22,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from . import gamepad as gp
+from .config import write_json
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,17 @@ def _state_file() -> Path:
     return config_dir() / "hidhide.json"
 
 
+def _unhide(items: list[str]) -> list[str]:
+    """Mostra os aparelhos de novo; devolve os que o HidHide não conseguiu mostrar."""
+    left = []
+    for inst in items:
+        ok, msg = hidhide_cli("--dev-unhide", inst)
+        if not ok:
+            left.append(inst)
+            log.warning("HidHide não mostrou %s de novo: %s", inst, msg)
+    return left
+
+
 def _load_hidden() -> list[str]:
     try:
         data = json.loads(_state_file().read_text(encoding="utf-8"))
@@ -76,8 +88,7 @@ def _load_hidden() -> list[str]:
 
 def _save_hidden(items: list[str]) -> None:
     try:
-        _state_file().parent.mkdir(parents=True, exist_ok=True)
-        _state_file().write_text(json.dumps({"hidden": sorted(set(items))}, indent=2), encoding="utf-8")
+        write_json(_state_file(), {"hidden": sorted(set(items))})
     except OSError as exc:
         log.warning("não salvou a lista do HidHide: %s", exc)
 
@@ -85,11 +96,10 @@ def _save_hidden(items: list[str]) -> None:
 def restore_hidden() -> None:
     """Mostra de novo tudo o que o Syntra escondeu (abertura, correção desligada, saída)."""
     items = _load_hidden()
-    for inst in items:
-        hidhide_cli("--dev-unhide", inst)
-    if items:
-        log.info("HidHide: %d aparelho(s) mostrados de novo", len(items))
-    _save_hidden([])
+    left = _unhide(items)
+    if len(items) > len(left):
+        log.info("HidHide: %d aparelho(s) mostrados de novo", len(items) - len(left))
+    _save_hidden(left)  # o que falhou fica anotado para a próxima vez
 
 
 # ---------------------------------------------------------------------------------------------- ViGEm
@@ -256,10 +266,8 @@ class VirtualPads:
             except OSError as exc:
                 log.warning("removendo controle virtual: %s", exc)
             if t.hidden:
-                left = [x for x in _load_hidden() if x not in t.hidden]
-                for inst in t.hidden:
-                    hidhide_cli("--dev-unhide", inst)
-                _save_hidden(left)
+                failed = _unhide(t.hidden)
+                _save_hidden([x for x in _load_hidden() if x not in t.hidden or x in failed])
             log.info("controle virtual de %s removido", pad_id)
 
     def close(self) -> None:

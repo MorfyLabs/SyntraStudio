@@ -295,7 +295,11 @@ class Manager:
 
     def identify(self, device: Device, zone: int | None = None, seconds: float = 3.0) -> None:
         """Pisca o dispositivo (ou uma zona) em branco; depois reaplica o que estava."""
-        self.engine.blink(device, zone, seconds, on_done=lambda: self.apply(device))
+        def restore() -> None:
+            if any(d is device for d in self.devices):  # uma nova busca pode ter trocado o aparelho
+                self.apply(device)
+
+        self.engine.blink(device, zone, seconds, on_done=restore)
         self.engine.start()
 
     def apply_all(self) -> None:
@@ -335,7 +339,15 @@ class Manager:
                 log.warning("falha ao apagar %s para suspender: %s", d.name, exc)
 
     def resume(self) -> None:
+        for d in self.devices:  # o aparelho pode ter voltado ao efeito próprio: manda modo e cores de novo
+            d.invalidate()
         self.engine.resume()
+        self.apply_all()
+
+    def reapply(self) -> None:
+        """Segunda tentativa depois de acordar (USB e SMBus podem demorar)."""
+        for d in self.devices:
+            d.invalidate()
         self.apply_all()
 
     def save(self) -> None:

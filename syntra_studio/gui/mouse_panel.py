@@ -11,14 +11,14 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QListWidget,
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from . import dialogs
 from .. import config, mouse_hid, mouse_mem, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .pages import section
-from .widgets import ChipGroup, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
+from .widgets import ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
 
 NOTE = ("O Syntra grava no mouse só o <b>DPI</b> (valor, cor e quantos estágios ficam ligados), e só quando você aperta "
         "<b>Gravar no mouse</b>. Luz, botões, polling e macros ficam como rascunho até eu confirmar onde cada um fica na memória. "
@@ -165,7 +165,7 @@ class MousePanel(QWidget):
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
         bl.addWidget(self.profile_chips)
-        row = QHBoxLayout()
+        row = FlowLayout(spacing=8)
         self.write_btn = button("Gravar no mouse", "primary")
         self.write_btn.setEnabled(False)
         self.write_btn.setToolTip("Grava só o DPI. Pede confirmação, grava bloco a bloco e relê o mouse para conferir.")
@@ -184,7 +184,6 @@ class MousePanel(QWidget):
         self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
         for b in (self.write_btn, self.restore_btn, self.battery_btn, self.diag_read, self.diag_list, self.diag_copy):
             row.addWidget(b)
-        row.addStretch(1)
         bl.addLayout(row)
         self.diag_out = QPlainTextEdit()
         self.diag_out.setReadOnly(True)
@@ -212,7 +211,7 @@ class MousePanel(QWidget):
         self._changed()
 
     def _rename(self) -> None:
-        name, ok = QInputDialog.getText(self, "Renomear perfil", "Nome do perfil:", text=self.prof.name)
+        name, ok = dialogs.get_text(self, "Renomear perfil", "Nome do perfil:", self.prof.name)
         if ok and name.strip():
             self.prof.name = name.strip()[:40]
             self.profile_chips.buttons[str(self.draft.active)].setText(self.prof.name)
@@ -555,7 +554,7 @@ class MousePanel(QWidget):
         m = self._cur_macro()
         if not m:
             return
-        name, ok = QInputDialog.getText(self, "Renomear macro", "Nome do macro:", text=m.name)
+        name, ok = dialogs.get_text(self, "Renomear macro", "Nome do macro:", m.name)
         if ok and name.strip():
             m.name = name.strip()[:40]
             self._fill_macro_list(self.macro_list.currentRow())

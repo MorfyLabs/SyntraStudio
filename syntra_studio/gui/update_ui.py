@@ -7,27 +7,26 @@ import threading
 import webbrowser
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .. import updater
+from .dialogs import Dialog
 from .home_page import Bar
 from .widgets import label
 
 log = logging.getLogger(__name__)
 
 
-class _DownloadDialog(QDialog):
-    """Janela de progresso no visual do app (barra em degradê, sem botão: o download é curto)."""
+class _DownloadDialog(Dialog):
+    """Progresso no visual do app, dentro da janela (sem botão e o Esc não fecha: o download é curto)."""
+
+    card_width = 380
+    dismissable = False
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Syntra Studio")
-        self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-        self.setWindowFlag(Qt.WindowCloseButtonHint, False)
-        self.setModal(True)
-        self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
         self.title = label("Baixando atualização", "h2")
         self.note = label("0%", "muted", wrap=True)

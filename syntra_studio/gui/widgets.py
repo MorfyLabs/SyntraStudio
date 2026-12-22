@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -9,7 +11,7 @@ from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QBoxLayout, 
     QAbstractButton, QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout, QLineEdit,
     QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -668,6 +670,39 @@ class FlowLayout(QLayout):
 
 
 # =========================================================== contador de LEDs
+class AdaptiveRow(QWidget):
+    """Blocos lado a lado; quando não cabem na largura, um embaixo do outro."""
+
+    def __init__(self, spacing: int = 18) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.box = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setSpacing(spacing)
+
+    def add(self, w: QWidget, stretch: int = 0) -> None:
+        self.box.addWidget(w, stretch)
+
+    def _widths(self) -> list[int]:
+        items = [self.box.itemAt(i).widget() for i in range(self.box.count())]
+        return [max(w.minimumWidth(), w.minimumSizeHint().width()) for w in items if w and not w.isHidden()]
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - a largura mínima é a do bloco mais largo, não a soma
+        return QSize(max(self._widths(), default=0), self.box.minimumSize().height())
+
+    def _adapt(self) -> None:
+        widths = self._widths()
+        need = sum(widths) + self.box.spacing() * max(0, len(widths) - 1)
+        way = QBoxLayout.LeftToRight if self.width() >= need else QBoxLayout.TopToBottom
+        if way != self.box.direction():
+            self.box.setDirection(way)
+            self.updateGeometry()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        self._adapt()
+
+
 class Stepper(QWidget):
     """Número com botões − e + (o QSpinBox do Qt desenha mal as setas com estilo próprio)."""
 
@@ -989,6 +1024,14 @@ class SegmentedTabs(QWidget, ThemedWidget):
         g.end()
 
 
+def _breakable(text: str, size: int = 28) -> str:
+    """Caminhos e outros textos sem espaço ganham pontos de quebra invisíveis (o QLabel não quebra palavra)."""
+    def split(m) -> str:
+        parts = re.split(r"(?<=[\\/_.\-])", m.group(0))
+        return "\u200b".join("\u200b".join(p[i:i + size] for i in range(0, len(p), size)) for p in parts)
+    return re.sub(r"\S{%d,}" % (size + 1), split, text)
+
+
 class Toast(QLabel):
     """Mensagem curta no rodapé (sucesso, falha parcial, erro)."""
 
@@ -1013,6 +1056,7 @@ class Toast(QLabel):
     def show_message(self, text: str, kind: str = "info", ms: int = 3000) -> None:
         self.setProperty("kind", kind)
         repolish(self)
+        text = _breakable(text)
         self.setText(text)
         limit = min(560, self.parentWidget().width() - 48)
         self.setFixedWidth(max(120, min(limit, self.fontMetrics().horizontalAdvance(text) + 64)))  # uma linha, se couber

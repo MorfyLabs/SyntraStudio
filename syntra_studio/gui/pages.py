@@ -9,13 +9,14 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from .. import __version__, autostart, canvas_fx, elevation, updater
 from ..config import DeviceSettings
 from ..devices.base import Device
+from .dialogs import NameDialog
 from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
@@ -128,47 +129,6 @@ def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list
 def confirm(parent: QWidget, title: str, text: str, ok: str) -> bool:
     from .dialogs import ask
     return ask(parent, title, text, ok)
-
-
-class NameDialog(QDialog):
-    def __init__(self, parent: QWidget, title: str, prompt: str, value: str, ok: str) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(380)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(8)
-        lay.addWidget(label(title, "h2"))
-        lay.addWidget(label(prompt, "muted", wrap=True))
-        self.edit = QLineEdit(value)
-        self.edit.setMaxLength(40)
-        self.edit.setAccessibleName(prompt)
-        lay.addWidget(self.edit)
-        self.err = label("", "error")
-        lay.addWidget(self.err)
-        row = QHBoxLayout()
-        row.addStretch()
-        c = button("Cancelar", "quiet")
-        c.clicked.connect(self.reject)
-        s = button(ok, "primary")
-        s.setDefault(True)
-        s.clicked.connect(self._ok)
-        self.edit.returnPressed.connect(self._ok)
-        row.addWidget(c)
-        row.addWidget(s)
-        lay.addLayout(row)
-
-    def _ok(self) -> None:
-        if not self.edit.text().strip():
-            self.err.setText("Digite um nome.")
-            return
-        self.accept()
-
-    @classmethod
-    def ask(cls, parent, title, prompt, value="", ok="Salvar") -> str | None:
-        d = cls(parent, title, prompt, value, ok)
-        d.edit.selectAll()
-        return d.edit.text().strip() if d.exec() else None
 
 
 class _ClickCard(QFrame):
@@ -682,6 +642,7 @@ class DevicePage(QWidget):
         menu.addAction("Usar o ícone automático", lambda: self._set_icon(None))
         self.icon_btn.setMenu(menu)
         self.title = QLineEdit(win.device_name(d))
+        self.title.setCursorPosition(0)  # nome comprido aparece do começo
         self.title.setObjectName("title")
         self.title.setPlaceholderText(d.name)
         self.title.setAccessibleName("Nome do dispositivo")
@@ -1013,6 +974,7 @@ class DevicePage(QWidget):
         name = self.title.text().strip()
         if not name:
             self.title.setText(self.device.name)
+        self.title.setCursorPosition(0)
         self.win.prefs.set_device(self.device.id, name=None if name in ("", self.device.name) else name)
         self.win.save_prefs()
         self.win.device_meta_changed()

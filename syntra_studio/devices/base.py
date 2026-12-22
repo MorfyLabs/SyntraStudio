@@ -90,6 +90,9 @@ class Device(ABC):
     def resize_zones(self, sizes: dict[int, int]) -> None:
         raise NotImplementedError
 
+    def invalidate(self) -> None:
+        """Esquece o que já foi enviado (depois de suspender, o aparelho não guarda mais)."""
+
     def on_software_mode(self) -> None:
         """Chamado quando o app passa a controlar os LEDs diretamente."""
 

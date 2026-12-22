@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -27,6 +30,85 @@ def config_dir() -> Path:
     return new
 
 
+log = logging.getLogger(__name__)
+
+
+# ------------------------------------------------------------------- arquivos JSON (config, perfis, estado)
+_write_lock = threading.RLock()  # duas threads salvando ao mesmo tempo davam PermissionError no .tmp
+_protected: set[str] = set()     # existem mas não deu para ler nem copiar: não podem ser sobrescritos
+
+
+def backup_bad(path: Path) -> bool:
+    """Copia um arquivo estragado (sem apagar cópias anteriores) antes de o app seguir com o padrão."""
+    try:
+        content = path.read_bytes()
+        if any(old.read_bytes() == content for old in path.parent.glob(f"{path.stem}.corrompido-*{path.suffix}")):
+            return True  # o mesmo arquivo estragado já foi guardado numa abertura anterior
+    except OSError as exc:
+        log.warning("não copiou %s: %s", path, exc)
+        return False
+    base = f"{path.stem}.corrompido-{time.strftime('%Y%m%d-%H%M%S')}"
+    target, n = path.with_name(base + path.suffix), 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{base}-{n}{path.suffix}")
+    try:
+        target.write_bytes(content)
+    except OSError as exc:
+        log.warning("não copiou %s: %s", path, exc)
+        return False
+    log.warning("%s com formato inválido: cópia guardada em %s", path.name, target.name)
+    return True
+
+
+def read_json(path: Path, expect: type = dict):
+    """Conteúdo do arquivo, ou ``None`` se não existe ou está estragado (aí fica uma cópia)."""
+    for attempt in range(3):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except FileNotFoundError:
+            return None
+        except ValueError as exc:
+            log.warning("não foi possível ler %s: %s", path, exc)
+            backup_bad(path)
+            return None
+        except OSError as exc:  # antivírus ou outro programa segurando o arquivo
+            if attempt < 2:
+                time.sleep(0.1)
+                continue
+            log.warning("não foi possível ler %s: %s", path, exc)
+            if not backup_bad(path):
+                _protected.add(str(path))
+            return None
+    if not isinstance(data, expect):
+        backup_bad(path)
+        return None
+    return data
+
+
+def write_json(path: Path, data, ensure_ascii: bool = True) -> None:
+    """Grava inteiro ou nada: arquivo temporário, ``fsync`` e troca."""
+    with _write_lock:
+        if str(path) in _protected:
+            log.warning("%s não foi salvo: não deu para ler o que está no disco", path.name)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=ensure_ascii))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # o Windows recusa enquanto alguém está lendo o destino
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+
+
 @dataclass
 class DeviceSettings:
     mode: str = "static"           # id do efeito (software "sw:*" ou hardware "hw:*")
@@ -45,6 +127,48 @@ class DeviceSettings:
     released: bool = False
     # Camadas por cima do efeito (teclado): [{"type": "reactive"|"ripple", "color": "#fff", "duration": 0.6}]
     layers: list[dict] = field(default_factory=list)
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _strings(v) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+_FIELD_CHECKS = {
+    "mode": lambda v: isinstance(v, str), "colors": _strings, "speed": _number, "brightness": _number,
+    "direction": lambda v: isinstance(v, int), "custom": _strings, "palette": _strings,
+    "color_slot": lambda v: isinstance(v, int), "zones": lambda v: isinstance(v, dict),
+    "released": lambda v: isinstance(v, (bool, int)),
+    "layers": lambda v: isinstance(v, list) and all(isinstance(x, dict) for x in v),
+}
+
+
+def settings_from(d) -> tuple[DeviceSettings, bool]:
+    """``DeviceSettings`` a partir do JSON; o segundo valor é falso se algo de formato errado foi descartado."""
+    if not isinstance(d, dict):
+        return DeviceSettings(), False
+    ok, out = True, {}
+    for key, value in d.items():
+        check = _FIELD_CHECKS.get(key)
+        if check is None:
+            continue
+        if check(value):
+            out[key] = value
+        else:
+            ok = False
+    if "zones" in out:
+        zones = {}
+        for key, zone in out["zones"].items():
+            if not isinstance(zone, dict):
+                ok = False
+                continue
+            zones[key] = {k: v for k, v in zone.items() if k not in _FIELD_CHECKS or _FIELD_CHECKS[k](v)}
+            ok = ok and len(zones[key]) == len(zone)
+        out["zones"] = zones
+    return DeviceSettings(**out), ok
 
 
 @dataclass
@@ -87,45 +211,81 @@ class Config:
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
         path = path or config_dir() / "config.json"
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        raw = read_json(path)
+        if raw is None:
             return cls()
-        known = DeviceSettings.__dataclass_fields__
-        def ds(d: dict) -> DeviceSettings:
-            return DeviceSettings(**{k: v for k, v in d.items() if k in known})
-        return cls(
+        bad: list[str] = []
+
+        def section(key: str) -> dict:
+            value = raw.get(key)
+            if isinstance(value, dict):
+                return value
+            if value is not None:
+                bad.append(key)
+            return {}
+
+        def entries(key: str, convert) -> dict:
+            out = {}
+            for k, v in section(key).items():
+                try:
+                    out[str(k)] = convert(v)
+                except (TypeError, ValueError):
+                    bad.append(key)
+            return out
+
+        def int_list(v) -> list[int]:
+            if not isinstance(v, list):
+                raise TypeError
+            return [int(x) for x in v]
+
+        def number(v) -> int:
+            if not isinstance(v, int):
+                raise TypeError
+            return v
+
+        def gains(v) -> list[float]:
+            if not (isinstance(v, list) and len(v) == 3 and all(_number(x) for x in v)):
+                raise TypeError
+            return [max(0.0, min(1.0, float(x))) for x in v]
+
+        def device(v) -> DeviceSettings:
+            settings, ok = settings_from(v)
+            if not ok:
+                bad.append("devices")
+            return settings
+
+        global_settings, ok = settings_from(raw.get("global_settings", {}))
+        if not ok:
+            bad.append("global_settings")
+        config = cls(
             sync_all=bool(raw.get("sync_all", False)),
             check_updates=bool(raw.get("check_updates", True)),
             skipped_version=str(raw.get("skipped_version", "")),
-            zone_sizes={k: [int(x) for x in v]
-                        for k, v in {**raw.get("nollie_led_counts", {}), **raw.get("zone_sizes", {})}.items()},
+            zone_sizes={**entries("nollie_led_counts", int_list), **entries("zone_sizes", int_list)},
             openrgb_enabled=bool(raw.get("openrgb_enabled", True)),
-            devices={k: ds(v) for k, v in raw.get("devices", {}).items()},
-            global_settings=ds(raw.get("global_settings", {})),
-            fans=raw.get("fans") if isinstance(raw.get("fans"), dict) else {},
-            isengard=raw.get("isengard") if isinstance(raw.get("isengard"), dict) else {},
-            round5=raw.get("round5") if isinstance(raw.get("round5"), dict) else {},
-            canvas=raw.get("canvas") if isinstance(raw.get("canvas"), dict) else {},
-            games=raw.get("games") if isinstance(raw.get("games"), dict) else {},
-            overlay=raw.get("overlay") if isinstance(raw.get("overlay"), dict) else {},
-            keyboard=raw.get("keyboard") if isinstance(raw.get("keyboard"), dict) else {},
+            devices=entries("devices", device),
+            global_settings=global_settings,
+            fans=section("fans"),
+            isengard=section("isengard"),
+            round5=section("round5"),
+            canvas=section("canvas"),
+            games=section("games"),
+            overlay=section("overlay"),
+            keyboard=section("keyboard"),
             icue_enabled=bool(raw.get("icue_enabled", False)),
-            zone_order={k: [int(x) for x in v] for k, v in (raw.get("zone_order") or {}).items()
-                        if isinstance(v, list)},
+            zone_order=entries("zone_order", int_list),
             ucal_enabled=bool(raw.get("ucal_enabled", False)),
-            ucal_map={str(k): int(v) for k, v in (raw.get("ucal_map") or {}).items() if isinstance(v, int)},
-            calibration={str(k): [max(0.0, min(1.0, float(x))) for x in v]
-                         for k, v in (raw.get("calibration") or {}).items()
-                         if isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) for x in v)},
+            ucal_map=entries("ucal_map", number),
+            calibration=entries("calibration", gains),
         )
+        if bad:
+            log.warning("config.json: partes inválidas descartadas (%s)", ", ".join(sorted(set(bad))))
+            backup_bad(path)
+        return config
 
     def save(self, path: Path | None = None) -> None:
-        path = path or config_dir() / "config.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
-        tmp.replace(path)
+        with _write_lock:
+            write_json(path or config_dir() / "config.json", asdict(self))
 
     def settings_for(self, device_id: str) -> DeviceSettings:
         if self.sync_all:

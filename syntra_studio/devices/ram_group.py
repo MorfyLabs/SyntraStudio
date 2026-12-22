@@ -53,6 +53,10 @@ class RamGroup(Device):
         for stick in self.sticks:
             stick.apply_hardware_effect(effect_id, colors, speed=speed, direction=direction)
 
+    def invalidate(self) -> None:
+        for stick in self.sticks:
+            stick.invalidate()
+
     def on_software_mode(self) -> None:
         for stick in self.sticks:
             stick.on_software_mode()

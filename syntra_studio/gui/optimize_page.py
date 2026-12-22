@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,8 @@ from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
+
+log = logging.getLogger(__name__)
 
 
 class Sweep(QWidget, ThemedWidget):
@@ -79,6 +82,7 @@ class _Jobs(QObject):
     scanned = Signal(object)
     cleaned = Signal(object)
     ram = Signal(object)
+    failed = Signal(str)
 
 
 class OptimizePage(QWidget):
@@ -91,7 +95,8 @@ class OptimizePage(QWidget):
         self._jobs.scanned.connect(self._scanned)
         self._jobs.cleaned.connect(self._cleaned)
         self._jobs.ram.connect(self._ram_done)
-        self._busy = False
+        self._jobs.failed.connect(self._failed)
+        self._busy: str | bool = False  # "manual" (tarefa daqui) ou "boost" (Otimizar agora)
 
         self.now = button("Otimizar agora", "primary")
         self.now.setToolTip("Faz o mesmo que o modo jogo: limpa os temporários e libera a memória RAM.")
@@ -251,8 +256,9 @@ class OptimizePage(QWidget):
         self._show_last(rep)
         self._update_ram()
         self._sync_hotkeys()
-        self._busy = False
-        self._busy_ui(False)
+        if self._busy != "manual":  # uma otimização automática não encerra a análise/limpeza em andamento
+            self._busy = False
+            self._busy_ui(False)
 
     def _show_last(self, rep) -> None:
         if rep is None:
@@ -272,13 +278,33 @@ class OptimizePage(QWidget):
         if self._busy:
             return
         if self.win.boost.run_now():
-            self._busy = True
+            self._busy = "boost"
             self._busy_ui(True)
 
     def _run(self, work, signal) -> None:
-        self._busy = True
+        self._busy = "manual"
         self._busy_ui(True)
-        threading.Thread(target=lambda: signal.emit(work()), name="otimizacao", daemon=True).start()
+
+        def job() -> None:
+            try:
+                result = work()
+            except Exception as exc:  # sem isto a aba ficava travada em "Analisando…"
+                log.exception("falha na otimização")
+                self._jobs.failed.emit(str(exc))
+                return
+            signal.emit(result)
+
+        threading.Thread(target=job, name="otimizacao", daemon=True).start()
+
+    def _failed(self, msg: str) -> None:
+        self._busy = False
+        self._busy_ui(False)
+        self._clean_text = ""
+        for lbl in self.sizes.values():
+            lbl.setText("")
+        self.total.setText("")
+        self.ram_result.setText("")
+        self.win.toast(f"A tarefa falhou: {msg}"[:160], "error")
 
     def _free_ram(self) -> None:
         if self._busy:
@@ -336,6 +362,8 @@ class OptimizePage(QWidget):
         if not confirm(self.win, "Limpar arquivos",
                        f"Vai apagar: {names}.\n\nIsso não pode ser desfeito. Arquivos em uso são ignorados.", "Limpar"):
             return
+        if self._busy:  # outra tarefa começou enquanto a pergunta estava aberta
+            return
         self.total.setText("Limpando…")
         self.clean_sweep.run(True)
         self._run(lambda: optimizer.clean(chosen), self._jobs.cleaned)
@@ -355,6 +383,7 @@ class OptimizePage(QWidget):
         self._rescan()  # mostra o que realmente sobrou (arquivo em uso, lixeira que o Windows não esvaziou)
 
     def _rescan(self) -> None:
+        self.clean_sweep.run(True)
         self._run(lambda: optimizer.scan(list(optimizer.CATEGORY_IDS)), self._jobs.scanned)
 
     # -- teclas de aderência --------------------------------------------------------

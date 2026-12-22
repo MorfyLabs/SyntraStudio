@@ -15,7 +15,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..config import DeviceSettings, config_dir
+from ..config import DeviceSettings, backup_bad, config_dir, read_json, settings_from, write_json
 
 log = logging.getLogger(__name__)
 
@@ -24,20 +24,7 @@ MAX_RECENT = 8
 
 
 def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
-
-
-def _read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        log.warning("não foi possível ler %s: %s", path, exc)
-        return None
+    write_json(path, data, ensure_ascii=False)
 
 
 def _hex(value) -> str | None:
@@ -67,9 +54,13 @@ class UiPrefs:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "UiPrefs":
-        raw = _read_json(path or config_dir() / "ui.json") or {}
-        if not isinstance(raw, dict):
-            raw = {}
+        path = path or config_dir() / "ui.json"
+        raw = read_json(path) or {}
+        wrong = [k for k, kind in (("recent_colors", list), ("all_excluded", list), ("devices", dict),
+                                   ("optimizer", dict)) if raw.get(k) is not None and not isinstance(raw[k], kind)]
+        if wrong:
+            backup_bad(path)
+            raw = {k: v for k, v in raw.items() if k not in wrong}
         theme = raw.get("theme", "syntra")
         rm = raw.get("reduce_motion")
         recent = [c for c in (_hex(v) for v in raw.get("recent_colors", []) or []) if c]
@@ -172,8 +163,7 @@ def _settings_dict(s: DeviceSettings) -> dict:
 
 
 def _settings_from(d: dict) -> DeviceSettings:
-    known = DeviceSettings.__dataclass_fields__
-    return DeviceSettings(**{k: v for k, v in (d or {}).items() if k in known})
+    return settings_from(d or {})[0]
 
 
 def _current_zones(manager, device) -> list[int] | None:
@@ -196,24 +186,39 @@ class ProfileStore:
 
     # -- persistência --------------------------------------------------------
     def load(self) -> None:
-        raw = _read_json(self.path)
-        items = raw.get("profiles", []) if isinstance(raw, dict) else []
+        raw = read_json(self.path)
+        items = raw.get("profiles", []) if raw is not None else []
+        bad = not isinstance(items, list)
+        if bad:
+            items = []
         self.profiles = []
+        def clean(raw) -> dict:
+            nonlocal bad
+            data = dict(raw)
+            settings, ok = settings_from(data)
+            if ok:
+                return data
+            bad = True
+            return _settings_dict(settings)  # o que veio com formato errado não fica no perfil
+
         for p in items:
             try:
                 devices = {
-                    k: SavedDevice(str(v.get("name", k)), str(v.get("type_name", "")), dict(v.get("settings", {})),
+                    k: SavedDevice(str(v.get("name", k)), str(v.get("type_name", "")), clean(v.get("settings", {})),
                                    [int(x) for x in v["zones"]] if v.get("zones") is not None else None)
                     for k, v in (p.get("devices") or {}).items()
                 }
                 self.profiles.append(Profile(
                     id=str(p["id"]), name=str(p["name"]), created=float(p.get("created", 0)),
                     updated=float(p.get("updated", p.get("created", 0))), sync_all=bool(p.get("sync_all", False)),
-                    global_settings=dict(p.get("global_settings", {})), devices=devices,
+                    global_settings=clean(p.get("global_settings", {})), devices=devices,
                     fans=dict(p.get("fans") or {}),
                 ))
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 log.warning("perfil ignorado (formato inválido): %s", exc)
+                bad = True
+        if bad:  # o próximo salvamento apagaria o que foi ignorado
+            backup_bad(self.path)
 
     def save(self) -> None:
         _write_json(self.path, {"version": 1, "profiles": [asdict(p) for p in self.profiles]})

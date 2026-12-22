@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QSlider, QSpinBox, QVBoxLayout,
+from PySide6.QtCore import QSize, QTimer, Qt
+from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFileDialog, QHBoxLayout, QListWidget, QSlider, QSpinBox, QVBoxLayout,
                                QWidget)
 
+from . import dialogs
 from .. import rapoo_model as rm
 from .pages import page_scroll, section
 from .rapoo_view import MouseView
@@ -149,10 +150,14 @@ class RapooPanel(QWidget):
         self._timer.stop()
         self._flush()
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        """Deixa a janela estreitar o painel; senão ele nunca chega a empilhar as colunas."""
+        return QSize(460, super().minimumSizeHint().height())
+
     def resizeEvent(self, ev) -> None:  # noqa: N802
         """Em janela estreita o desenho fica em cima e as opções embaixo (senão as duas colunas não cabem)."""
         super().resizeEvent(ev)
-        want = QBoxLayout.TopToBottom if self.width() < 1000 else QBoxLayout.LeftToRight
+        want = QBoxLayout.TopToBottom if self.width() < 1100 else QBoxLayout.LeftToRight
         if self.body.direction() != want:
             self.body.setDirection(want)
 
@@ -691,7 +696,7 @@ class RapooPanel(QWidget):
         m = self._cur_macro()
         if not m:
             return
-        name, ok = QInputDialog.getText(self, "Renomear macro", "Nome do macro:", text=m.name)
+        name, ok = dialogs.get_text(self, "Renomear macro", "Nome do macro:", m.name)
         name = name.strip()[:40]
         if not ok or not name:
             return
@@ -818,7 +823,7 @@ class RapooPanel(QWidget):
 
     def _profile_rename(self) -> None:
         i = self.library.active
-        name, ok = QInputDialog.getText(self, "Renomear perfil", "Nome do perfil:", text=self.library.names[i])
+        name, ok = dialogs.get_text(self, "Renomear perfil", "Nome do perfil:", self.library.names[i])
         if ok and name.strip():
             self.library.names[i] = name.strip()[:30]
             self._fill_profiles()

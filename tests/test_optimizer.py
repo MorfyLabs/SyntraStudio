@@ -4,10 +4,13 @@ import time
 from syntra_studio import optimizer as opt
 
 
+LATER = 3600
+
+
 def _tree(tmp_path):
     temp = tmp_path / "Temp"
     (temp / "sub").mkdir(parents=True)
-    old, new = time.time() - 7200, time.time()
+    old, new = time.time() - 7200, time.time() + LATER  # a data de criação é a de agora: o teste "avança" o relógio
     for name, size, when in (("a.tmp", 1000, old), ("sub/b.tmp", 500, old), ("fresh.tmp", 300, new)):
         f = temp / name
         f.write_bytes(b"x" * size)
@@ -18,9 +21,10 @@ def _tree(tmp_path):
 def test_scan_and_clean_respect_min_age(tmp_path):
     temp = _tree(tmp_path)
     roots = lambda cid: [temp] if cid == "temp" else []  # noqa: E731
-    rep = opt.scan(["temp"], roots)
+    now = time.time() + LATER
+    rep = opt.scan(["temp"], roots, now=now)
     assert rep.files == 2 and rep.bytes == 1500          # o arquivo novo (instalador aberto?) fica de fora
-    done = opt.clean(["temp"], roots)
+    done = opt.clean(["temp"], roots, now=now)
     assert done.files == 2 and done.bytes == 1500
     assert (temp / "fresh.tmp").exists() and not (temp / "a.tmp").exists() and not (temp / "sub").exists()
 

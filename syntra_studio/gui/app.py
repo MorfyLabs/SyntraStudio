@@ -440,6 +440,8 @@ class MainWindow(QMainWindow):
         self.toast_box = Toast(self.root)
 
         self.fans = FanService(manager.config)
+        self.stall: perf.StallWatch | None = None  # vigia de travadas (ligado em main)
+        self._page_stale = False  # a tela ficou sem atualizar com a janela escondida
         self.isengard = IsengardService(self.fans, manager.config)
         self.round5 = Round5Service(manager.config)
         self.kb_bridge = _KeyboardBridge(self)
@@ -941,6 +943,7 @@ class MainWindow(QMainWindow):
             self.ucal_sync.on_activate()  # o Ucal pode ter mudado com Fn + teclas: relê (só leitura)
             self.refresh_peripherals()  # mouse/fone ligados ou desligados enquanto a janela estava em segundo plano
         if ev.type() == QEvent.WindowStateChange:
+            self._catch_up_page()
             self._schedule_release()
             self._apply_edges()
             if hasattr(self, "titlebar"):
@@ -963,6 +966,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, ev) -> None:  # noqa: N802
         super().showEvent(ev)
+        self._catch_up_page()
         self._schedule_release()
 
     def _trim_after_start(self) -> None:
@@ -1024,8 +1028,20 @@ class MainWindow(QMainWindow):
                     return True
         return super().eventFilter(obj, ev)
 
+    def _fit_sidebar(self) -> None:
+        """Janela baixa: itens e cartões da lateral encolhem para não ficarem um por cima do outro."""
+        low = self.height() < 780
+        for key in ("games", "home", "devices", "fans", "overlay", "optimize", "profiles", "settings"):
+            item = self.nav_items.get(key)
+            if item is not None:
+                item.setFixedHeight((52 if item.hero else 44) if low else (72 if item.hero else 62))
+        for card in (getattr(self, "status", None), getattr(self, "version_card", None)):
+            if card is not None:
+                card.setFixedHeight(52 if low else 64)
+
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
+        self._fit_sidebar()
         if self.toast_box.isVisible():
             self.toast_box.place()
 
@@ -1466,6 +1482,8 @@ class MainWindow(QMainWindow):
         if event == 0x0004 and not self._suspended:  # vai suspender
             self._suspended = True
             log.info("PC suspendendo: apagando os LEDs")
+            if self.stall is not None:
+                self.stall.suspend()
 
             def off() -> None:
                 self.manager.suspend()
@@ -1475,9 +1493,13 @@ class MainWindow(QMainWindow):
         elif event in (0x0007, 0x0012) and self._suspended:  # voltou
             self._suspended = False
             log.info("PC voltou da suspensão: acendendo os LEDs")
+            if self.stall is not None:
+                self.stall.resume()
+            self.fans.on_resume()
             self.worker.submit(self.manager.resume)
             # USB e SMBus podem demorar a responder depois de acordar
-            QTimer.singleShot(6000, lambda: self._suspended or self.worker.submit(self.manager.apply_all))
+            QTimer.singleShot(6000, lambda: self._suspended or self.fans.on_resume())
+            QTimer.singleShot(6000, lambda: self._suspended or self.worker.submit(self.manager.reapply))
             QTimer.singleShot(6000, self.ucal_sync.recheck)  # o teclado pode ter ficado sem energia: lê de novo
 
     def toggle_lights(self) -> None:
@@ -1684,10 +1706,21 @@ class MainWindow(QMainWindow):
         self.boost.tick()
         self._watch_conflicts()
         self._watch_icue()
+        if hidden:
+            self._page_stale = True
+        else:
+            self._refresh_current_page()
+
+    def _refresh_current_page(self) -> None:
+        self._page_stale = False
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.refresh()
         elif self.stack.currentWidget() in (self.games_page, self.home_page):
             self.stack.currentWidget().refresh()
+
+    def _catch_up_page(self) -> None:
+        if getattr(self, "_page_stale", False) and self.isVisible() and not self.isMinimized():
+            self._refresh_current_page()
 
     def _watch_icue(self) -> None:
         """A cada 5 s: se o iCUE abriu (ou reabriu) e os aparelhos dele não estão na lista, procura de novo."""
@@ -1792,6 +1825,8 @@ class MainWindow(QMainWindow):
 
     def quit(self) -> None:
         self._quitting = True
+        if self.stall is not None:
+            self.stall.stop()  # fechar demora um pouco: não é travada
         self.boost.shutdown()
         self.close()
 
@@ -1960,7 +1995,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.setswitchinterval(0.001)  # a interface recupera o GIL em 1 ms (padrão 5 ms) quando as threads de luz/sensores rodam
     manager = Manager()
     win = MainWindow(manager)
-    stall = perf.StallWatch()
+    win.boost.booster.recover()  # só depois de saber que não há outra cópia aberta
+    stall = win.stall = perf.StallWatch(dump_file=_crash_log)
     win.stall_beat = QTimer(win, interval=100)
     win.stall_beat.timeout.connect(stall.beat)
     win.stall_beat.start()
@@ -1984,6 +2020,7 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:
         rc = app.exec()
+        stall.stop()
         if server:
             server.close()
         return rc

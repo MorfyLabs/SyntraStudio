@@ -6,12 +6,12 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
 from .pad_view import MotionView, PadView
 from .pages import page_scroll, section
-from .widgets import ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
+from .widgets import AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
 
 
 NAMES = {
@@ -57,7 +57,11 @@ class GamepadPage(QWidget):
         pad = win.gamepads.pad(pad_id)
         self.title = label(pad.name if pad else "Controle", "h1")
         self.sub = label("", "muted")
-        outer = QVBoxLayout(self)
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        frame.addWidget(page_scroll(content))  # a página inteira rola: o cartão ao vivo nunca é cortado
+        outer = QVBoxLayout(content)
         outer.setContentsMargins(28, 12, 22, 14)
         outer.setSpacing(12)
         head = QVBoxLayout()
@@ -122,8 +126,8 @@ class GamepadPage(QWidget):
         sl.addWidget(self.editing)
 
         # -- direita: as opções da aba escolhida --------------------------------------------------
-        self.stack = QStackedWidget()
-        self.stack.setObjectName("clear")
+        # sem QStackedWidget (ele reserva a altura da maior aba): as abas escondidas não ocupam espaço
+        self.tab_widgets: list[QWidget] = []
         self._tab_keys = [k for k, _t, _w in tabs]
         for _k, _t, widgets in tabs:
             content = QWidget()
@@ -133,20 +137,22 @@ class GamepadPage(QWidget):
             for w in widgets:
                 col.addWidget(w)
             col.addStretch()
-            self.stack.addWidget(page_scroll(content))
+            content.setVisible(False)
+            self.tab_widgets.append(content)
         right = QWidget()
         right.setObjectName("clear")
-        right.setMinimumWidth(480)
+        right.setMinimumWidth(420)
         right.setMaximumWidth(760)
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.stack)
+        for content in self.tab_widgets:
+            rl.addWidget(content)
+        rl.addStretch()
 
-        body = QHBoxLayout()
-        body.setSpacing(18)
-        body.addWidget(stage, 5)
-        body.addWidget(right, 4)
-        outer.addLayout(body, 1)
+        body = AdaptiveRow(18)
+        body.add(stage, 5)
+        body.add(right, 4)
+        outer.addWidget(body, 1)
 
         wanted = getattr(win, "pad_tab", {}).get(pad_id)
         first = wanted if wanted in self._tab_keys else (self._tab_keys[0] if self._tab_keys else "")
@@ -162,7 +168,8 @@ class GamepadPage(QWidget):
     # -- abas ------------------------------------------------------------------------------------
     def _show_tab(self, key: str) -> None:
         if key in self._tab_keys:
-            self.stack.setCurrentIndex(self._tab_keys.index(key))
+            for i, page in enumerate(self.tab_widgets):
+                page.setVisible(i == self._tab_keys.index(key))
             if not hasattr(self.win, "pad_tab"):
                 self.win.pad_tab = {}
             self.win.pad_tab[self.pad_id] = key
@@ -417,7 +424,7 @@ class GamepadPage(QWidget):
         sl = QSlider(Qt.Horizontal)
         sl.setRange(lo, hi)
         sl.setValue(int(val))
-        sl.setMinimumWidth(140)
+        sl.setMinimumWidth(70)
         val_lbl = label(f"{sl.value()}%", "value")
         sl.valueChanged.connect(lambda v: val_lbl.setText(f"{v}%"))
         sl.sliderReleased.connect(lambda: on_change(sl.value()))
@@ -440,14 +447,13 @@ class GamepadPage(QWidget):
         row.addWidget(vl)
         hl.addLayout(row)
         hl.addWidget(label("Testar", "field"))
-        row = QHBoxLayout()
+        row = FlowLayout(spacing=8)
         from ..pad_audio import PATTERNS
 
         for key, text in PATTERNS.items():
             b = button(text)
             b.clicked.connect(lambda _=False, k=key: self.win.gamepads.haptic_test(k))
             row.addWidget(b)
-        row.addStretch()
         hl.addLayout(row)
         self.haptic_status = label("", "muted", wrap=True)
         hl.addWidget(self.haptic_status)
@@ -554,7 +560,7 @@ class GamepadPage(QWidget):
                 sl = QSlider(Qt.Horizontal)
                 sl.setRange(lo, hi)
                 sl.setValue(int(val))
-                sl.setMinimumWidth(140)
+                sl.setMinimumWidth(70)
                 sl.valueChanged.connect(lambda _v, sd=side: self._drift_sliders_changed(sd))
                 row.addWidget(sl, 1)
                 val_lbl = label(f"{sl.value()}%", "value")

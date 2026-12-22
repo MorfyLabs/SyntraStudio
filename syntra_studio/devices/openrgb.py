@@ -481,9 +481,15 @@ class OpenRGBDevice(Device):
                 self._last = None
             now = time.monotonic()
             if colors == self._last and now - self._last_at < 5.0:
-                return  # nada mudou (efeito parado, cor igual): poupa USB e CPU; reenvia a cada 5 s por garantia
+                # nada mudou: poupa USB e CPU. Depois de 5 s um quadro igual vai de novo, se o motor mandar outro
+                return  # (efeito parado só é enviado quando muda)
             self.client.update_leds(self.ctrl.index, colors)
             self._last, self._last_at = colors, now
+
+    def invalidate(self) -> None:
+        with self.lock:
+            self._direct = False
+            self._last = None
 
     # -- modos do próprio dispositivo (via OpenRGB) ---------------------------
     def hardware_effects(self) -> list[HardwareEffect]:
