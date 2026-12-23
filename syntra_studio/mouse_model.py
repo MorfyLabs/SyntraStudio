@@ -213,5 +213,5 @@ def preview_colors(light: Light, n: int = 24) -> list[RGB]:
 def battery_text(level: int | None) -> str:
     """Texto da bateria (percentual lido do mouse); ``None`` = ainda sem leitura."""
     if level is None:
-        return "Bateria: sem leitura. Aperte Ler bateria (o mouse precisa estar ligado)."
+        return "Bateria: sem leitura"
     return f"Bateria: {max(0, min(100, int(level)))}%"
