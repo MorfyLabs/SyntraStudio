@@ -295,6 +295,7 @@ class MousePanel(QWidget):
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
         bl.addWidget(self.profile_chips)
+        bl.addWidget(label("Aperte Ler do mouse antes de gravar. Só o DPI vai para o mouse.", "small", wrap=True))
         self.read_note = label("", "small", wrap=True)
         self.read_note.setVisible(False)
         bl.addWidget(self.read_note)
