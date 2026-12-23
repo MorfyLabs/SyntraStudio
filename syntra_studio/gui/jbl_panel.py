@@ -42,10 +42,11 @@ QWidget#jbl QSlider::groove:horizontal { height: 4px; background: #3a3648; borde
 QWidget#jbl QSlider::sub-page:horizontal { background: #8a5cff; border-radius: 2px; }
 QWidget#jbl QSlider::handle:horizontal { background: white; border: 2px solid #5a16e8; width: 12px; height: 12px;
     margin: -6px 0; border-radius: 8px; }
+QWidget#jbl QSlider:vertical { min-height: 320px; }
 QWidget#jbl QSlider::groove:vertical { width: 18px; background: #0e0c13; border-radius: 9px; }
 QWidget#jbl QSlider::add-page:vertical, QWidget#jbl QSlider::sub-page:vertical { background: transparent; }
-QWidget#jbl QSlider::handle:vertical { background: #eef7ff; border: 2px solid #0e0c13; height: 18px; margin: 0;
-    border-radius: 10px; }
+QWidget#jbl QSlider::handle:vertical { background: #eef7ff; border: none; width: 18px; height: 18px; margin: 0;
+    border-radius: 9px; }
 """
 
 
@@ -100,7 +101,7 @@ class _Bands(QWidget):
             value = label("0", "small")
             slider = QSlider(Qt.Vertical)
             slider.setRange(-eq_apo.LIMIT, eq_apo.LIMIT)
-            slider.setMinimumHeight(150)
+            slider.setFixedHeight(320)
             slider.setAccessibleName(f"{_hz(freq)} Hz")
             slider.valueChanged.connect(lambda v, i=i: changed(i, v))
             for widget in (value, slider, label(_hz(freq), "small")):
