@@ -66,6 +66,7 @@ class State:
     auto_off: int | None = None
     light_on: bool | None = None
     firmware: str = ""
+    balance: int | None = None     # parte da voz, 0 a 100
 
 
 class Headset:
@@ -89,6 +90,10 @@ class Headset:
         value = self._byte(jp.CONNECTED)
         return None if value is None else value != 0
 
+    def balance(self) -> int | None:
+        """Onde está a rodinha jogo/voz: a parte da voz, de 0 a 100."""
+        return self._byte(jp.BALANCE, 100)
+
     def read(self) -> State:
         state = State(connected=self.connected())
         if state.connected:
@@ -97,6 +102,7 @@ class Headset:
             state.auto_off = self._byte(jp.AUTO_OFF)
             on = self._byte(jp.LIGHT_GET, 1)
             state.light_on = None if on is None else bool(on)
+            state.balance = self.balance()
             fw = self._value(jp.FIRMWARE, 12)
             state.firmware = jp.firmware_text(fw) if fw else ""
         return state

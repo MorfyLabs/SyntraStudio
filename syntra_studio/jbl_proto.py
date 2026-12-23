@@ -14,6 +14,7 @@ USAGE_PAGE = 0xFF13
 
 BATTERY, FIRMWARE, LIGHT_GET, LIGHT_SET, ANIMATION, KEYFRAME = 0x49, 0x51, 0x4A, 0x4B, 0x4C, 0x4D
 SIDETONE_GET, SIDETONE_SET, CONNECTED, AUTO_OFF = 0x5C, 0x5D, 0x68, 0x75
+BALANCE = 0x62     # rodinha jogo/voz (só leitura): 0 a 100 é a parte da voz; o jogo é o que falta para 100
 # o que o Syntra pode escrever. Reset de fábrica (0x60), reinício e firmware ficam de fora
 WRITE_ALLOWED = frozenset({LIGHT_SET, ANIMATION, KEYFRAME, SIDETONE_SET, AUTO_OFF})
 

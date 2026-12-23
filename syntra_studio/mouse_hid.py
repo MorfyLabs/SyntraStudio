@@ -207,6 +207,29 @@ def read_battery(open_transport: Callable[[Collection, Collection], Transport] =
     return level, "ok" if level is not None else "O mouse não respondeu à consulta de bateria (desligado ou fora de alcance?)."
 
 
+def listen(stop, on_event: Callable[[bytes], None]) -> None:
+    """Fica ouvindo os avisos que o mouse manda sozinho (botão de DPI etc.) até ``stop``. Não envia nada."""
+    send, recv = pick(list_collections())
+    if send is None or recv is None:
+        return
+    try:
+        t = WinTransport(send, recv)
+    except OSError as e:
+        log.info("avisos do mouse: %s", e)
+        return
+    try:
+        while not stop.is_set():
+            raw = t.recv(200)
+            if raw is None:
+                stop.wait(0.02)
+                continue
+            rep = mp.parse_reply(raw)
+            if rep is not None and rep.is_event:
+                on_event(rep.payload)
+    finally:
+        t.close()
+
+
 def read_memory(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                 collections: Callable[[], list[Collection]] = list_collections, progress=None) -> tuple[Dump | None, str]:
     """Achou as interfaces, abriu, leu. Devolve (dump, mensagem); ``dump`` é ``None`` se nem abriu."""

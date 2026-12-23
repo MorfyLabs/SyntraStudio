@@ -55,7 +55,7 @@ class PeriphPage(QWidget):
         photo.clicked.connect(lambda: photo_menu(win, self.dev_id, photo, photo.mapToGlobal(photo.rect().bottomLeft())))
         rows = [("Nome", periph.name), ("ID USB (VID:PID)", periph.ids or "não aparece como USB (conexão sem fio ou Bluetooth)"),
                 ("Como foi reconhecido", periph.note or "pelo ID")]
-        if periph.kind == "keyboard":
+        if periph.kind == "keyboard" or periph.controllable:
             self.card = _Card(name, KIND_ICON.get(periph.kind, "generic"), lambda: win.photos.image(self.dev_id))
             self.card.setParent(self)
             # a foto já aparece na faixa de aparelhos lá em cima: aqui só uma linha, para as abas ficarem logo à vista
@@ -88,7 +88,7 @@ class PeriphPage(QWidget):
                 info.setParent(self)
                 info.hide()
 
-        if periph.kind == "mouse" and winmouse.supported() and not periph.rapoo:   # no Rapoo vai depois do painel
+        if periph.kind == "mouse" and winmouse.supported() and not (periph.rapoo or periph.controllable):
             lay.addWidget(self._windows_section())
         if periph.kind == "keyboard":
             self._keyboard_tabs(win, periph, lay)
@@ -98,6 +98,8 @@ class PeriphPage(QWidget):
         elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)
+            if winmouse.supported():   # aqui os ajustes do Windows moram na aba Avançado
+                self.panel.add_more(self._windows_section())
         elif periph.rapoo:
             self.panel = RapooPanel(win, self.dev_id, periph.ids)
             lay.addWidget(self.panel)

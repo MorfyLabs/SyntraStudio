@@ -71,3 +71,9 @@ def test_blocks_split_remove_and_start_from_a_preset():
     assert light.keys[1] == jp.Key("#ff0000", "solid", 1)
     assert light.remove(0) and light.keys[0] == jp.Key("#ff0000", "solid", 0)
     assert jp.Light.from_dict(light.to_dict()) == light
+
+
+def test_dial_reads_voice_share_and_rejects_garbage():
+    assert jbl_hid.Headset(Fake({jp.BALANCE: bytes((30,))})).balance() == 30
+    assert jbl_hid.Headset(Fake({jp.BALANCE: bytes((200,))})).balance() is None
+    assert jp.BALANCE not in jp.WRITE_ALLOWED

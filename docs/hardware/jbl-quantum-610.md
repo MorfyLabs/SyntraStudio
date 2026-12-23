@@ -31,3 +31,7 @@ Equalizador, som espacial/DTS, Footstep Booster e redução de ruído rodam no d
 
 ## Ainda não testado no fone real
 Inclusive se o fone guarda a luz ao ser desligado (o Syntra reenvia ao reconectar, como o software da JBL).
+
+## Rodinha jogo/voz
+
+Feature `0x62` (só leitura no 610): 0 a 100 é a parte da voz; o jogo é `100 - valor`. O programa da JBL também recebe mudanças pelo Input `0x10`; o Syntra só relê o `0x62` a cada 0,4 s com a página aberta. Não testado no fone.

@@ -21,6 +21,7 @@ from .pages import section
 from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
 REFRESH_MS = 5000
+DIAL_MS = 400       # a rodinha jogo/voz é relida só com a página na tela
 KEEPER_MS = 15000
 MIC_WORDS = ("quantum", "610")
 PHOTO = Path(__file__).resolve().parent.parent / "assets" / "devices" / "jbl-quantum-610.png"
@@ -255,6 +256,50 @@ class _Stops(QWidget):
             self.slider.blockSignals(False)
 
 
+class _Dial(QWidget):
+    """A rodinha jogo/voz do fone, só para ver: o ponto anda para o lado que está mais alto."""
+
+    def __init__(self, win) -> None:
+        super().__init__()
+        self.win = win
+        self.voice: int | None = None
+        self.setFixedHeight(46)
+        self.setAccessibleName("Balanço entre jogo e voz")
+
+    def show_value(self, voice: int | None) -> None:
+        if voice != self.voice:
+            self.voice = voice
+            self.update()
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        pal = self.win.palette
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        voice = 50 if self.voice is None else self.voice
+        x0, x1, y = 12.0, w - 12.0, 32.0
+        x = x0 + (x1 - x0) * (100 - voice) / 100     # mais jogo: ponto para a direita
+        middle = (x0 + x1) / 2
+        g.setPen(Qt.NoPen)
+        track = QColor(pal.line)
+        g.setBrush(track)
+        g.drawRoundedRect(QRectF(x0, y - 4, x1 - x0, 8), 4, 4)
+        tone = QColor(pal.accent if x >= middle else pal.amber)
+        if self.voice is not None:
+            g.setBrush(tone)
+            g.drawRoundedRect(QRectF(min(x, middle), y - 4, abs(x - middle), 8), 4, 4)
+        g.setBrush(QColor(pal.muted))
+        g.drawRect(QRectF(middle - 1, y - 9, 2, 18))
+        if self.voice is not None:
+            g.setBrush(QColor("#FFFFFF"))
+            g.setPen(QPen(tone, 3))
+            g.drawEllipse(QPointF(x, y), 9, 9)
+        g.setPen(QColor(pal.amber))
+        g.drawText(QRectF(0, 0, w / 2, 18), Qt.AlignLeft, "Voz" if self.voice is None else f"Voz {voice}%")
+        g.setPen(QColor(pal.accent))
+        g.drawText(QRectF(w / 2, 0, w / 2, 18), Qt.AlignRight, "Jogo" if self.voice is None else f"Jogo {100 - voice}%")
+
+
 class JblPanel(QWidget):
     def __init__(self, win, dev_id: str) -> None:
         super().__init__()
@@ -276,6 +321,8 @@ class JblPanel(QWidget):
         self._write_timer.timeout.connect(self._apply_sound)
         self._refresh_timer = QTimer(self, interval=REFRESH_MS)
         self._refresh_timer.timeout.connect(self.refresh_state)
+        self._dial_timer = QTimer(self, interval=DIAL_MS)
+        self._dial_timer.timeout.connect(self._read_dial)
 
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -310,6 +357,11 @@ class JblPanel(QWidget):
         self.status = label("Lendo o fone…", None, wrap=True)
         self.status.setAlignment(Qt.AlignCenter)
         col.addWidget(self.status)
+        dial, dl = _card("Balanço jogo / voz")
+        self.dial = _Dial(self.win)
+        dl.addWidget(self.dial)
+        dl.addWidget(label("É a rodinha do próprio fone: aqui só aparece onde ela está.", "small", wrap=True))
+        col.addWidget(dial)
         grid = QGridLayout()
         grid.setSpacing(16)
 
@@ -626,8 +678,18 @@ class JblPanel(QWidget):
         self._show_gain()
         self._queue("read", lambda h: h.read())
 
+    def _read_dial(self) -> None:
+        """Só o relatório da rodinha; pula a vez se outra conversa com o fone estiver no ar."""
+        self._queue("dial", lambda h: h.balance())
+
     def _done(self, tag: str, result) -> None:
         self._busy = False
+        if tag == "dial":
+            if isinstance(result, int):
+                self.dial.show_value(result)
+            if self._pending:
+                self._queue("write", self._pending.pop(0))
+            return
         if result is None:
             self.status.setText("Não achei o dongle do fone (0ECB:205C).")
         elif isinstance(result, Exception):
@@ -646,6 +708,7 @@ class JblPanel(QWidget):
         if state.connected is None:
             self.status.setText("O dongle não respondeu à leitura. O registro do Syntra guarda o que veio.")
             return
+        self.dial.show_value(state.balance if state.connected else None)
         if not state.connected:
             self.status.setText("O dongle está no PC, mas o fone está desligado.")
             return
@@ -677,9 +740,11 @@ class JblPanel(QWidget):
         super().showEvent(ev)
         self.refresh_state()
         self._refresh_timer.start()
+        self._dial_timer.start()
 
     def hideEvent(self, ev) -> None:  # noqa: N802
         self._refresh_timer.stop()
+        self._dial_timer.stop()
         super().hideEvent(ev)
 
 

@@ -166,6 +166,16 @@ def _rgb(color: str) -> tuple[int, int, int]:
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
+def light_text(img: bytes) -> str:
+    """O que dá para dizer da luz guardada no mouse. Só o modo 0 (Fluxo) e o brilho máximo estão corroborados."""
+    d = img[0xA0:0xA7]
+    if d[6] != checksum(d[:6]):
+        return "Luz: não consegui ler."
+    mode = "Fluxo" if d[0] == 0 else f"modo {d[0]} (ainda não sei qual efeito é)"
+    bright = ", brilho máximo" if d[5] == 0xFF else ""
+    return f"Luz no mouse: {mode}{bright} [{d[:6].hex(' ')}]. O modo Eco ainda não dá para identificar."
+
+
 def adopt_dpi(img: bytes) -> list[tuple[bool, int, str]] | None:
     """Estágios (ligado, DPI, cor) que o mouse guarda; ``None`` se a memória não está num formato conhecido."""
     count = img[COUNT_ADDR]
