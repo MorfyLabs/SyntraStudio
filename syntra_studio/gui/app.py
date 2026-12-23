@@ -1865,8 +1865,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
 
-# Com a detecção do OpenRGB travada, desligar o núcleo nunca volta: o processo ficava vivo, sem janela, segurando
-# a porta serial e o hardware, e a abertura seguinte travava junto.
+# Com a detecção do OpenRGB travada, desligar o núcleo demora (ele só desiste após 60 s).
 EXIT_LIMIT = 10.0
 
 

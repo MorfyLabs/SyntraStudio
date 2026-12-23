@@ -59,6 +59,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 ## Armadilhas já resolvidas (não desfazer)
 
+- **Busca infinita com o Isengard** (23/12/2026): os detectores "Arctic RGB controller" e "Skydimo Serial" do núcleo abrem o CH340 `1A86:7523` (o display do Isengard). Nos registros do usuário a busca travava em "Detecting other devices" sempre que o núcleo pegava a COM3 antes do Syntra. `write_openrgb_settings` os mantém desligados (`ISENGARD_PORT_DETECTORS`); não religar. A Commander Core XT é achada nativamente (registro de 23/12), mas as zonas começam com 0 LEDs.
+
 - **WMI no loader lock**: o OpenRGB conecta ao WMI num inicializador estático (`wmi.cpp`); numa DLL isso trava o processo ao carregar. `native/fetch_openrgb.py` aplica um patch documentado que remove isso, e a ponte chama `Wmi::init()` em `prisma_orgb_init()`. Se surgir outro travamento ao carregar a DLL, o passo "Diagnóstico de carregamento da DLL" do workflow usa o `cdb` para mostrar as pilhas.
 - O núcleo precisa ser **biblioteca compartilhada** (os detectores se registram por objetos estáticos; numa lib estática o linker os descarta).
 - `GenesisXenon200Controller.cpp` é incluído por outro `.cpp` no OpenRGB: excluído do CMake. `qt/hsv.h/.cpp` é C puro: copiado via shim.

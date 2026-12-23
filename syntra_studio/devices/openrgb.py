@@ -253,6 +253,12 @@ def find_library() -> Path | None:
     return next((c for c in candidates if c.is_file()), None)
 
 
+# O CH340 1A86:7523 é o display do Isengard, que o Syntra controla. Estes detectores do núcleo abrem
+# essa porta para procurar outros aparelhos: com o display ali, a busca do OpenRGB nunca terminava
+# (e a Commander Core XT e a RAM, já achadas, não apareciam).
+ISENGARD_PORT_DETECTORS = ("Arctic RGB controller", "Skydimo Serial")
+
+
 def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extra: dict | None = None,
                            corsair_off: bool = False) -> None:
     """Ajusta o OpenRGB.json do núcleo embutido (detectores desligados etc.).
@@ -277,6 +283,8 @@ def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extr
         corsair = []
     for name in set(corsair) | {n for n in detectors if "corsair" in n.lower()}:
         detectors[name] = not corsair_off
+    for name in ISENGARD_PORT_DETECTORS:
+        detectors[name] = False
     for key, value in (extra or {}).items():
         settings[key] = value
     path.write_text(json.dumps(settings, indent=4), encoding="utf-8")
