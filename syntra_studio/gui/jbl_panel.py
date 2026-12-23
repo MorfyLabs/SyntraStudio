@@ -1,0 +1,246 @@
+"""Página do fone JBL Quantum 610: luz do logo, retorno do microfone, desligamento automático e bateria.
+
+Só o que o próprio fone guarda ou executa (``jbl_proto``). Todo acesso USB roda fora da thread da interface.
+``JblKeeper`` reenvia a luz escolhida quando o fone volta a ligar, como faz o software da JBL.
+"""
+from __future__ import annotations
+
+import threading
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from .. import jbl_hid, jbl_proto as jp
+from .pages import section
+from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
+
+REFRESH_MS = 5000
+KEEPER_MS = 15000
+
+
+class _Bridge(QObject):
+    done = Signal(object, object)
+
+
+def _background(bridge: _Bridge, tag: object, action) -> None:
+    def job() -> None:
+        try:
+            result = jbl_hid.run(action)
+        except Exception as exc:   # USB que caiu no meio não derruba nada
+            jbl_hid.log.warning("JBL: %s", exc)
+            result = exc
+        try:
+            bridge.done.emit(tag, result)
+        except RuntimeError:
+            pass   # a página já foi destruída
+
+    threading.Thread(target=job, name="jbl", daemon=True).start()
+
+
+class JblPanel(QWidget):
+    def __init__(self, win, dev_id: str) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        self.win, self.dev_id = win, dev_id
+        self.light = jp.Light.from_dict(win.prefs.devices.get(dev_id, {}).get("jbl_light"))
+        self._busy = False
+        self._pending: list = []
+        self._bridge = _Bridge()
+        self._bridge.done.connect(self._done)
+
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(16)
+        status, sl = section("Fone")
+        self.status = label("Lendo o fone…", None, wrap=True)
+        sl.addWidget(self.status)
+        sl.addWidget(label("Deixe o JBL QuantumENGINE fechado (também na bandeja), senão ele desfaz o que for escolhido aqui.",
+                           "small", wrap=True))
+        col.addWidget(status)
+        col.addWidget(self._light_section())
+
+        mic, ml = section("Microfone", "Quanto da sua voz volta nos fones.")
+        self.sidetone = ChipGroup(list(jp.SIDETONE))
+        self.sidetone.changed.connect(lambda k: self._queue("write", lambda h: h.set_sidetone(int(k))))
+        ml.addWidget(self.sidetone)
+        col.addWidget(mic)
+        power, pl = section("Desligar sozinho", "Tempo sem uso até o fone desligar.")
+        self.auto_off = ChipGroup(list(jp.AUTO_OFF_CHOICES))
+        self.auto_off.changed.connect(lambda k: self._queue("write", lambda h: h.set_auto_off(int(k))))
+        pl.addWidget(self.auto_off)
+        col.addWidget(power)
+        col.addWidget(label("Equalizador, som espacial, Footstep Booster e redução de ruído são feitos pelo programa da "
+                            "JBL no computador, não pelo fone: o Syntra não os controla.", "small", wrap=True))
+
+        self._send_timer = QTimer(self, singleShot=True, interval=350)
+        self._send_timer.timeout.connect(self._send_light)
+        self._refresh_timer = QTimer(self, interval=REFRESH_MS)
+        self._refresh_timer.timeout.connect(self.refresh_state)
+
+    def _light_section(self) -> QWidget:
+        box, bl = section("Luz do logo")
+        self.on = ToggleSwitch("Luz ligada", self.light.on)
+        self.on.toggled.connect(lambda v: self._change(on=v))
+        bl.addWidget(self.on)
+        names = [(k, v[0]) for k, v in jp.PRESETS.items()] + [("custom", "Personalizada")]
+        self.preset = ChipGroup(names, self.light.preset)
+        self.preset.changed.connect(lambda k: self._change(preset=k))
+        bl.addWidget(self.preset)
+
+        self.custom = QWidget()
+        self.custom.setObjectName("clear")
+        cl = QVBoxLayout(self.custom)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(10)
+        self.effect = ChipGroup([(k, n) for k, n, _v in jp.EFFECTS], self.light.effect)
+        self.effect.changed.connect(lambda k: self._change(effect=k))
+        cl.addWidget(label("Efeito", "small"))
+        cl.addWidget(self.effect)
+        self.speed = ChipGroup([(str(v), n) for n, v in jp.SPEEDS], str(self.light.speed))
+        self.speed.changed.connect(lambda k: self._change(speed=int(k)))
+        cl.addWidget(label("Velocidade", "small"))
+        cl.addWidget(self.speed)
+        cl.addWidget(label("Cores (até 5)", "small"))
+        self.colors_row = QHBoxLayout()
+        self.colors_row.setSpacing(8)
+        cl.addLayout(self.colors_row)
+        bl.addWidget(self.custom)
+        self._build_colors()
+        self.custom.setVisible(self.light.preset == "custom")
+        return box
+
+    def _build_colors(self) -> None:
+        while self.colors_row.count():
+            widget = self.colors_row.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        win = self.win
+        for i, color in enumerate(self.light.colors):
+            well = ColorButton(color, f"Cor {i + 1} do fone", lambda: win.prefs.recent_colors, lambda: win.palette)
+            well.committed.connect(lambda c, i=i: self._color(i, c))
+            self.colors_row.addWidget(well)
+        for text, ok, delta in (("+ cor", len(self.light.colors) < jp.MAX_COLORS, 1),
+                                ("− cor", len(self.light.colors) > 1, -1)):
+            if ok:
+                b = button(text, "quiet")
+                b.clicked.connect(lambda _=False, d=delta: self._count(d))
+                self.colors_row.addWidget(b)
+        self.colors_row.addStretch(1)
+
+    # -- escolhas ----------------------------------------------------------------------------------------------
+    def _color(self, i: int, color: str) -> None:
+        colors = list(self.light.colors)
+        colors[i] = color.lower()
+        self._change(colors=colors)
+
+    def _count(self, delta: int) -> None:
+        colors = list(self.light.colors)
+        self._change(colors=colors + [colors[-1]] if delta > 0 else colors[:-1])
+        self._build_colors()
+
+    def _change(self, **values) -> None:
+        for k, v in values.items():
+            setattr(self.light, k, v)
+        self.custom.setVisible(self.light.preset == "custom")
+        self.win.prefs.set_device(self.dev_id, jbl_light=self.light.to_dict())
+        self.win.prefs.save()
+        self._send_timer.start()
+
+    def _send_light(self) -> None:
+        light = jp.Light.from_dict(self.light.to_dict())
+        self._queue("write", lambda h: h.connected() and h.set_light(light))
+
+    # -- USB ---------------------------------------------------------------------------------------------------
+    def _queue(self, tag: str, action) -> None:
+        if self._busy:
+            if tag == "write":
+                self._pending.append(action)
+            return
+        self._busy = True
+        _background(self._bridge, tag, action)
+
+    def refresh_state(self) -> None:
+        self._queue("read", lambda h: h.read())
+
+    def _done(self, tag: str, result) -> None:
+        self._busy = False
+        if result is None:
+            self.status.setText("Não achei o dongle do fone (0ECB:205C).")
+        elif isinstance(result, Exception):
+            self.status.setText("Não consegui falar com o fone. O registro do Syntra guarda o motivo.")
+        elif tag == "read":
+            self._show(result)
+        elif result is False:
+            self.status.setText("O fone não aceitou: confira se ele está ligado.")
+        if self._pending:
+            self._queue("write", self._pending.pop(0))
+        elif tag == "write":
+            self.refresh_state()
+
+    def _show(self, state: jbl_hid.State) -> None:
+        if not state.connected:
+            self.status.setText("O dongle está no PC, mas o fone está desligado.")
+            return
+        parts = ["<b>Fone ligado</b>"]
+        if state.battery is not None:
+            parts.append(f"bateria {state.battery}%")
+        if state.firmware:
+            parts.append(f"firmware {state.firmware}")
+        self.status.setText(" · ".join(parts))
+        self.sidetone.set_value(None if state.sidetone is None else str(state.sidetone))
+        self.auto_off.set_value(None if state.auto_off is None else str(state.auto_off))
+
+    def flush(self) -> None:
+        if self._send_timer.isActive():
+            self._send_timer.stop()
+            self._send_light()
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self.refresh_state()
+        self._refresh_timer.start()
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        self._refresh_timer.stop()
+        super().hideEvent(ev)
+
+
+class JblKeeper(QObject):
+    """Com o fone na lista e uma luz já escolhida, reenvia a luz quando ele sai de desligado para ligado."""
+
+    def __init__(self, win) -> None:
+        super().__init__(win)
+        self.win = win
+        self._was: bool | None = None
+        self._busy = False
+        self._bridge = _Bridge()
+        self._bridge.done.connect(self._done)
+        self.timer = QTimer(self, interval=KEEPER_MS)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+
+    def _saved(self) -> dict | None:
+        for p in self.win.peripherals:
+            if p.ids == jp.USB_ID:
+                return self.win.prefs.devices.get(p.key, {}).get("jbl_light")
+        return None
+
+    def tick(self) -> None:
+        saved = self._saved()
+        if saved is None or self._busy:
+            return
+        self._busy = True
+        was, light = self._was, jp.Light.from_dict(saved)
+
+        def action(head):
+            connected = head.connected()
+            if connected and was is not True:
+                head.set_light(light)
+            return connected
+
+        _background(self._bridge, "keep", action)
+
+    def _done(self, _tag, result) -> None:
+        self._busy = False
+        self._was = result if isinstance(result, bool) else None

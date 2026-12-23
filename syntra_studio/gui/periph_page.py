@@ -5,9 +5,10 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from .. import inventory, winmouse
+from .. import inventory, jbl_proto, winmouse
 from .mouse_card import WinMouseBox
 from .device_photos import photo_menu
+from .jbl_panel import JblPanel
 from .mouse_panel import MousePanel
 from .rapoo_panel import RapooPanel
 from .pages import page_base, section
@@ -87,6 +88,9 @@ class PeriphPage(QWidget):
             lay.addWidget(self._windows_section())
         if periph.kind == "keyboard":
             self._keyboard_tabs(win, periph, lay)
+        elif periph.ids == jbl_proto.USB_ID:
+            self.panel = JblPanel(win, self.dev_id)
+            lay.addWidget(self.panel)
         elif periph.controllable:
             self.panel = MousePanel(win, self.dev_id)
             lay.addWidget(self.panel)

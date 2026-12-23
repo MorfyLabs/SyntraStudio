@@ -53,6 +53,7 @@ from .isengard_page import IsengardPage
 from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
+from .jbl_panel import JblKeeper
 from .periph_page import KIND_ICON, PeriphPage
 from .store import ProfileStore, UiPrefs
 from .ucal_sync import UcalSync
@@ -525,6 +526,7 @@ class MainWindow(QMainWindow):
         self._hotplug_timer.timeout.connect(self.ucal_sync.recheck)
         self._hotplug_timer.timeout.connect(self.refresh_peripherals)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
+        self.jbl_keeper = JblKeeper(self)
         self._setup_tray()
         self.go("home")
         self.mobile.start()
