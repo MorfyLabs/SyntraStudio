@@ -311,7 +311,7 @@ def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]], active: int | None
 def same_blocks(a: bytes, b: bytes) -> bool:
     """As duas imagens são iguais nos blocos que o Syntra pode gravar (contagem, DPI e cores)."""
     spans = [(POLL_ADDR, POLL_ADDR + 2), (LED_DPI_ADDR, LED_DPI_ADDR + 2), (LIGHT_ADDR, LIGHT_ADDR + 7),
-             (COUNT_ADDR, COUNT_ADDR + 2), (ACTIVE_ADDR, ACTIVE_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
+             (COUNT_ADDR, COUNT_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
     return all(a[x:y] == b[x:y] for x, y in spans)
 
 

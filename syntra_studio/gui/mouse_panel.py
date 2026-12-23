@@ -57,6 +57,7 @@ class MousePanel(QWidget):
         self._diag.status.connect(self._status_done)
         self._status_busy = False
         self._live_stage: int | None = None
+        self._read_active: int | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(2500)
         self._status_timer.timeout.connect(self._poll_status)
@@ -187,6 +188,9 @@ class MousePanel(QWidget):
             self.set_battery(level)
             if charging:
                 self.battery.setText(self.battery.text() + " · carregando")
+        before = self._live_stage
+        if active is not None and before is not None and active != before:   # reserva caso o mouse não avise
+            self.card.shot.flash("DPI +" if active > before else "DPI −")
         self.set_live_dpi(active)
 
     def set_live_dpi(self, active: int | None) -> None:
@@ -831,6 +835,7 @@ class MousePanel(QWidget):
         active = mouse_mem.active_stage(img[mouse_mem.ACTIVE_ADDR:mouse_mem.ACTIVE_ADDR + 2])
         if active is not None:
             self.prof.dpi_active = active
+        self._read_active = active
         found = mouse_mem.read_settings(img)
         self.prof.polling = found.get("polling", self.prof.polling)
         self.prof.dpi_effect = found.get("dpi_effect", self.prof.dpi_effect)
@@ -887,7 +892,15 @@ class MousePanel(QWidget):
     def _wanted(self) -> tuple:
         """O que a tela quer no mouse: estágios de DPI, o em uso, luz, luz do DPI e polling."""
         p, light = self.prof, self.prof.light
-        return (self._dpi_stages(), p.dpi_active, (light.effect, light.color, light.brightness, light.speed),
+        # o estágio em uso só vai se a pessoa escolheu outro (ou o que o mouse usa vai ser desligado): o botão de DPI
+        # do próprio mouse muda esse valor a toda hora
+        base, active = self._base_img, p.dpi_active
+        if base is not None:
+            count = sum(1 for on, *_ in self._dpi_stages() if on)
+            current = mouse_mem.active_stage(base[mouse_mem.ACTIVE_ADDR:mouse_mem.ACTIVE_ADDR + 2])
+            if active == self._read_active and current is not None and current < count:
+                active = None
+        return (self._dpi_stages(), active, (light.effect, light.color, light.brightness, light.speed),
                 p.dpi_effect, p.polling)
 
     @staticmethod

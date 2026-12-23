@@ -46,7 +46,9 @@ class WriteMouse:
             if self.mode == "ghost":                                # confirma mas não grava
                 pass
             if self.mode != "silent":
-                status = 1 if self.mode == "refuse" else 0
+                status = 2 if self.mode == "refuse" else 0
+                if self.mode == "busy":                             # ocupado uma vez, depois aceita
+                    status, self.mode = 1, "ok"
                 self.queue.append(bytes([9, 7, status]) + bytes(14))
         return True
 
@@ -197,3 +199,13 @@ def test_write_announces_the_program_before_any_block():
     m = WriteMouse()
     res = run(m, [(True, 2500, "#ff0000")] + STAGES[1:])
     assert res.ok and m.online and m.writes
+
+
+def test_busy_reply_is_retried_and_the_dpi_button_does_not_block_the_write():
+    m = WriteMouse(mode="busy")
+    res = run(m, [(True, 2500, "#ff0000")] + STAGES[1:])
+    assert res.ok and mem.byte_to_dpi(m.mem[0x0C]) == 2500
+    a = real_memory()
+    b = bytearray(a)
+    b[mem.ACTIVE_ADDR:mem.ACTIVE_ADDR + 2] = bytes([3, 0x52])      # apertou o botão de DPI depois de ler
+    assert mem.same_blocks(a, bytes(b))

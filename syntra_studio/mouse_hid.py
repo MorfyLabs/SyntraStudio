@@ -6,9 +6,11 @@ tudo de novo para comparar. A lógica fica separada do transporte (``Transport``
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
@@ -40,6 +42,17 @@ class Collection:
     def line(self) -> str:
         return (f"{self.vid:04X}:{self.pid:04X}  página 0x{self.usage_page:04X} uso 0x{self.usage:02X}  "
                 f"entrada {self.in_len} / saída {self.out_len} / feature {self.feature_len} bytes")
+
+
+_TALK = threading.RLock()    # uma conversa com o mouse por vez: as respostas chegam a todos os que estão ouvindo
+
+
+def _exclusive(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _TALK:
+            return fn(*args, **kwargs)
+    return run
 
 
 def list_collections(vids: tuple[int, ...] = MOUSE_VIDS) -> list[Collection]:
@@ -128,6 +141,9 @@ def dump(t: Transport, ranges=DEFAULT_RANGES, timeout_ms: int = 300, progress: C
                 continue
             if rep.cmd != mp.CMD_READ:
                 continue
+            p = rep.payload
+            if len(p) < 5 or p[2] << 8 | p[3] != addr or p[4] != length:   # resposta de outro bloco
+                continue
             out.raw[addr] = rep.payload
             data = mp.parse_read_reply(rep, length)
             break   # resposta de leitura recebida (com status 0 ou não): não espera outra
@@ -190,6 +206,7 @@ def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
     return None
 
 
+@_exclusive
 def read_battery(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                  collections: Callable[[], list[Collection]] = list_collections) -> tuple[int | None, str]:
     """Abre o mouse só para perguntar a bateria. Devolve (percentual, mensagem)."""
@@ -207,6 +224,7 @@ def read_battery(open_transport: Callable[[Collection, Collection], Transport] =
     return level, "ok" if level is not None else "O mouse não respondeu à consulta de bateria (desligado ou fora de alcance?)."
 
 
+@_exclusive
 def read_status(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                 collections: Callable[[], list[Collection]] = list_collections) -> tuple[int | None, bool | None, int | None]:
     """(bateria %, carregando, estágio de DPI em uso) sem gravar nada; ``None`` no que o mouse não respondeu."""
@@ -249,6 +267,8 @@ def listen(stop, on_event: Callable[[bytes], None]) -> None:
         log.info("avisos do mouse: %s", e)
         return
     try:
+        with _TALK:
+            _go_online(t)    # sem isto o mouse pode não mandar os avisos
         while not stop.is_set():
             raw = t.recv(200)
             if raw is None:
@@ -261,6 +281,7 @@ def listen(stop, on_event: Callable[[bytes], None]) -> None:
         t.close()
 
 
+@_exclusive
 def read_memory(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                 collections: Callable[[], list[Collection]] = list_collections, progress=None) -> tuple[Dump | None, str]:
     """Achou as interfaces, abriu, leu. Devolve (dump, mensagem); ``dump`` é ``None`` se nem abriu."""
@@ -305,6 +326,7 @@ def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WR
     Sem resposta a tempo reenvia o mesmo bloco (até ``tries`` vezes); resposta com status diferente de 0 é recusa e para na hora."""
     if not mouse_mem.allowed(op.addr, op.data):
         return f"bloco {op.addr:04x} fora da lista permitida; nada foi enviado"
+    busy = False
     for _ in range(tries):
         for _ in range(DRAIN_LIMIT):
             if t.recv(1) is None:
@@ -317,7 +339,15 @@ def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WR
             rep = mp.parse_reply(raw) if raw else None
             if rep is None or rep.is_event or rep.cmd != mp.CMD_WRITE:
                 continue
-            return None if mp.write_acked(rep) else f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+            if mp.write_acked(rep):
+                return None
+            if len(rep.payload) > 1 and rep.payload[1] == 1:     # 1 = ocupado: espera um pouco e reenvia
+                busy = True
+                break
+            return f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+        if busy:
+            busy = False
+            time.sleep(0.02)
     return f"o mouse não confirmou o bloco {op.addr:04x} (tentei {tries} vezes)"
 
 
@@ -341,6 +371,7 @@ def _read_image(t: Transport) -> tuple[bytes | None, str]:
     return img, "ok"
 
 
+@_exclusive
 def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
                      open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                      collections: Callable[[], list[Collection]] = list_collections, timeout_ms: int = 300,
