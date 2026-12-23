@@ -463,14 +463,25 @@ class K619Light(QWidget):
         target.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return target
 
+    # Cada pedido devolve (título, pergunta, o que fazer) ou None: a tela do PC e o celular usam o mesmo texto e código.
+    def _ask_and_run(self, request) -> None:
+        if request is not None and dialogs.question(self, request[0], request[1]) == QMessageBox.Yes:
+            request[2]()
+
+    def _start(self, kind: str, text: str, work) -> None:
+        self._busy(True, text)
+        self._run(kind, work)
+
     def store(self) -> None:
         """Grava modo, brilho, velocidade e cor na memória do teclado (só pelo botão, depois de confirmar)."""
+        self._ask_and_run(self.store_request())
+
+    def store_request(self):
         d = self.draft
         if self.busy or not km.writable(d):
-            return
+            return None
         if d.mode == km.CUSTOM:
-            self._store_custom()
-            return
+            return self._custom_request()
         look, custom = km.look_for(d), km.palette_for(d)
         what = [f"modo {d.mode} ({km.MODE_NAME[d.mode]})"]
         if d.mode != km.OFF:
@@ -479,26 +490,23 @@ class K619Light(QWidget):
             what.append(f"velocidade {look.speed} de {k619_proto.SPEED_LEVELS}")
         if d.mode in k619_proto.MODE_OPTS and k619_proto.MODE_OPTS[d.mode].color:
             what.append("colorido" if look.color == k619_proto.MULTI else f"cor {d.color}")
-        ask = dialogs.question(
-            self, "Gravar no teclado",
+        ask = (
             "O Syntra vai ler o perfil de luz do K619, guardar um backup e gravar: " + ", ".join(what) + ".\n"
             "Depois relê a memória do teclado para conferir. Nada além da luz é alterado (teclas e macros ficam como estão)."
             + ("\n\nAtenção: a paleta de cores de TODOS os modos será regravada (as 7 cores padrão do software oficial, com a sua "
                "cor no modo escolhido). A paleta não dá para ler de volta nem desfazer; \"Voltar ao que estava\" só devolve o modo, "
                "o brilho e a velocidade." if custom else "")
             + "\n\nContinuar?")
-        if ask != QMessageBox.Yes:
-            return
-        self._busy(True, "Gravando…")
-        self._run("write", lambda: k619_hid.write_keyboard_light(d.mode, look, custom, self._backup))
+        mode = d.mode
+        return "Gravar no teclado", ask, lambda: self._start(
+            "write", "Gravando…", lambda: k619_hid.write_keyboard_light(mode, look, custom, self._backup))
 
-    def _store_custom(self) -> None:
+    def _custom_request(self):
         """Grava a imagem pintada (modo Personalizado): cores das teclas e modo 21, depois de confirmar."""
         d = self.draft
         colors = km.custom_colors(d)
         skipped = km.skipped_keys(d)
-        ask = dialogs.question(
-            self, "Gravar no teclado",
+        ask = (
             f"O Syntra vai gravar no K619 a imagem pintada ({len(colors)} teclas com cor) e passar o teclado para o modo "
             "Personalizado, depois de guardar um backup do perfil de luz.\n"
             "A mesma imagem vai para os 5 grupos de cor por tecla da memória do teclado (os que vieram de fábrica são "
@@ -506,10 +514,8 @@ class K619Light(QWidget):
             "Nada além da luz é alterado (teclas e macros ficam como estão)."
             + (f"\n\nSem LED no software oficial, não serão gravadas: {', '.join(skipped)}." if skipped else "")
             + "\n\nContinuar?")
-        if ask != QMessageBox.Yes:
-            return
-        self._busy(True, "Gravando…")
-        self._run("write", lambda: k619_hid.write_keyboard_custom(colors, self._backup))
+        return "Gravar no teclado", ask, lambda: self._start(
+            "write", "Gravando…", lambda: k619_hid.write_keyboard_custom(colors, self._backup))
 
     def read_from_keyboard(self) -> None:
         """Lê o perfil de luz que o teclado guarda e passa para a tela (só leitura)."""
@@ -519,15 +525,15 @@ class K619Light(QWidget):
         self._run("read", lambda: k619_hid.read_keyboard_light())
 
     def restore(self) -> None:
+        self._ask_and_run(self.restore_request())
+
+    def restore_request(self):
         if self.busy or self.restore_data is None:
-            return
-        ask = dialogs.question(self, "Voltar ao que estava",
-                                   "Devolver ao teclado o perfil de luz que ele tinha antes da primeira gravação desta sessão?")
-        if ask != QMessageBox.Yes:
-            return
+            return None
         data = self.restore_data
-        self._busy(True, "Restaurando…")
-        self._run("restore", lambda: k619_hid.restore_keyboard_light(data))
+        return ("Voltar ao que estava",
+                "Devolver ao teclado o perfil de luz que ele tinha antes da primeira gravação desta sessão?",
+                lambda: self._start("restore", "Restaurando…", lambda: k619_hid.restore_keyboard_light(data)))
 
     def _finished(self, kind: str, out) -> None:
         self._busy(False)

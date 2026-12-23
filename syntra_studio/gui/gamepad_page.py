@@ -41,6 +41,24 @@ def style_of(pad) -> str:
     return "ps" if pad.family in ("ps5", "ps4") else "xbox" if pad.family == "xbox" else "generic"
 
 
+def save_pad_settings(win, pad_id: str, values: dict, edit_game: str = "", save: bool = True) -> None:
+    """Guarda e aplica ajustes de um controle (no padrão ou no perfil de um jogo). ``None`` apaga a chave."""
+    cfg = dict(win.prefs.devices.get(pad_id, {}).get("pad", {}))
+    games = {k: dict(v) for k, v in (cfg.get("games") or {}).items()}
+    for k, v in values.items():
+        target = games.setdefault(edit_game, {}) if edit_game and k in gp.PROFILE_KEYS else cfg
+        if v is None:
+            target.pop(k, None)
+        else:
+            target[k] = v
+    if games:
+        cfg["games"] = games
+    win.prefs.set_device(pad_id, pad=cfg)
+    win.gamepads.apply(pad_id)
+    if save:
+        win.prefs.save()
+
+
 class GamepadPage(QWidget):
     """Uma página por controle conectado (recriada ao trocar de controle, como a página de dispositivo)."""
 
@@ -291,22 +309,9 @@ class GamepadPage(QWidget):
         self.win.toast(msg, "info" if ok else "error")
 
     def _set(self, save: bool = True, **values) -> None:
-        cfg = dict(self._root())
-        games = {k: dict(v) for k, v in (cfg.get("games") or {}).items()}
-        for k, v in values.items():
-            target = games.setdefault(self.edit_game, {}) if self.edit_game and k in gp.PROFILE_KEYS else cfg
-            if v is None:
-                target.pop(k, None)
-            else:
-                target[k] = v
-        if games:
-            cfg["games"] = games
-        self.win.prefs.set_device(self.pad_id, pad=cfg)
+        save_pad_settings(self.win, self.pad_id, values, self.edit_game, save)
         if "light" in values and hasattr(self, "light"):
             self.light.set_value(self._cfg().get("light", "sync"))
-        self.win.gamepads.apply(self.pad_id)
-        if save:
-            self.win.prefs.save()
 
     def _trigger_row(self, side: str, name: str, t: dict) -> QWidget:
         w = QWidget()

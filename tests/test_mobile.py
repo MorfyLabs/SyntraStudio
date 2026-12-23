@@ -200,9 +200,10 @@ def test_phone_lists_the_same_devices_as_the_pc_home(qapp, window, monkeypatch):
         assert ask(qapp, window, lambda k=d["image"]: window.mobile._image(k)).startswith(b"\x89PNG")
     mouse, keyboard = home["devices"]
     seen = ask(qapp, window, lambda: window.mobile._state(f"devices:{mouse['id']}"))["lighting"]
-    assert seen["target"] == mouse["id"] and "luz" in seen["other"]["note"]
+    assert seen["target"] == mouse["id"] and seen["other"]["name"] == "Mouse USB" and seen["panels"]
     seen = ask(qapp, window, lambda: window.mobile._state(f"devices:{keyboard['id']}"))["lighting"]
-    assert "macros" in seen["other"]["note"]
+    assert {"Aparelho", "Auto clique", "Novo macro"} <= {s["title"] for s in seen["panels"]}
+    json.dumps(seen)
     gone = ask(qapp, window, lambda: window.mobile._state("devices:periph:nao-existe"))["lighting"]
     assert gone["target"] == "all" and "other" not in gone
     with pytest.raises(ms.ActionError):  # sem luz para mudar
@@ -338,3 +339,164 @@ def test_switch_in_settings_starts_and_stops_the_bridge(qapp, window):
     window.mobile.set_enabled(False)
     assert not window.mobile.server.running and not window.mobile.watching()
     assert _wait(qapp, lambda: [a for a, _p in rules] == [True, False])
+
+
+# ===================================================================== ajustes de cada aparelho
+def _fields(qapp, win, target):
+    """{id do campo: campo} que o celular recebe para este aparelho."""
+    data = ask(qapp, win, lambda: win.mobile._state(f"devices:{target}"))
+    json.dumps(data)
+    return {f["id"]: f for s in data["lighting"]["panels"] for f in s["fields"] if f["id"]}
+
+
+def _set(qapp, win, target, field, value=None, **extra):
+    return ask(qapp, win, lambda: win.mobile._action("set", {"target": target, "field": field, "value": value, **extra}))
+
+
+def _with_peripherals(qapp, win, monkeypatch, *peripherals):
+    monkeypatch.setattr(win, "refresh_peripherals", lambda *a, **k: None)
+    assert _wait(qapp, lambda: not win._periph_busy)
+    win._periph_done(list(peripherals))
+
+
+def test_light_device_settings_from_the_phone(qapp, window):
+    d = next(x for x in window.devices if x.resizable_zones() or len(x.zones) > 1)
+    fields = _fields(qapp, window, d.id)
+    assert {"dev.name", "dev.control", "cal.0", "cal.reset"} <= set(fields)
+    _set(qapp, window, d.id, "dev.name", "Controladora da mesa")
+    assert window.device_name(d) == "Controladora da mesa"
+    _set(qapp, window, d.id, "cal.1", 50)
+    assert window.manager.config.calibration[d.id] == [1.0, 0.5, 1.0]
+    _set(qapp, window, d.id, "cal.reset")
+    assert d.id not in window.manager.config.calibration
+    zi = next(int(k.split(".")[1]) for k in fields if k.startswith("zone."))
+    _set(qapp, window, d.id, f"zone.{zi}.name", "Fan de cima")
+    assert window.prefs.zone_meta(d.id, zi)["name"] == "Fan de cima"
+    _set(qapp, window, d.id, f"zone.{zi}.own", True)
+    _set(qapp, window, d.id, f"zone.{zi}.color", "#AA0000")
+    assert window.manager.settings(d).zones[str(zi)]["colors"][0] == "#aa0000"
+    _set(qapp, window, d.id, f"zone.{zi}.on", False)
+    assert window.manager.settings(d).zones[str(zi)]["mode"] == "sw:off"
+    if d.resizable_zones():
+        rz, lo, hi = d.resizable_zones()[0]
+        _set(qapp, window, d.id, f"zone.{rz}.leds", hi + 500)  # fora do limite: fica no máximo do aparelho
+        assert _wait(qapp, lambda: next(x for x in window.devices if x.id == d.id).zones[rz].led_count == hi)
+    _set(qapp, window, d.id, "dev.control", False)
+    assert window.manager.settings(d).released
+
+
+def test_only_listed_fields_with_valid_values_are_accepted(qapp, window):
+    d = window.devices[0]
+    for field, value in (("nao.existe", 1), ("dev.name", "x" * 61), ("dev.name", 5), ("cal.0", "muito"),
+                         ("dev.control", "sim"), ("dev.icon", "../x"), ("", None)):
+        with pytest.raises(ms.ActionError):
+            _set(qapp, window, d.id, field, value)
+    with pytest.raises(ms.ActionError):
+        _set(qapp, window, "periph:nao-existe", "periph.name", "x")
+
+
+def test_keyboard_locks_autoclick_and_macros_from_the_phone(qapp, window, monkeypatch):
+    from syntra_studio.inventory import Peripheral
+    from syntra_studio.keyboard_win import Keyboard
+    from tests.test_gui import _KbApi
+
+    api = _KbApi()
+    window.kb_tools = Keyboard(api)
+    kb = Peripheral("keyboard", "Teclado Genérico", "1A2C:0001")
+    _with_peripherals(qapp, window, monkeypatch, kb)
+    t = f"periph:{kb.key}"
+    _set(qapp, window, t, "lock.caps", True)
+    assert api.locks[0x14] is True
+    _set(qapp, window, t, "click.combo", "ctrl+f7")
+    _set(qapp, window, t, "click.interval", "250")
+    _set(qapp, window, t, "click.button", "right")
+    ac = window.manager.config.keyboard["autoclick"]
+    assert (ac["combo"], ac["interval_ms"], ac["button"]) == ("Ctrl+F7", 250, "right")
+    with pytest.raises(ms.ActionError):  # letra sozinha atrapalharia a digitação
+        _set(qapp, window, t, "click.combo", "a")
+    _set(qapp, window, t, "macro.add")
+    mid = window.keyboard_service.cfg.macros[-1].id
+    _set(qapp, window, t, f"macro.{mid}.name", "Assinatura")
+    _set(qapp, window, t, f"macro.{mid}.combo", "Ctrl+Shift+K")
+    _set(qapp, window, t, f"macro.{mid}.value", "obrigado")
+    saved = window.manager.config.keyboard["macros"][-1]
+    assert (saved["name"], saved["combo"], saved["value"]) == ("Assinatura", "Ctrl+Shift+K", "obrigado")
+    with pytest.raises(ms.ActionError, match="confirmado"):
+        _set(qapp, window, t, f"macro.{mid}.remove")
+    remove = _fields(qapp, window, t)[f"macro.{mid}.remove"]
+    with pytest.raises(ms.ActionError, match="mudaram"):
+        _set(qapp, window, t, f"macro.{mid}.remove", confirm=True, seen="outra pergunta")
+    _set(qapp, window, t, f"macro.{mid}.remove", confirm=True, seen=remove["confirm"])
+    assert not window.keyboard_service.cfg.macros
+
+
+def test_mouse_settings_and_m686_dpi_from_the_phone(qapp, window, monkeypatch):
+    from syntra_studio import inventory, mouse_hid, winmouse
+
+    calls = []
+
+    class Fake:
+        def read(self):
+            return winmouse.MouseSettings()
+
+        def __getattr__(self, name):
+            return lambda *a: calls.append((name, a)) or True
+
+    monkeypatch.setattr(winmouse, "supported", lambda: True)
+    monkeypatch.setattr(winmouse, "WinMouse", Fake)
+    monkeypatch.setattr(mouse_hid, "read_memory", lambda *a, **k: (None, "mouse não encontrado"))
+    mouse = inventory.Peripheral("mouse", inventory.M686_NAME, "25A7:FA35")
+    _with_peripherals(qapp, window, monkeypatch, mouse)
+    t = f"periph:{mouse.key}"
+    _set(qapp, window, t, "win.speed", 99)
+    assert calls[-1] == ("set_speed", (20,))
+    assert "mouse.read" not in _fields(qapp, window, t)  # ler e gravar passam pela página do PC
+    _set(qapp, window, t, "mouse.open")
+    assert window.current == t
+    _set(qapp, window, t, "dpi.0.value", 1649)
+    assert window.periph_page.panel.prof.dpi[0].value == 1600
+    assert window.prefs.devices[mouse.key]["mouse"]["profiles"][0]["dpi"][0]["value"] == 1600
+    fields = _fields(qapp, window, t)
+    assert "mouse.write" not in fields  # sem leitura não há o que gravar
+    with pytest.raises(ms.ActionError, match="confirmado"):
+        _set(qapp, window, t, "mouse.read")
+    _set(qapp, window, t, "mouse.read", confirm=True, seen=fields["mouse.read"]["confirm"])
+    assert _wait(qapp, lambda: not window.periph_page.panel._diag_busy)
+
+
+def test_k619_light_is_written_only_after_confirming(qapp, window, monkeypatch):
+    from syntra_studio import inventory, k619_hid
+
+    written = []
+    monkeypatch.setattr(k619_hid, "write_keyboard_light",
+                        lambda *a, **k: written.append(a) or k619_hid.WriteResult(True, "Gravado", verified=True))
+    kb = inventory.Peripheral("keyboard", inventory.K619_NAME, "258A:0049")
+    _with_peripherals(qapp, window, monkeypatch, kb)
+    t = f"periph:{kb.key}"
+    _set(qapp, window, t, "k619.open")
+    _set(qapp, window, t, "k619.mode", "2")
+    _set(qapp, window, t, "k619.bright", 5)
+    fields = _fields(qapp, window, t)
+    assert window.periph_page.k619_light.draft.mode == 2 and not written
+    with pytest.raises(ms.ActionError, match="confirmado"):
+        _set(qapp, window, t, "k619.store")
+    _set(qapp, window, t, "k619.store", confirm=True, seen=fields["k619.store"]["confirm"])
+    assert _wait(qapp, lambda: not window.periph_page.k619_light.busy) and len(written) == 1
+
+
+def test_controller_settings_from_the_phone(qapp, window):
+    from syntra_studio.gamepads import Pad
+
+    pad = Pad("ps5:teste", "DualSense", "ps5", "Bluetooth")
+    window.gamepads._pads[pad.id] = pad
+    t = f"pad:{pad.id}"
+    for field, value in (("pad.players", "2"), ("tl.preset", "resist"), ("tl.strength", 7), ("rumble_l", 30),
+                         ("drift.on", True), ("drift.l.inner", 12), ("drift.lt", 5)):
+        _set(qapp, window, t, field, value)
+    cfg = window.prefs.devices[pad.id]["pad"]
+    assert cfg["players"] == 2 and cfg["rumble_l"] == 30
+    assert (cfg["tl"]["preset"], cfg["tl"]["strength"]) == ("resist", 7)
+    assert cfg["drift"]["on"] and cfg["drift"]["l"]["inner"] == 0.12 and cfg["drift"]["lt"] == 0.05
+    _set(qapp, window, t, "drift.calibrate")
+    assert _wait(qapp, lambda: window.prefs.devices[pad.id]["pad"]["drift"]["l"]["inner"] != 0.12, ms=8000)
+    window.gamepads._pads.pop(pad.id)
