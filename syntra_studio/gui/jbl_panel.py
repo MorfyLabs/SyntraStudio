@@ -5,10 +5,11 @@ Só o que o próprio fone guarda ou executa (``jbl_proto``). Todo acesso USB rod
 """
 from __future__ import annotations
 
+import sys
 import threading
 
-from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import jbl_hid, jbl_proto as jp
 from .pages import section
@@ -16,6 +17,20 @@ from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
 REFRESH_MS = 5000
 KEEPER_MS = 15000
+MIC_WORDS = ("quantum", "610")
+
+
+def mic_gain(value: int | None = None) -> int | None:
+    """Ganho do microfone do fone no Windows (0 a 100); ``None`` se não der para ler."""
+    if sys.platform != "win32":
+        return None
+    from .. import audio_win
+
+    try:
+        return audio_win.capture_volume(MIC_WORDS, value)
+    except OSError as exc:
+        jbl_hid.log.warning("JBL: microfone: %s", exc)
+        return None
 
 
 class _Bridge(QObject):
@@ -58,25 +73,62 @@ class JblPanel(QWidget):
         sl.addWidget(label("Deixe o JBL QuantumENGINE fechado (também na bandeja), senão ele desfaz o que for escolhido aqui.",
                            "small", wrap=True))
         col.addWidget(status)
-        col.addWidget(self._light_section())
 
-        mic, ml = section("Microfone", "Quanto da sua voz volta nos fones.")
-        self.sidetone = ChipGroup(list(jp.SIDETONE))
-        self.sidetone.changed.connect(lambda k: self._write(lambda h: h.set_sidetone(int(k))))
-        ml.addWidget(self.sidetone)
-        col.addWidget(mic)
+        # cartões lado a lado, como no programa da JBL
+        cards = QGridLayout()
+        cards.setSpacing(16)
+        cards.addWidget(self._light_section(), 0, 0, 2, 1)
+        cards.addWidget(self._mic_section(), 0, 1)
         power, pl = section("Desligar sozinho", "Tempo sem uso até o fone desligar.")
         self.auto_off = ChipGroup(list(jp.AUTO_OFF_CHOICES))
         self.auto_off.changed.connect(lambda k: self._write(lambda h: h.set_auto_off(int(k))))
         pl.addWidget(self.auto_off)
-        col.addWidget(power)
+        cards.addWidget(power, 1, 1)
+        cards.setColumnStretch(0, 1)
+        cards.setColumnStretch(1, 1)
+        col.addLayout(cards)
         col.addWidget(label("Equalizador, som espacial, Footstep Booster e redução de ruído são feitos pelo programa da "
-                            "JBL no computador, não pelo fone: o Syntra não os controla.", "small", wrap=True))
+                            "JBL no computador, não pelo fone: o Syntra ainda não os faz.", "small", wrap=True))
 
         self._send_timer = QTimer(self, singleShot=True, interval=350)
         self._send_timer.timeout.connect(self._send_light)
         self._refresh_timer = QTimer(self, interval=REFRESH_MS)
         self._refresh_timer.timeout.connect(self.refresh_state)
+
+    def _mic_section(self) -> QWidget:
+        box, bl = section("Microfone")
+        head = QHBoxLayout()
+        head.addWidget(label("Ganho", "field"))
+        head.addStretch(1)
+        self.gain_value = label("—", "value")
+        head.addWidget(self.gain_value)
+        bl.addLayout(head)
+        self.gain = QSlider(Qt.Horizontal)
+        self.gain.setRange(0, 100)
+        self.gain.setAccessibleName("Ganho do microfone")
+        self.gain.setEnabled(False)
+        self.gain.valueChanged.connect(self._set_gain)
+        bl.addWidget(self.gain)
+        bl.addWidget(label("Tom lateral (sua voz nos fones)", "field"))
+        self.sidetone = ChipGroup(list(jp.SIDETONE))
+        self.sidetone.changed.connect(lambda k: self._write(lambda h: h.set_sidetone(int(k))))
+        bl.addWidget(self.sidetone)
+        return box
+
+    def _set_gain(self, value: int) -> None:
+        now = mic_gain(value)
+        self.gain_value.setText("—" if now is None else f"{now}%")
+
+    def _show_gain(self) -> None:
+        if self.gain.isSliderDown():
+            return
+        now = mic_gain()
+        self.gain.setEnabled(now is not None)
+        self.gain_value.setText("microfone não encontrado" if now is None else f"{now}%")
+        if now is not None:
+            self.gain.blockSignals(True)
+            self.gain.setValue(now)
+            self.gain.blockSignals(False)
 
     def _light_section(self) -> QWidget:
         box, bl = section("Luz do logo")
@@ -167,6 +219,7 @@ class JblPanel(QWidget):
         _background(self._bridge, tag, action)
 
     def refresh_state(self) -> None:
+        self._show_gain()
         self._queue("read", lambda h: h.read())
 
     def _done(self, tag: str, result) -> None:

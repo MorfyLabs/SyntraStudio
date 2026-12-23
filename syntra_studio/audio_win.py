@@ -269,3 +269,41 @@ class Loopback(_Stream):
             else:
                 out.frombytes(ctypes.string_at(buf, 4 * n))
             _call(self.service, 4, frames, argtypes=(c_uint32,))
+
+
+IID_VOLUME = GUID.of("5CDF2C82-841E-4546-9722-0CF74078229A")
+
+
+def capture_volume(words: tuple[str, ...], value: int | None = None) -> int | None:
+    """Volume (0 a 100) do microfone cujo nome tem todas as ``words``; com ``value``, ajusta antes de ler.
+
+    ``None``: nenhum microfone ativo com esse nome. É o mesmo controle das Configurações de som do Windows."""
+    co_init()
+    e = _enumerator()
+    col = c_void_p()
+    try:
+        _call(e, 3, E_CAPTURE, DEVICE_STATE_ACTIVE, byref(col), argtypes=(ctypes.c_int, wintypes.DWORD, POINTER(c_void_p)))
+        n = c_uint32()
+        _call(col, 3, byref(n), argtypes=(POINTER(c_uint32),))
+        for i in range(n.value):
+            dev, volume = c_void_p(), c_void_p()
+            _call(col, 4, i, byref(dev), argtypes=(c_uint32, POINTER(c_void_p)))
+            try:
+                name = _device_name(dev).lower()
+                if not all(w in name for w in words):
+                    continue
+                _call(dev, 3, byref(IID_VOLUME), CLSCTX_ALL, None, byref(volume),
+                      argtypes=(POINTER(GUID), wintypes.DWORD, c_void_p, POINTER(c_void_p)))
+                if value is not None:
+                    _call(volume, 7, ctypes.c_float(max(0, min(100, value)) / 100), None,
+                          argtypes=(ctypes.c_float, c_void_p))
+                level = ctypes.c_float()
+                _call(volume, 9, byref(level), argtypes=(POINTER(ctypes.c_float),))
+                return round(level.value * 100)
+            finally:
+                _release(volume)
+                _release(dev)
+    finally:
+        _release(col)
+        _release(e)
+    return None
