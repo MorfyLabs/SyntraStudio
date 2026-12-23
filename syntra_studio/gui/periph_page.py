@@ -82,7 +82,11 @@ class PeriphPage(QWidget):
             col.addStretch(1)
             top.addLayout(col, 1)
             il.addLayout(top)
-            lay.addWidget(info)
+            if jbl_proto.USB_ID not in periph.ids:   # o fone JBL tem o próprio cabeçalho, com a foto
+                lay.addWidget(info)
+            else:
+                info.setParent(self)
+                info.hide()
 
         if periph.kind == "mouse" and winmouse.supported() and not periph.rapoo:   # no Rapoo vai depois do painel
             lay.addWidget(self._windows_section())
