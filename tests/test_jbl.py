@@ -20,7 +20,7 @@ class Fake:
 
 
 def test_light_reports_custom_and_preset():
-    light = jp.Light(preset="custom", effect="breathing", speed=25, colors=["#ff0000", "#00ff00"])
+    light = jp.Light(preset="custom", speed=25, keys=[jp.Key("#ff0000", "breathing", 0), jp.Key("#00ff00", "breathing", 5)])
     assert jp.light_reports(light) == [bytes((0x4C, 0, 25, 2)), bytes((0x4D, 0, 0, 255, 0, 0, 0, 0)),
                                        bytes((0x4D, 0, 1, 0, 255, 0, 0, 5))]
     first = jp.light_reports(jp.Light(preset="dystopia"))
@@ -29,7 +29,7 @@ def test_light_reports_custom_and_preset():
 
 def test_set_light_turns_on_first_and_off_sends_only_the_switch():
     fake = Fake({jp.LIGHT_GET: b"\x00"})
-    jbl_hid.Headset(fake).set_light(jp.Light(preset="custom", colors=["#010203"]))
+    jbl_hid.Headset(fake).set_light(jp.Light(preset="custom", keys=[jp.Key("#010203", "solid", 0)]))
     assert fake.sent == [bytes((0x4B, 1)), bytes((0x4C, 0, 75, 1)), bytes((0x4D, 0, 0, 1, 2, 3, 1, 0)), bytes((0x4B, 1))]
     fake.sent.clear()
     jbl_hid.Headset(fake).set_light(jp.Light(on=False))
@@ -56,6 +56,18 @@ def test_writes_are_limited():
 
 
 def test_bad_saved_light_falls_back():
-    light = jp.Light.from_dict({"preset": "x", "speed": 3, "colors": ["red", "#ABCDEF"] + ["#000000"] * 9})
-    assert light.preset == "sound" and light.speed == 75 and light.colors[0] == "#abcdef"
-    assert len(light.colors) == jp.MAX_COLORS
+    light = jp.Light.from_dict({"preset": "x", "speed": 3, "keys": [["red", "solid", 0], ["#ABCDEF", "wave", 4],
+                                                                   ["#000000", "no", 6], ["#111111", "solid", 99]]})
+    assert light.preset == "sound" and light.speed == 75 and light.keys == [jp.Key("#abcdef", "wave", 0)]
+
+
+def test_blocks_split_remove_and_start_from_a_preset():
+    light = jp.Light(preset="sound")
+    assert [light.length(i) for i in range(5)] == [2, 2, 2, 2, 2]
+    assert light.split(0) and light.preset == "custom" and light.speed == 100
+    assert [k.start for k in light.keys] == [0, 1, 2, 4, 6, 8]
+    assert not light.split(0)                       # um pedaço só não divide
+    light.set_key(1, color="#FF0000", effect="solid")
+    assert light.keys[1] == jp.Key("#ff0000", "solid", 1)
+    assert light.remove(0) and light.keys[0] == jp.Key("#ff0000", "solid", 0)
+    assert jp.Light.from_dict(light.to_dict()) == light

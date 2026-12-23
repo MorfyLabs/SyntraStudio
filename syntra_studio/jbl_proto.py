@@ -22,7 +22,7 @@ EFFECTS = (("solid", "Fixa", 1), ("breathing", "Respiração", 0), ("wave", "Ond
 SPEEDS = (("0.5x", 100), ("1x", 75), ("1.5x", 50), ("2x", 25))
 SIDETONE = (("0", "Desligado"), ("1", "Baixo"), ("2", "Médio"), ("3", "Alto"))
 AUTO_OFF_CHOICES = (("0", "Nunca"), ("6", "30 min"), ("12", "1 hora"), ("24", "2 horas"))
-MAX_COLORS, SEGMENTS = 5, 10
+SEGMENTS = 10        # o efeito é dividido em 10 pedaços; cada bloco começa num deles (até 10 blocos)
 
 
 @dataclass(frozen=True)
@@ -46,12 +46,11 @@ PRESETS: dict[str, tuple[str, int, tuple[Key, ...]]] = {
 
 @dataclass
 class Light:
-    """O que a pessoa escolheu para a luz do logo."""
+    """O que a pessoa escolheu para a luz do logo. ``keys`` são os blocos do modo personalizado."""
     on: bool = True
     preset: str = "sound"          # chave de PRESETS ou "custom"
-    effect: str = "solid"
     speed: int = 75
-    colors: list[str] = field(default_factory=lambda: ["#ff6a00"])
+    keys: list[Key] = field(default_factory=lambda: [Key("#ff6a00", "solid", 0)])
 
     @classmethod
     def from_dict(cls, data: object) -> "Light":
@@ -60,27 +59,68 @@ class Light:
         out.on = bool(d.get("on", True))
         if d.get("preset") in PRESETS or d.get("preset") == "custom":
             out.preset = d["preset"]
-        if d.get("effect") in {k for k, _n, _v in EFFECTS}:
-            out.effect = d["effect"]
         if d.get("speed") in {v for _n, v in SPEEDS}:
             out.speed = d["speed"]
-        colors = d.get("colors")
-        if isinstance(colors, list):
-            valid = [c.lower() for c in colors if isinstance(c, str) and _rgb(c) is not None]
-            out.colors = valid[:MAX_COLORS] or out.colors
+        effects = {k for k, _n, _v in EFFECTS}
+        keys: dict[int, Key] = {}
+        for item in d.get("keys") if isinstance(d.get("keys"), list) else []:
+            if not (isinstance(item, list) and len(item) == 3):
+                continue
+            color, effect, start = item
+            if (isinstance(color, str) and _rgb(color) is not None and effect in effects
+                    and isinstance(start, int) and 0 <= start < SEGMENTS):
+                keys[start] = Key(color.lower(), effect, start)
+        if keys:
+            blocks = [keys[s] for s in sorted(keys)]
+            out.keys = [Key(blocks[0].color, blocks[0].effect, 0), *blocks[1:]]
         return out
 
     def to_dict(self) -> dict:
-        return {"on": self.on, "preset": self.preset, "effect": self.effect, "speed": self.speed,
-                "colors": list(self.colors)}
+        return {"on": self.on, "preset": self.preset, "speed": self.speed,
+                "keys": [[k.color, k.effect, k.start] for k in self.keys]}
 
     def frames(self) -> tuple[int, tuple[Key, ...]]:
-        """(velocidade, quadros) a enviar."""
+        """(velocidade, blocos) a enviar."""
         if self.preset != "custom":
             _name, speed, keys = PRESETS[self.preset]
             return speed, keys
-        n = len(self.colors)
-        return self.speed, tuple(Key(c, self.effect, i * SEGMENTS // n) for i, c in enumerate(self.colors))
+        return self.speed, tuple(self.keys)
+
+    # -- edição dos blocos: mexer num efeito pronto passa para o personalizado, partindo dele ----------------------
+    def customize(self) -> None:
+        if self.preset != "custom":
+            speed, keys = self.frames()
+            self.preset, self.keys = "custom", list(keys)
+            self.speed = min((v for _n, v in SPEEDS), key=lambda v: abs(v - speed))
+
+    def length(self, i: int) -> int:
+        _speed, keys = self.frames()
+        return (keys[i + 1].start if i + 1 < len(keys) else SEGMENTS) - keys[i].start
+
+    def split(self, i: int) -> bool:
+        """A tesoura: divide o bloco ao meio."""
+        size = self.length(i)
+        if size < 2:
+            return False
+        self.customize()
+        k = self.keys[i]
+        self.keys.insert(i + 1, Key(k.color, k.effect, k.start + size // 2))
+        return True
+
+    def remove(self, i: int) -> bool:
+        """A lixeira: o bloco vizinho ocupa o lugar."""
+        if len(self.frames()[1]) < 2:
+            return False
+        self.customize()
+        del self.keys[i]
+        first = self.keys[0]
+        self.keys[0] = Key(first.color, first.effect, 0)
+        return True
+
+    def set_key(self, i: int, color: str | None = None, effect: str | None = None) -> None:
+        self.customize()
+        k = self.keys[i]
+        self.keys[i] = Key((color or k.color).lower(), effect or k.effect, k.start)
 
 
 def _rgb(color: str) -> tuple[int, int, int] | None:

@@ -8,7 +8,8 @@ from __future__ import annotations
 import sys
 import threading
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import jbl_hid, jbl_proto as jp
@@ -50,6 +51,42 @@ def _background(bridge: _Bridge, tag: object, action) -> None:
             pass   # a página já foi destruída
 
     threading.Thread(target=job, name="jbl", daemon=True).start()
+
+
+class BlockBar(QWidget):
+    """Os blocos do efeito, como no programa da JBL: clicar escolhe o bloco."""
+
+    picked = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: tuple = ()
+        self.index = 0
+        self.setFixedHeight(46)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Blocos do efeito")
+
+    def show_keys(self, keys: tuple, index: int) -> None:
+        self.keys, self.index = tuple(keys), index
+        self.update()
+
+    def _rect(self, i: int) -> QRectF:
+        unit = self.width() / jp.SEGMENTS
+        end = self.keys[i + 1].start if i + 1 < len(self.keys) else jp.SEGMENTS
+        return QRectF(self.keys[i].start * unit + 2, 2, (end - self.keys[i].start) * unit - 4, self.height() - 4)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        for i, key in enumerate(self.keys):
+            g.setBrush(QColor(key.color))
+            g.setPen(QPen(QColor("#FFFFFF"), 2.5) if i == self.index else QPen(QColor(255, 255, 255, 60), 1))
+            g.drawRoundedRect(self._rect(i), 8, 8)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        for i in range(len(self.keys)):
+            if self._rect(i).contains(ev.position()):
+                self.picked.emit(i)
 
 
 class JblPanel(QWidget):
@@ -140,62 +177,80 @@ class JblPanel(QWidget):
         self.preset.changed.connect(lambda k: self._change(preset=k))
         bl.addWidget(self.preset)
 
-        self.custom = QWidget()
-        self.custom.setObjectName("clear")
-        cl = QVBoxLayout(self.custom)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(10)
-        self.effect = ChipGroup([(k, n) for k, n, _v in jp.EFFECTS], self.light.effect)
-        self.effect.changed.connect(lambda k: self._change(effect=k))
-        cl.addWidget(label("Efeito", "small"))
-        cl.addWidget(self.effect)
-        self.speed = ChipGroup([(str(v), n) for n, v in jp.SPEEDS], str(self.light.speed))
-        self.speed.changed.connect(lambda k: self._change(speed=int(k)))
-        cl.addWidget(label("Velocidade", "small"))
-        cl.addWidget(self.speed)
-        cl.addWidget(label("Cores (até 5)", "small"))
-        self.colors_row = QHBoxLayout()
-        self.colors_row.setSpacing(8)
-        cl.addLayout(self.colors_row)
-        bl.addWidget(self.custom)
-        self._build_colors()
-        self.custom.setVisible(self.light.preset == "custom")
+        self.block = 0
+        self.bar = BlockBar()
+        self.bar.picked.connect(self._pick_block)
+        bl.addWidget(self.bar)
+        tools = QHBoxLayout()
+        self.cut = button("✂ Dividir", "quiet", "Divide o bloco escolhido em dois")
+        self.cut.clicked.connect(self._split)
+        self.trash = button("Apagar bloco", "quiet", "O bloco vizinho ocupa o lugar")
+        self.trash.clicked.connect(self._remove)
+        tools.addWidget(self.cut)
+        tools.addWidget(self.trash)
+        tools.addStretch(1)
+        bl.addLayout(tools)
+        row = QHBoxLayout()
+        row.addWidget(label("Cor", "field"))
+        win = self.win
+        self.well = ColorButton("#ff6a00", "Cor do bloco", lambda: win.prefs.recent_colors, lambda: win.palette)
+        self.well.committed.connect(self._color)
+        row.addWidget(self.well)
+        row.addStretch(1)
+        bl.addLayout(row)
+        bl.addWidget(label("Efeito do bloco", "small"))
+        self.effect = ChipGroup([(k, n) for k, n, _v in jp.EFFECTS])
+        self.effect.changed.connect(self._effect)
+        bl.addWidget(self.effect)
+        bl.addWidget(label("Velocidade", "small"))
+        self.speed = ChipGroup([(str(v), n) for n, v in jp.SPEEDS])
+        self.speed.changed.connect(self._speed)
+        bl.addWidget(self.speed)
+        self._show_blocks()
         return box
 
-    def _build_colors(self) -> None:
-        while self.colors_row.count():
-            widget = self.colors_row.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()
-                widget.deleteLater()
-        win = self.win
-        for i, color in enumerate(self.light.colors):
-            well = ColorButton(color, f"Cor {i + 1} do fone", lambda: win.prefs.recent_colors, lambda: win.palette)
-            well.committed.connect(lambda c, i=i: self._color(i, c))
-            self.colors_row.addWidget(well)
-        for text, ok, delta in (("+ cor", len(self.light.colors) < jp.MAX_COLORS, 1),
-                                ("− cor", len(self.light.colors) > 1, -1)):
-            if ok:
-                b = button(text, "quiet")
-                b.clicked.connect(lambda _=False, d=delta: self._count(d))
-                self.colors_row.addWidget(b)
-        self.colors_row.addStretch(1)
+    def _show_blocks(self) -> None:
+        speed, keys = self.light.frames()
+        self.block = min(self.block, len(keys) - 1)
+        key = keys[self.block]
+        self.bar.show_keys(keys, self.block)
+        self.well.set_color(key.color)
+        self.effect.set_value(key.effect)
+        self.speed.set_value(str(min((v for _n, v in jp.SPEEDS), key=lambda v: abs(v - speed))))
+        self.preset.set_value(self.light.preset)
+        self.cut.setEnabled(self.light.length(self.block) > 1)
+        self.trash.setEnabled(len(keys) > 1)
 
     # -- escolhas ----------------------------------------------------------------------------------------------
-    def _color(self, i: int, color: str) -> None:
-        colors = list(self.light.colors)
-        colors[i] = color.lower()
-        self._change(colors=colors)
+    def _pick_block(self, i: int) -> None:
+        self.block = i
+        self._show_blocks()
 
-    def _count(self, delta: int) -> None:
-        colors = list(self.light.colors)
-        self._change(colors=colors + [colors[-1]] if delta > 0 else colors[:-1])
-        self._build_colors()
+    def _split(self) -> None:
+        if self.light.split(self.block):
+            self._change()
+
+    def _remove(self) -> None:
+        if self.light.remove(self.block):
+            self.block = max(0, self.block - 1)
+            self._change()
+
+    def _color(self, color: str) -> None:
+        self.light.set_key(self.block, color=color)
+        self._change()
+
+    def _effect(self, effect: str) -> None:
+        self.light.set_key(self.block, effect=effect)
+        self._change()
+
+    def _speed(self, value: str) -> None:
+        self.light.customize()
+        self._change(speed=int(value))
 
     def _change(self, **values) -> None:
         for k, v in values.items():
             setattr(self.light, k, v)
-        self.custom.setVisible(self.light.preset == "custom")
+        self._show_blocks()
         self.win.prefs.set_device(self.dev_id, jbl_light=self.light.to_dict())
         self.win.prefs.save()
         self._send_timer.start()
