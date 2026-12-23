@@ -1,4 +1,4 @@
-<p align="center"><img src="./.github/assets/syntra-overview-v1.png" alt="Syntra Studio — RGB, jogos e perfis. Efeitos por LED e por zona, Perfis para jogos, Controle de ventoinhas." width="100%"></p>
+<p align="center"><img src="./.github/assets/syntra-overview-v2.webp" alt="Syntra Studio para Windows e Android: efeitos por LED e por zona, perfis e RGB que reage aos jogos, controle de ventoinhas e sensores, controle pelo celular na rede local e atualizações pelo app." width="100%"></p>
 
 <!-- Syntra Studio | documentação principal -->
 
@@ -15,12 +15,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Morfy3D/SyntraStudio/releases/latest"><img src="https://img.shields.io/github/v/release/Morfy3D/SyntraStudio?display_name=tag&style=for-the-badge" alt="Última versão"></a>
-  <a href="https://github.com/Morfy3D/SyntraStudio/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Morfy3D/SyntraStudio/build.yml?branch=main&style=for-the-badge" alt="Build"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest"><img src="https://img.shields.io/github/v/release/MorfyLabs/SyntraStudio?display_name=tag&style=for-the-badge" alt="Última versão"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/MorfyLabs/SyntraStudio/build.yml?branch=main&style=for-the-badge" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue?style=for-the-badge" alt="Licença"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12 no build oficial">
   <img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++17">
+  <img src="https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8 ou mais novo">
+</p>
+
+<p align="center">
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraStudio-Setup.exe"><img src="./.github/assets/botao-windows.svg" alt="Baixar para Windows" width="250" height="64"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraMobile.apk"><img src="./.github/assets/botao-android.svg" alt="Baixar para Android" width="250" height="64"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases"><img src="./.github/assets/botao-versoes.svg" alt="Ver todas as versões" width="250" height="64"></a>
 </p>
 
 ---
@@ -319,7 +326,7 @@ O filtro `--device` aceita parte do nome ou identificador do dispositivo. Consul
 
 ## Download e instalação
 
-1. Abra a página de [Releases](https://github.com/Morfy3D/SyntraStudio/releases/latest).
+1. Abra a página de [Releases](https://github.com/MorfyLabs/SyntraStudio/releases/latest).
 2. Baixe o instalador `SyntraStudio-Setup-X.Y.Z.exe`.
 3. Execute o instalador e siga as instruções.
 
@@ -360,7 +367,7 @@ O metadado do pacote Python declara `requires-python = >=3.10`, mas o script de 
 Clone o repositório:
 
 ```powershell
-git clone https://github.com/Morfy3D/SyntraStudio.git
+git clone https://github.com/MorfyLabs/SyntraStudio.git
 cd SyntraStudio
 ```
 
@@ -570,8 +577,8 @@ O projeto declara **GNU General Public License v2.0 ou posterior (GPL-2.0-or-lat
 
 O núcleo OpenRGB embarcado também é distribuído sob GPL-2.0. O processo de build copia o aviso de licença do OpenRGB para a distribuição. Componentes externos, como LibreHardwareMonitor, PawnIO e o SDK Corsair, mantêm seus próprios termos e condições; a licença do Syntra não substitui as licenças desses componentes.
 
-- [Releases](https://github.com/Morfy3D/SyntraStudio/releases)
-- [Código-fonte](https://github.com/Morfy3D/SyntraStudio)
+- [Releases](https://github.com/MorfyLabs/SyntraStudio/releases)
+- [Código-fonte](https://github.com/MorfyLabs/SyntraStudio)
 - [OpenRGB](https://openrgb.org)
 - [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
 - [Corsair iCUE SDK](https://github.com/CorsairOfficial/cue-sdk)
