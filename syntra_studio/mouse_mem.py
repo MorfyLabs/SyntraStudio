@@ -159,11 +159,84 @@ def allowed(addr: int, data: bytes) -> bool:
         return data[2] == 0 and data[0] == data[1] and byte_to_dpi(data[0]) is not None
     if len(data) == 4 and addr in range(COLOR_ADDR, COLOR_ADDR + 4 * STAGES, 4):
         return True
+    if addr == LIGHT_ADDR:
+        return (len(data) == 7 and data[0] in LIGHT_MODES.values() and data[4] in SPEED_STREAM + SPEED_OTHER + (0,)
+                and data[5] in BRIGHTNESS + (0,))
     if len(data) != 2:
         return False
+    if addr == POLL_ADDR:
+        return data[0] in POLLING_CODES.values()
+    if addr == LED_DPI_ADDR:
+        return data[0] in DPI_LED_MODES.values()
     if addr == ACTIVE_ADDR:
         return 0 <= data[0] < STAGES
     return addr == COUNT_ADDR and 1 <= data[0] <= STAGES
+
+
+# Luz, luz do DPI e polling: formato tirado do OemDrv.exe e igual ao do projeto aberto OpenMouse (Redragon da família CompX).
+POLL_ADDR, LED_DPI_ADDR, LIGHT_ADDR = 0x00, 0x4C, 0xA0
+LIGHT_MODES = {"streaming": 0, "breathing": 1, "steady": 2, "off": 4}     # "neon" não tem número conhecido
+SPEED_STREAM = (0x2D, 0x28, 0x23, 0x1E, 0x19, 0x13, 0x0F, 0x0A, 0x05, 0x03)   # níveis 1 a 10
+SPEED_OTHER = (0xFF, 0xE6, 0xD2, 0xBE, 0xAA, 0x96, 0x82, 0x6E, 0x46, 0x28)
+BRIGHTNESS = (0x19, 0x32, 0x4B, 0x64, 0x7D, 0x96, 0xAF, 0xC8, 0xE1, 0xFF)
+DPI_LED_MODES = {"off": 0, "steady": 1, "breathing": 2}
+POLLING_CODES = {1000: 1, 500: 2, 250: 4, 125: 8}
+
+
+def _level(percent: int) -> int:
+    return max(1, min(10, int(percent / 10 + 0.5)))
+
+
+def plan_settings(img: bytes, light: tuple[str, str, int, int], dpi_effect: str, polling: int) -> list[Op]:
+    """Gravações de luz (efeito, cor, brilho %, velocidade %), efeito da luz do DPI e taxa de polling; só o que mudou."""
+    ops: list[Op] = []
+    code = POLLING_CODES.get(polling)
+    if code is not None and img[POLL_ADDR:POLL_ADDR + 2] != _pair(code):
+        ops.append(Op(POLL_ADDR, _pair(code), f"taxa de polling: {polling} Hz"))
+    mode = DPI_LED_MODES.get(dpi_effect)
+    if mode is not None and img[LED_DPI_ADDR:LED_DPI_ADDR + 2] != _pair(mode):
+        ops.append(Op(LED_DPI_ADDR, _pair(mode), f"luz do DPI: {dict(off='desligada', steady='fixa', breathing='respiração')[dpi_effect]}"))
+    effect, color, brightness, speed = light
+    mode = LIGHT_MODES.get(effect)
+    if mode is not None:
+        body = bytearray(img[LIGHT_ADDR:LIGHT_ADDR + 6])
+        body[0] = mode
+        if effect != "off":      # apagar muda só o modo, como o software oficial
+            table = SPEED_STREAM if effect == "streaming" else SPEED_OTHER
+            body[1:4] = bytes(_rgb(color))
+            body[4] = table[_level(speed) - 1]
+            body[5] = BRIGHTNESS[_level(brightness) - 1]
+        record = bytes(body) + bytes([checksum(bytes(body))])
+        if img[LIGHT_ADDR:LIGHT_ADDR + 7] != record:
+            name = dict(streaming="Fluxo", breathing="Respiração", steady="Fixo", off="Desligada")[effect]
+            ops.append(Op(LIGHT_ADDR, record, f"luz: {name}" + ("" if effect == "off" else
+                                                                 f", cor {color}, brilho {_level(brightness) * 10}%")))
+    return ops
+
+
+def read_settings(img: bytes) -> dict:
+    """O que o mouse guarda de luz e polling; só as chaves reconhecidas."""
+    out: dict = {}
+    pair = img[POLL_ADDR:POLL_ADDR + 2]
+    for hz, code in POLLING_CODES.items():
+        if pair == _pair(code):
+            out["polling"] = hz
+    pair = img[LED_DPI_ADDR:LED_DPI_ADDR + 2]
+    for key, mode in DPI_LED_MODES.items():
+        if pair == _pair(mode):
+            out["dpi_effect"] = key
+    d = img[LIGHT_ADDR:LIGHT_ADDR + 7]
+    if len(d) == 7 and d[6] == checksum(d[:6]):
+        for key, mode in LIGHT_MODES.items():
+            if d[0] == mode:
+                out["effect"] = key
+                out["color"] = "#%02x%02x%02x" % (d[1], d[2], d[3])
+                table = SPEED_STREAM if key == "streaming" else SPEED_OTHER
+                if d[4] in table:
+                    out["speed"] = (table.index(d[4]) + 1) * 10
+                if d[5] in BRIGHTNESS:
+                    out["brightness"] = (BRIGHTNESS.index(d[5]) + 1) * 10
+    return out
 
 
 def active_stage(data: bytes) -> int | None:
@@ -237,16 +310,18 @@ def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]], active: int | None
 
 def same_blocks(a: bytes, b: bytes) -> bool:
     """As duas imagens são iguais nos blocos que o Syntra pode gravar (contagem, DPI e cores)."""
-    spans = [(COUNT_ADDR, COUNT_ADDR + 2), (ACTIVE_ADDR, ACTIVE_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
+    spans = [(POLL_ADDR, POLL_ADDR + 2), (LED_DPI_ADDR, LED_DPI_ADDR + 2), (LIGHT_ADDR, LIGHT_ADDR + 7),
+             (COUNT_ADDR, COUNT_ADDR + 2), (ACTIVE_ADDR, ACTIVE_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
     return all(a[x:y] == b[x:y] for x, y in spans)
 
 
 def plan_restore(img: bytes, backup: bytes) -> list[Op]:
     """Gravações que devolvem os blocos permitidos ao que estava na leitura ``backup``."""
     ops = []
-    addrs = [COUNT_ADDR, ACTIVE_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
+    pairs = (POLL_ADDR, LED_DPI_ADDR, COUNT_ADDR, ACTIVE_ADDR)
+    addrs = [*pairs, LIGHT_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
     for a in addrs:
-        n = 2 if a in (COUNT_ADDR, ACTIVE_ADDR) else 4
+        n = 7 if a == LIGHT_ADDR else 2 if a in pairs else 4
         if img[a:a + n] != backup[a:a + n] and allowed(a, bytes(backup[a:a + n])):
             ops.append(Op(a, bytes(backup[a:a + n]), "restaurar bloco %04x" % a))
     return ops

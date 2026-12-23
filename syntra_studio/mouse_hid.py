@@ -321,6 +321,16 @@ def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WR
     return f"o mouse não confirmou o bloco {op.addr:04x} (tentei {tries} vezes)"
 
 
+def _go_online(t: Transport) -> None:
+    """Avisa o mouse que o programa está conectado antes de gravar, como o software do fabricante (comando 2 visto no
+    OemDrv.exe; o aperto de mão do comando 1 vem do projeto OpenMouse, mesma família). Sem resposta não é erro."""
+    for cmd, args in ((0x01, bytes([0, 0, 0, 4, 0x17, 0x2A, 0x3D, 0x50])), (0x02, bytes([0, 0, 0, 1, 1]))):
+        t.send(mp.build_command(cmd, args))
+        for _ in range(DRAIN_LIMIT):
+            if t.recv(60) is None:
+                break
+
+
 def _read_image(t: Transport) -> tuple[bytes | None, str]:
     d = dump(t)
     img = mouse_mem.image_from_blocks(d.blocks)
@@ -356,6 +366,7 @@ def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
         if not ops:
             return WriteResult(True, "O mouse já está com esses valores; nada a gravar.", before=before, after=before)
         done, failure = [], None
+        _go_online(t)
         for op in ops:
             failure = _write_one(t, op, ack_ms)
             if failure:

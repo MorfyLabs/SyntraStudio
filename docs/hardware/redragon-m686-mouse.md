@@ -188,3 +188,16 @@ se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale par
 - **Bateria**: o byte seguinte ao nível é tratado como "carregando" quando vale 1. **Não conferido.**
 - **Chave ECO**: em ECO os LEDs laterais e o dragão apagam e só a rodinha acende (relato do usuário). Ainda não se sabe
   como ler a posição da chave.
+
+## Gravação além do DPI (23/12/2026, não testada no mouse)
+
+Cruzamento do que saiu do `OemDrv.exe` com o projeto aberto
+[OpenMouse-Project/mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol) (Redragon M991/M719, família CompX):
+
+- Antes de gravar: comando 1 (desafio `17 2a 3d 50`) e comando 2 com dado 1 ("programa conectado").
+- `0x00` polling: `01` 1000, `02` 500, `04` 250, `08` 125 Hz.
+- `0x4C` modo da luz do DPI: 0 desligada, 1 fixa, 2 respiração (só este par é gravado).
+- `0xA0` `[modo, R, G, B, velocidade, brilho, chk]`: modo 0 Fluxo, 1 Respiração, 2 Fixo, 4 Desligado; velocidade nos
+  níveis 1-10 (tabela própria do Fluxo), brilho `19 32 … ff`.
+- Botões (`0x60 + 4i`) na leitura real: 0 esquerdo, 1 direito, 2 meio, 3 combinação/multimídia, 4 voltar, 6 trocar perfil,
+  7 alternar DPI, 8 avançar, 10 DPI+, 11 DPI−. Qual lateral é qual não foi conferido: nada é gravado aqui.

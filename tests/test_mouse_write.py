@@ -22,6 +22,7 @@ class WriteMouse:
         self.mem = bytearray(mem_ or real_memory())
         self.mode, self.queue, self.writes, self.closed = mode, [], [], False
         self.battery: int | None = 8
+        self.online = False
 
     def send(self, report: bytes) -> bool:
         assert len(report) == 17 and report[16] == mp.checksum(report[:16])
@@ -34,8 +35,10 @@ class WriteMouse:
                 self.queue.append(bytes([9, 4, 0, 0, 0, 0, self.battery]) + bytes(10))
         elif cmd == mp.CMD_READ:
             self.queue.append(bytes([9, 8, 0, hi, lo, n]) + bytes(self.mem[addr:addr + n]) + bytes(11 - n))
+        elif cmd in (0x01, 0x02):
+            self.online = cmd == 0x02 and report[6] == 1
         else:
-            assert cmd == mp.CMD_WRITE
+            assert cmd == mp.CMD_WRITE and self.online             # sem o aviso de conectado não grava
             data = report[6:6 + n]
             self.writes.append((addr, bytes(data)))
             if self.mode == "ok":
@@ -110,7 +113,7 @@ def test_plan_problem_sends_nothing_and_bad_checksum_memory_is_refused():
 
 def test_only_whitelisted_blocks_can_be_sent():
     m = WriteMouse()
-    for addr, data in ((0x60, bytes([1, 1, 0, 0x53])), (0xA0, bytes([0, 0xFF, 0, 0, 0x13, 0xFF, 0x44])),
+    for addr, data in ((0x60, bytes([1, 1, 0, 0x53])), (0xA0, mem._entry(3, 0, 0) + bytes(3)),
                        (0x0C, bytes([0x0B, 0x0B, 0, 0x00])), (0x0C, bytes([0x01, 0x01, 0, 0x52])), (0x02, bytes([9, 0x4C]))):
         assert not mem.allowed(addr, data)
         assert mh._write_one(m, mem.Op(addr, data, "x"), 20, 1).endswith("nada foi enviado") and not m.writes
@@ -142,7 +145,7 @@ def test_a_missing_ack_is_retried_and_a_late_ack_still_counts():
 def test_same_blocks_compares_only_what_syntra_can_write():
     a = real_memory()
     b = bytearray(a)
-    b[0xA0] ^= 0xFF                      # luz mudou: não importa
+    b[0x60] ^= 0xFF                      # botões o Syntra não grava: não importa
     assert mem.same_blocks(a, bytes(b))
     b[0x10] ^= 0x01
     assert not mem.same_blocks(a, bytes(b))
@@ -172,4 +175,25 @@ def test_current_dpi_stage_is_read_planned_and_limited():
     assert mem.active_stage(bytes([1, 0x54])) == 1
     assert mem.active_stage(bytes([1, 0])) is None and mem.active_stage(bytes([9, 0x4C])) is None
     assert mem.allowed(mem.ACTIVE_ADDR, bytes([0, 0x55]))
-    assert not mem.allowed(mem.ACTIVE_ADDR, bytes([5, 0x50])) and not mem.allowed(0x00, bytes([1, 0x54]))
+    assert not mem.allowed(mem.ACTIVE_ADDR, bytes([5, 0x50])) and not mem.allowed(0x00, bytes([3, 0x52]))
+
+
+def test_light_polling_and_dpi_led_match_the_real_dump_and_round_trip():
+    img = real_memory()
+    now = mem.read_settings(img)
+    assert now["polling"] == 1000 and now["dpi_effect"] == "breathing"
+    assert (now["effect"], now["color"], now["speed"], now["brightness"]) == ("streaming", "#ff0000", 60, 100)
+    same = mem.plan_settings(img, ("streaming", "#ff0000", 100, 60), "breathing", 1000)
+    assert same == []                                                  # o que foi lido não gera gravação
+    ops = mem.plan_settings(img, ("steady", "#00ff00", 50, 50), "off", 500)
+    assert [o.addr for o in ops] == [0x00, 0x4C, 0xA0] and all(mem.allowed(o.addr, o.data) for o in ops)
+    assert ops[2].data[:6] == bytes([2, 0, 0xFF, 0, 0xAA, 0x7D])
+    off = mem.plan_settings(img, ("off", "#00ff00", 50, 50), "breathing", 1000)
+    assert off[0].data[:6] == bytes([4]) + img[0xA1:0xA6]
+    assert mem.plan_settings(img, ("neon", "#00ff00", 50, 50), "breathing", 1000) == []
+
+
+def test_write_announces_the_program_before_any_block():
+    m = WriteMouse()
+    res = run(m, [(True, 2500, "#ff0000")] + STAGES[1:])
+    assert res.ok and m.online and m.writes
