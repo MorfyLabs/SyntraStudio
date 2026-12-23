@@ -41,7 +41,8 @@ def test_read_and_disconnected():
                  jp.LIGHT_GET: b"\x01", jp.FIRMWARE: bytes((3, 2, 1)) + bytes(9)})
     s = jbl_hid.Headset(fake).read()
     assert (s.connected, s.battery, s.sidetone, s.auto_off, s.light_on, s.firmware) == (True, 80, 2, 12, True, "1.2.3")
-    assert jbl_hid.Headset(Fake({jp.CONNECTED: b"\x00"})).read() == jbl_hid.State()
+    assert jbl_hid.Headset(Fake({jp.CONNECTED: b"\x00"})).read() == jbl_hid.State(connected=False)
+    assert jbl_hid.Headset(Fake({})).read() == jbl_hid.State(connected=None)
 
 
 def test_writes_are_limited():

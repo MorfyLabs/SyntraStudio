@@ -44,6 +44,7 @@ class JblPanel(QWidget):
         self.win, self.dev_id = win, dev_id
         self.light = jp.Light.from_dict(win.prefs.devices.get(dev_id, {}).get("jbl_light"))
         self._busy = False
+        self._error = ""
         self._pending: list = []
         self._bridge = _Bridge()
         self._bridge.done.connect(self._done)
@@ -61,12 +62,12 @@ class JblPanel(QWidget):
 
         mic, ml = section("Microfone", "Quanto da sua voz volta nos fones.")
         self.sidetone = ChipGroup(list(jp.SIDETONE))
-        self.sidetone.changed.connect(lambda k: self._queue("write", lambda h: h.set_sidetone(int(k))))
+        self.sidetone.changed.connect(lambda k: self._write(lambda h: h.set_sidetone(int(k))))
         ml.addWidget(self.sidetone)
         col.addWidget(mic)
         power, pl = section("Desligar sozinho", "Tempo sem uso até o fone desligar.")
         self.auto_off = ChipGroup(list(jp.AUTO_OFF_CHOICES))
-        self.auto_off.changed.connect(lambda k: self._queue("write", lambda h: h.set_auto_off(int(k))))
+        self.auto_off.changed.connect(lambda k: self._write(lambda h: h.set_auto_off(int(k))))
         pl.addWidget(self.auto_off)
         col.addWidget(power)
         col.addWidget(label("Equalizador, som espacial, Footstep Booster e redução de ruído são feitos pelo programa da "
@@ -149,9 +150,14 @@ class JblPanel(QWidget):
 
     def _send_light(self) -> None:
         light = jp.Light.from_dict(self.light.to_dict())
-        self._queue("write", lambda h: h.connected() and h.set_light(light))
+        self._write(lambda h: h.set_light(light))
 
     # -- USB ---------------------------------------------------------------------------------------------------
+    def _write(self, action) -> None:
+        """Só escreve com o fone respondendo que está ligado."""
+        self._error = ""
+        self._queue("write", lambda h: h.connected() is True and action(h))
+
     def _queue(self, tag: str, action) -> None:
         if self._busy:
             if tag == "write":
@@ -172,21 +178,32 @@ class JblPanel(QWidget):
         elif tag == "read":
             self._show(result)
         elif result is False:
-            self.status.setText("O fone não aceitou: confira se ele está ligado.")
+            self._error = "O fone não aceitou a última mudança: confira se ele está ligado."
+            self.status.setText(self._error)
         if self._pending:
             self._queue("write", self._pending.pop(0))
         elif tag == "write":
             self.refresh_state()
 
     def _show(self, state: jbl_hid.State) -> None:
+        if state.connected is None:
+            self.status.setText("O dongle não respondeu à leitura. O registro do Syntra guarda o que veio.")
+            return
         if not state.connected:
             self.status.setText("O dongle está no PC, mas o fone está desligado.")
             return
+        if state.light_on is not None and not self.win.prefs.devices.get(self.dev_id, {}).get("jbl_light"):
+            self.light.on = state.light_on   # nada escolhido ainda: a chave mostra o que o fone diz
+            self.on.blockSignals(True)
+            self.on.setChecked(state.light_on)
+            self.on.blockSignals(False)
         parts = ["<b>Fone ligado</b>"]
         if state.battery is not None:
             parts.append(f"bateria {state.battery}%")
         if state.firmware:
             parts.append(f"firmware {state.firmware}")
+        if self._error:
+            parts.append(self._error)
         self.status.setText(" · ".join(parts))
         self.sidetone.set_value(None if state.sidetone is None else str(state.sidetone))
         self.auto_off.set_value(None if state.auto_off is None else str(state.auto_off))
@@ -207,7 +224,9 @@ class JblPanel(QWidget):
 
 
 class JblKeeper(QObject):
-    """Com o fone na lista e uma luz já escolhida, reenvia a luz quando ele sai de desligado para ligado."""
+    """Com uma luz já escolhida, reenvia a luz quando o fone sai de desligado para ligado.
+
+    Não depende da lista de aparelhos: com o fone desligado ele some dela, e é aí que o reenvio precisa estar atento."""
 
     def __init__(self, win) -> None:
         super().__init__(win)
@@ -221,10 +240,7 @@ class JblKeeper(QObject):
         self.timer.start()
 
     def _saved(self) -> dict | None:
-        for p in self.win.peripherals:
-            if p.ids == jp.USB_ID:
-                return self.win.prefs.devices.get(p.key, {}).get("jbl_light")
-        return None
+        return next((d["jbl_light"] for d in self.win.prefs.devices.values() if d.get("jbl_light")), None)
 
     def tick(self) -> None:
         saved = self._saved()
@@ -235,7 +251,7 @@ class JblKeeper(QObject):
 
         def action(head):
             connected = head.connected()
-            if connected and was is not True:
+            if connected is True and was is not True:
                 head.set_light(light)
             return connected
 

@@ -88,7 +88,7 @@ class PeriphPage(QWidget):
             lay.addWidget(self._windows_section())
         if periph.kind == "keyboard":
             self._keyboard_tabs(win, periph, lay)
-        elif periph.ids == jbl_proto.USB_ID:
+        elif jbl_proto.USB_ID in periph.ids:
             self.panel = JblPanel(win, self.dev_id)
             lay.addWidget(self.panel)
         elif periph.controllable:

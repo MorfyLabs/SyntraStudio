@@ -12,6 +12,7 @@ from . import jbl_proto as jp
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()     # a página e o reenvio ao reconectar não podem intercalar relatórios
+_seen: dict[int, str] = {}   # última resposta registrada de cada ID: a página relê a cada 5 s
 SEND_GAP = 0.005
 
 
@@ -59,7 +60,7 @@ def open_transport() -> Transport | None:
 
 @dataclass
 class State:
-    connected: bool = False
+    connected: bool | None = None
     battery: int | None = None
     sidetone: int | None = None
     auto_off: int | None = None
@@ -73,16 +74,20 @@ class Headset:
 
     def _value(self, report_id: int, size: int = 1) -> bytes | None:
         reply = self.t.get(report_id)
-        log.info("JBL 0x%02X -> %s", report_id, reply[:16].hex(" ") if reply else "sem resposta")
+        shown = reply[:16].hex(" ") if reply else "sem resposta"
+        if _seen.get(report_id) != shown:
+            _seen[report_id] = shown
+            log.info("JBL 0x%02X -> %s", report_id, shown)
         return jp.value_of(reply, report_id, size)
 
     def _byte(self, report_id: int, top: int = 255) -> int | None:
         v = self._value(report_id)
         return v[0] if v is not None and v[0] <= top else None
 
-    def connected(self) -> bool:
-        """O fone está ligado e falando com o dongle."""
-        return bool(self._byte(jp.CONNECTED))
+    def connected(self) -> bool | None:
+        """O fone está ligado e falando com o dongle. ``None``: o dongle não respondeu."""
+        value = self._byte(jp.CONNECTED)
+        return None if value is None else value != 0
 
     def read(self) -> State:
         state = State(connected=self.connected())
