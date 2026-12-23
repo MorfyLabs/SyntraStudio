@@ -2,10 +2,13 @@ package com.morfylabs.syntramobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -43,18 +46,15 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Casca do Syntra Mobile: acha o Syntra do PC na rede local e abre a página que ele mesmo serve.
  * Toda a tela de controle vem do PC, então ela acompanha as atualizações do Syntra sem novo APK.
  */
 public class MainActivity extends Activity {
-    private static final int PORT = 37900;
     private static final int BG = 0xFF0A0B1E, CARD = 0xFF151833, TEXT = 0xFFEAF2FF, MUTED = 0xFF9AA6C8;
     private static final int CYAN = 0xFF5FE1FF, VIOLET = 0xFF8B5CF6;
-    private static final Pattern ADDRESS = Pattern.compile("^([A-Za-z0-9.-]+?)(?::(\\d{1,5}))?$");
+    private static final int ASK_CAMERA = 1;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -64,6 +64,9 @@ public class MainActivity extends Activity {
     private TextView status;
     private LinearLayout found;
     private ExecutorService search;
+    private Scanner scanner;
+    private Updater updater;
+    private int attempt;  // invalida uma conferência de endereço que ficou para trás
 
     @Override
     protected void onCreate(Bundle state) {
@@ -76,12 +79,45 @@ public class MainActivity extends Activity {
             return insets;
         });
         setContentView(root);
-        String saved = prefs.getString("address", "");
-        if (saved.isEmpty()) {
-            showSetup("");
-        } else {
-            connect(saved);
+        updater = new Updater(this);
+        if (!openLink(getIntent())) {
+            String saved = prefs.getString("address", "");
+            if (saved.isEmpty()) {
+                showSetup("", true, "");
+            } else {
+                reconnect(saved);
+            }
         }
+        updater.check(false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openLink(intent);
+    }
+
+    /** syntra://pair?h=192.168.0.10:37900&p=123456 (QR code lido pela câmera do celular). */
+    private boolean openLink(Intent intent) {
+        Uri link = intent == null ? null : intent.getData();
+        if (link == null || !"syntra".equals(link.getScheme()) || !"pair".equals(link.getHost())) return false;
+        String host = Net.normalize(link.getQueryParameter("h"));
+        String pin = link.getQueryParameter("p");
+        intent.setData(null);  // girar ou reabrir o app não repete o pareamento
+        if (host == null || pin == null || !pin.matches("\\d{6}")) return false;
+        String saved = prefs.getString("address", "");
+        if (saved.isEmpty() || saved.equals(host)) {
+            connect(host, pin);
+        } else {  // um link qualquer não troca o PC sozinho
+            if (web == null) reconnect(saved);
+            new AlertDialog.Builder(this)
+                    .setTitle("Syntra Mobile")
+                    .setMessage("Conectar a outro PC, em " + host + "?")
+                    .setPositiveButton("Conectar", (d, w) -> connect(host, pin))
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        }
+        return true;
     }
 
     @SuppressWarnings("deprecation")
@@ -98,30 +134,37 @@ public class MainActivity extends Activity {
 
     // ---- conexão ---------------------------------------------------------
 
-    /** "192.168.0.10" ou "nome.local:porta" -> "host:porta"; null se não for um endereço da rede local. */
-    static String normalize(String typed) {
-        String s = typed.trim();
-        if (s.startsWith("http://")) s = s.substring(7);
-        int slash = s.indexOf('/');
-        if (slash >= 0) s = s.substring(0, slash);
-        Matcher m = ADDRESS.matcher(s);
-        if (!m.matches() || !isLocal(m.group(1))) return null;
-        int port = m.group(2) == null ? PORT : Integer.parseInt(m.group(2));
-        return port > 0 && port < 65536 ? m.group(1) + ":" + port : null;
-    }
-
-    /** Só rede local: o PIN não pode ir parar na internet por um endereço digitado errado. */
-    private static boolean isLocal(String host) {
-        if (host.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
-            String[] p = host.split("\\.");
-            int a = Integer.parseInt(p[0]), b = Integer.parseInt(p[1]);
-            return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254);
-        }
-        return host.endsWith(".local") || !host.contains(".");
-    }
-
-    private void connect(String hostAndPort) {
+    /** Endereço já usado: confere antes, para não ficar parado se o PC mudou de número. */
+    private void reconnect(String hostAndPort) {
         stopSearch();
+        destroyWeb();
+        root.removeAllViews();
+        TextView wait = text("Conectando ao PC…", 16, MUTED);
+        wait.setGravity(Gravity.CENTER);
+        root.addView(wait, new FrameLayout.LayoutParams(-1, -1));
+        final int mine = ++attempt;
+        new Thread(() -> {
+            boolean ok = isSyntra(hostAndPort, 3000);
+            ui.post(() -> {
+                if (mine != attempt || isDestroyed()) return;
+                if (ok) {
+                    connect(hostAndPort, "");
+                } else {
+                    showSetup(unreachable(hostAndPort), true, hostAndPort);
+                }
+            });
+        }).start();
+    }
+
+    private static String unreachable(String hostAndPort) {
+        return "Não consegui falar com o PC em " + hostAndPort + ".\nConfira se o Syntra está aberto, "
+                + "o Syntra Mobile ligado e o celular no mesmo Wi-Fi.";
+    }
+
+    private void connect(String hostAndPort, String pin) {
+        attempt++;
+        stopSearch();
+        closeScanner();
         final String origin = "http://" + hostAndPort;
         root.removeAllViews();
         destroyWeb();
@@ -132,22 +175,30 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);  // a chave do celular depois do PIN
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        // a página usa a barra de matiz no lugar do seletor de cor, que a WebView pode não abrir
-        settings.setUserAgentString(settings.getUserAgentString() + " SyntraMobileApp");
+        // a página usa a barra de matiz no lugar do seletor de cor e, com a versão, mostra Ler QR e Atualizar
+        settings.setUserAgentString(settings.getUserAgentString() + " SyntraMobileApp/" + updater.version());
         web.setWebViewClient(new WebViewClient() {
             private boolean failed;
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !request.getUrl().toString().startsWith(origin + "/");  // não sai do PC escolhido
+                String url = request.getUrl().toString();
+                if (url.startsWith("syntra://scan")) {
+                    openScanner();
+                    return true;
+                }
+                if (url.startsWith("syntra://update")) {
+                    updater.check(true);
+                    return true;
+                }
+                return !url.startsWith(origin + "/");  // não sai do PC escolhido
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame() && view == web) {
                     failed = true;
-                    showSetup("Não consegui falar com o PC em " + hostAndPort + ".\nConfira se o Syntra está aberto, "
-                            + "o Syntra Mobile ligado e o celular no mesmo Wi-Fi.");
+                    showSetup(unreachable(hostAndPort), true, hostAndPort);
                 }
             }
 
@@ -159,7 +210,7 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        web.loadUrl(origin + "/");
+        web.loadUrl(origin + "/" + (pin.isEmpty() ? "" : "#pin=" + pin));
     }
 
     private void destroyWeb() {
@@ -170,10 +221,53 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---- QR code ---------------------------------------------------------
+
+    private void openScanner() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, ASK_CAMERA);
+            return;
+        }
+        if (scanner != null) return;
+        attempt++;
+        stopSearch();  // a busca não pode trocar de tela no meio da leitura
+        scanner = new Scanner(this, code -> {
+            String[] pc = Net.parseQr(code);
+            if (pc != null) connect(pc[0], pc[1]);
+            return pc != null;
+        }, () -> {
+            closeScanner();
+            if (web == null) showSetup("", false, "");
+        });
+        root.addView(scanner, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeScanner() {
+        if (scanner != null) {
+            scanner.close();
+            root.removeView(scanner);
+            scanner = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code != ASK_CAMERA) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            openScanner();
+        } else {
+            android.widget.Toast.makeText(this, "Sem a câmera não dá para ler o QR code.",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     // ---- tela de conexão -------------------------------------------------
 
-    private void showSetup(String message) {
+    /** {@code auto}: procura sozinho e conecta se achar um PC só (menos o que acabou de falhar). */
+    private void showSetup(String message, boolean auto, String failed) {
+        attempt++;
         stopSearch();
+        closeScanner();
         destroyWeb();
         root.removeAllViews();
 
@@ -184,7 +278,7 @@ public class MainActivity extends Activity {
         scroll.addView(box, new ViewGroup.LayoutParams(-1, -2));
 
         ImageView icon = new ImageView(this);
-        icon.setImageResource(getApplicationInfo().icon);
+        icon.setImageResource(getResources().getIdentifier("logo", "drawable", getPackageName()));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(84), dp(84));
         size.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(icon, size);
@@ -197,10 +291,15 @@ public class MainActivity extends Activity {
         help.setGravity(Gravity.CENTER);
         add(box, help, 8);
 
-        add(box, button("Procurar o PC", true, v -> startSearch()), 24);
+        add(box, button("Ler o QR code do PC", true, v -> openScanner()), 24);
+        add(box, button("Procurar o PC", false, v -> startSearch(false, "")), 10);
         found = new LinearLayout(this);
         found.setOrientation(LinearLayout.VERTICAL);
         add(box, found, 0);
+
+        status = text(message, 14, CYAN);
+        status.setGravity(Gravity.CENTER);
+        add(box, status, 14);
 
         add(box, text("Ou digite o endereço que aparece no PC", 13, MUTED), 20);
         address = new EditText(this);
@@ -211,21 +310,24 @@ public class MainActivity extends Activity {
         address.setHintTextColor(MUTED);
         address.setBackground(rounded(CARD, CARD));
         address.setPadding(dp(14), dp(12), dp(14), dp(12));
-        address.setText(prefs.getString("address", "").replace(":" + PORT, ""));
+        address.setText(prefs.getString("address", "").replace(":" + Net.PORT, ""));
         add(box, address, 6);
         add(box, button("Conectar", false, v -> {
-            String target = normalize(address.getText().toString());
+            String target = Net.normalize(address.getText().toString());
             if (target == null) {
                 status.setText("Endereço inválido: use o número que aparece no PC, como 192.168.0.10.");
             } else {
-                connect(target);
+                connect(target, "");
             }
         }), 10);
 
-        status = text(message, 14, CYAN);
-        status.setGravity(Gravity.CENTER);
-        add(box, status, 16);
+        TextView version = text("Versão " + updater.version() + " · Procurar atualização", 12, MUTED);
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(0, dp(10), 0, dp(10));
+        version.setOnClickListener(v -> updater.check(true));
+        add(box, version, 18);
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        if (auto) startSearch(true, failed);
     }
 
     private TextView text(String value, int sp, int color) {
@@ -276,7 +378,7 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 for (InetAddress a : Collections.list(net.getInetAddresses())) {
-                    if (a instanceof Inet4Address && isLocal(a.getHostAddress())) out.add(a.getHostAddress());
+                    if (a instanceof Inet4Address && Net.isLocal(a.getHostAddress())) out.add(a.getHostAddress());
                 }
             }
         } catch (Exception ignored) {
@@ -285,12 +387,12 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private static boolean isSyntra(String host) {
+    private static boolean isSyntra(String hostAndPort, int timeout) {
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL("http://" + host + ":" + PORT + "/manifest.webmanifest").openConnection();
-            c.setConnectTimeout(700);
-            c.setReadTimeout(1500);
+            c = (HttpURLConnection) new URL("http://" + hostAndPort + "/manifest.webmanifest").openConnection();
+            c.setConnectTimeout(timeout);
+            c.setReadTimeout(timeout * 2);
             c.setInstanceFollowRedirects(false);
             if (c.getResponseCode() != 200) return false;
             try (BufferedReader in = new BufferedReader(
@@ -307,30 +409,35 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void startSearch() {
+    private void startSearch(boolean auto, String failed) {
         stopSearch();
         found.removeAllViews();
         Set<String> targets = new LinkedHashSet<>();
         for (String own : ownAddresses()) {
             String base = own.substring(0, own.lastIndexOf('.') + 1);
             for (int i = 1; i < 255; i++) {
-                if (!(base + i).equals(own)) targets.add(base + i);
+                if (!(base + i).equals(own)) targets.add(base + i + ":" + Net.PORT);
             }
         }
+        final String before = status.getText().toString();
         if (targets.isEmpty()) {
             status.setText("O celular não está no Wi-Fi. Conecte na mesma rede do PC.");
             return;
         }
-        status.setText("Procurando o PC…");
+        status.setText(before.isEmpty() || !auto ? "Procurando o PC…" : before + "\n\nProcurando o PC…");
         final ExecutorService pool = Executors.newFixedThreadPool(32);
         search = pool;
         final LinearLayout list = found;
         final TextView note = status;
-        for (String host : targets) {
+        final List<String> pcs = new ArrayList<>();
+        for (String target : targets) {
             pool.execute(() -> {
-                if (isSyntra(host)) {
+                if (isSyntra(target, 900)) {
                     ui.post(() -> {
-                        if (search == pool) add(list, button("Conectar em " + host, true, v -> connect(host + ":" + PORT)), 10);
+                        if (search != pool) return;
+                        pcs.add(target);
+                        add(list, button("Conectar em " + target.replace(":" + Net.PORT, ""), true,
+                                v -> connect(target, "")), 10);
                     });
                 }
             });
@@ -343,9 +450,15 @@ public class MainActivity extends Activity {
                 return;
             }
             ui.post(() -> {
-                if (search == pool) {
-                    note.setText(list.getChildCount() > 0 ? "" : "Não achei o PC. Confira se o Syntra Mobile está "
-                            + "ligado no PC ou digite o endereço.");
+                if (search != pool) return;
+                // quem está digitando o endereço não é levado para outra tela
+                if (auto && pcs.size() == 1 && !pcs.get(0).equals(failed) && !address.hasFocus()) {
+                    connect(pcs.get(0), "");
+                } else if (pcs.isEmpty()) {
+                    note.setText("Não achei o PC. Confira se o Syntra está aberto com o Syntra Mobile ligado, "
+                            + "ou leia o QR code.");
+                } else {
+                    note.setText("");
                 }
             });
         }).start();
@@ -363,6 +476,11 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        if (scanner != null) {
+            closeScanner();
+            if (web == null) showSetup("", false, "");
+            return;
+        }
         if (web == null) {
             super.onBackPressed();
             return;
@@ -371,14 +489,15 @@ public class MainActivity extends Activity {
                 .setTitle("Syntra Mobile")
                 .setMessage("Sair do app ou escolher outro PC?")
                 .setPositiveButton("Sair", (d, w) -> finish())
-                .setNeutralButton("Trocar de PC", (d, w) -> showSetup(""))
+                .setNeutralButton("Trocar de PC", (d, w) -> showSetup("", false, ""))
                 .setNegativeButton("Voltar", null)
                 .show();
     }
 
     @Override
     protected void onPause() {
-        if (web != null) web.onPause();  // para de pedir a tela do PC em segundo plano
+        if (web != null) web.onPause();
+        if (scanner != null) scanner.stop();  // solta a câmera para os outros apps
         super.onPause();
     }
 
@@ -386,11 +505,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
+        if (scanner != null) scanner.start();
+        updater.resume();
     }
 
     @Override
     protected void onDestroy() {
         stopSearch();
+        closeScanner();
+        updater.destroy();
         if (web != null) web.destroy();
         super.onDestroy();
     }

@@ -163,14 +163,12 @@ class MobileServer:
 
     def __init__(self, pairing: Pairing, state: Callable[[str], dict], action: Callable[[str, dict], str],
                  port: int = DEFAULT_PORT, host: str = "0.0.0.0", web_dir: Path = WEB_DIR,
-                 assets: Callable[[], dict] = dict, image: Callable[[str], bytes | None] = lambda _key: None,
-                 screen: Callable[[int], tuple[int, bytes] | None] = lambda _since: None) -> None:
+                 assets: Callable[[], dict] = dict, image: Callable[[str], bytes | None] = lambda _key: None) -> None:
         self.pairing = pairing
         self.state = state
         self.action = action
         self.assets = assets  # ícones, temas e fundo (o mesmo desenho do PC)
         self.image = image    # fotos dos aparelhos e miniaturas dos efeitos, em PNG
-        self.screen = screen  # controle total: a janela do PC em JPEG (None = não mudou)
         self.port = port
         self.host = host
         self.web_dir = web_dir
@@ -277,10 +275,6 @@ class _Handler(BaseHTTPRequestHandler):
             if self._authorized():
                 self._image(parse_qs(url.query).get("id", [""])[0])
             return
-        if url.path == "/api/screen":
-            if self._authorized():
-                self._screen(parse_qs(url.query).get("since", ["0"])[0])
-            return
         entry = STATIC.get(url.path)
         if entry is None:
             self._json(404, {"ok": False, "message": "Não existe."})
@@ -291,25 +285,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "message": "Arquivo da página não encontrado."})
             return
         self._send(200, body, entry[1])
-
-    def _screen(self, since: str) -> None:
-        def reply() -> None:
-            frame = self.owner.screen(int(since) if since.isdigit() and len(since) < 18 else 0)
-            if frame is None:
-                self._send(204, b"", "image/jpeg")
-            else:
-                self._send(200, frame[1], "image/jpeg", {"X-Frame": str(frame[0])})
-        try:
-            reply()
-        except ActionError as exc:
-            self._json(400, {"ok": False, "message": str(exc)})
-        except TimeoutError:
-            self._json(503, {"ok": False, "message": "O Syntra no PC está ocupado. Tente de novo."})
-        except ConnectionError:
-            pass
-        except Exception:  # noqa: BLE001
-            log.exception("Syntra Mobile: falha na tela remota")
-            self._json(500, {"ok": False, "message": "O PC não conseguiu mostrar a tela."})
 
     def _image(self, key: str) -> None:
         try:

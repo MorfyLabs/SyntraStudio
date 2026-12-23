@@ -45,18 +45,11 @@ class MobileBox(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(10)
-        col.addWidget(label("Controle o Syntra pelo navegador do celular, na mesma rede Wi-Fi deste PC. Não precisa "
-                            "instalar nada no celular.", "small", wrap=True))
+        col.addWidget(label("Controle o Syntra pelo celular, na mesma rede Wi-Fi deste PC: pelo app Syntra Mobile "
+                            "(Android) ou pelo navegador.", "small", wrap=True))
         self.switch = ToggleSwitch("Ligar o Syntra Mobile", win.prefs.mobile)
         self.switch.toggled.connect(self._toggle)
         col.addWidget(self.switch)
-        self.full = ToggleSwitch("Controle total (a janela do PC no celular)", win.prefs.mobile_screen)
-        self.full.toggled.connect(win.mobile.set_screen_enabled)
-        col.addWidget(self.full)
-        col.addWidget(label("Com o controle total, o celular pareado faz tudo o que se faz aqui com o mouse, com as "
-                            "permissões de administrador do Syntra: apagar arquivos, gravar no teclado e no mouse e "
-                            "criar macros que abrem programas.", "small", wrap=True))
-
         self.info = QWidget()
         self.info.setObjectName("clear")
         row = QHBoxLayout(self.info)
@@ -68,7 +61,8 @@ class MobileBox(QWidget):
         row.addWidget(self.qr, 0, Qt.AlignTop)
         side = QVBoxLayout()
         side.setSpacing(4)
-        side.addWidget(label("Aponte a câmera para o QR code ou abra:", "small"))
+        side.addWidget(label("Aponte a câmera do celular (ou, no app, Ler o QR code). Ou abra:", "small",
+                             wrap=True))
         self.address = label("", "rowTitle")
         self.address.setTextInteractionFlags(Qt.TextSelectableByMouse)
         side.addWidget(self.address)
@@ -125,12 +119,11 @@ class MobileBox(QWidget):
             self.refresh()
 
     def refresh(self) -> None:
-        for switch, on in ((self.switch, self.win.prefs.mobile), (self.full, self.win.prefs.mobile_screen)):
-            if switch.isChecked() != on:
-                switch.blockSignals(True)
-                switch.setChecked(on)
-                switch.blockSignals(False)
-                switch.update()
+        if self.switch.isChecked() != self.win.prefs.mobile:
+            self.switch.blockSignals(True)
+            self.switch.setChecked(self.win.prefs.mobile)
+            self.switch.blockSignals(False)
+            self.switch.update()
         mobile = self.win.mobile
         running = mobile.server.running
         urls = mobile.server.urls() if running else []

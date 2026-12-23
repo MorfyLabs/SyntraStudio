@@ -19,7 +19,6 @@ from ..color import RGB
 from ..config import config_dir
 from ..mobile_server import ActionError, MobileServer, Pairing
 from . import art, effect_thumbs, glass, mobile_api, theme, widgets
-from .mobile_screen import RemoteScreen
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -93,9 +92,7 @@ class MobileController(QObject):
         self.win = win
         self._task.connect(self._run, Qt.QueuedConnection)
         self.pairing = Pairing(config_dir() / "mobile.json")
-        self.server = MobileServer(self.pairing, self._state, self._action, assets=self._assets, image=self._image,
-                                   screen=self._screen)
-        self.screen = RemoteScreen(win)
+        self.server = MobileServer(self.pairing, self._state, self._action, assets=self._assets, image=self._image)
         self.error = ""
         self.view = ""
         self._assets_cache: dict | None = None
@@ -122,19 +119,11 @@ class MobileController(QObject):
         if on:
             self.start()
         else:
-            self.screen.release()
             self.server.stop()
             self.error = ""
             self._in_background(lambda: self.firewall(False, self.server.port))
 
-    def set_screen_enabled(self, on: bool) -> None:
-        self.win.prefs.mobile_screen = bool(on)
-        self.win.save_prefs()
-        if not on:
-            self.screen.release()
-
     def shutdown(self) -> None:
-        self.screen.release()
         self.server.stop()
 
     @staticmethod
@@ -169,25 +158,7 @@ class MobileController(QObject):
         self.view = view
         return self._invoke(lambda: mobile_api.state(self.win, view))
 
-    def _require_screen(self) -> None:
-        if not self.win.prefs.mobile_screen:
-            raise ActionError("Ligue o Controle total no PC, em Ajustes > Integrações > Syntra Mobile.")
-
-    def _screen(self, since: int):
-        def grab():
-            self._require_screen()
-            return self.screen.frame(since)
-
-        return self._invoke(grab)
-
-    def _input(self, args: dict) -> str:
-        self._require_screen()
-        self.screen.input(args)
-        return ""
-
     def _action(self, name: str, args: dict) -> str:
-        if name == "input":
-            return self._invoke(lambda: self._input(args))
         if name != "level":
             log.info("Syntra Mobile: %s", name)
         return self._invoke(lambda: mobile_api.action(self.win, name, args))
@@ -224,17 +195,18 @@ class MobileController(QObject):
         if kind != "photo":
             return None
         dev_id = rest.rpartition(":")[0]  # o fim é só a versão da foto
-        d = next((x for x in self.win.devices if x.id == dev_id), None)
-        if d is None:
+        entry = next((e for e in mobile_api._entries(self.win) if e[3] == dev_id), None)
+        if entry is None:
             return None
-        photo = self.win.photos.image(d.id)
+        photo = self.win.photos.image(dev_id)
         if photo is not None:
             return _encode(photo.scaledToHeight(150, Qt.SmoothTransformation))
-        light = mobile_api._light(self.win, d) or "#3a3d55"
+        d = next((x for x in self.win.devices if x.id == dev_id), None)
+        light = (mobile_api._light(self.win, d) if d is not None else "") or "#3a3d55"
         img = QImage(240, 160, QImage.Format_ARGB32_Premultiplied)
         img.fill(Qt.transparent)
         g = QPainter(img)
         g.setRenderHint(QPainter.Antialiasing)
-        art.draw_device(g, QRectF(4, 4, 232, 152), self.win.device_icon(d), [RGB.from_hex(light)] * 24)
+        art.draw_device(g, QRectF(4, 4, 232, 152), entry[2], [RGB.from_hex(light)] * 24)
         g.end()
         return _encode(img)

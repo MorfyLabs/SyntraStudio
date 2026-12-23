@@ -199,6 +199,11 @@ jobs:
           name: SyntraMobile-apk
           path: dist
 
+      - name: APK com nome fixo (link direto da página que o QR code abre)
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        run: Copy-Item "dist/SyntraMobile-$env:VERSION.apk" "dist/SyntraMobile.apk"
+
       - name: Publicar release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -209,9 +214,11 @@ jobs:
           files: |
             dist/SyntraStudio-Setup-*.exe
             dist/SyntraMobile-*.apk
+            dist/SyntraMobile.apk
           body: |
             **PC:** o Syntra Studio instalado se atualiza sozinho (ou baixe o `SyntraStudio-Setup`).
 
-            **Celular (Android):** baixe o `SyntraMobile` (.apk) e instale. No PC, ligue em Ajustes > Integrações >
-            Syntra Mobile; no celular, na mesma rede, toque em "Procurar o PC" e digite o PIN.
+            **Celular (Android):** baixe o `SyntraMobile.apk` e instale (quem já tem o app recebe o aviso dentro dele).
+            No PC, ligue em Ajustes > Integrações > Syntra Mobile; no celular, na mesma rede, o app acha o PC sozinho,
+            ou leia o QR code.
           generate_release_notes: true

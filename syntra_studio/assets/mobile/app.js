@@ -9,7 +9,7 @@ const store = {
 
 let token = store.get("token");
 let assets = null, data = null, screen = "home", target = "all", tab = "fx", offline = false;
-let drawn = "", holding = false, request = 0, padding = false;
+let drawn = "", holding = false, request = 0;
 const images = new Map();
 const chosen = new Map();  // caixas da limpeza marcadas/desmarcadas neste celular
 const checked = c => chosen.has(c.id) ? chosen.get(c.id) : c.checked;
@@ -21,6 +21,7 @@ const show = (v, unit = "") => v == null ? "—" : `${String(v).replace(".", ","
 
 /* No app Android o seletor de cor do navegador pode não abrir (WebView): vira uma barra de matiz. */
 const inApp = /SyntraMobileApp/.test(navigator.userAgent);
+const appVersion = (/SyntraMobileApp\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "";  // app novo: lê QR e se atualiza
 function hueHex(h) {
   const f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); };
   return "#" + f(5) + f(3) + f(1);
@@ -36,6 +37,12 @@ const picker = (value, attr, label) => inApp
   ? `<input type="range" class="hue" min="0" max="359" value="${hueOf(value)}" ${attr} aria-label="${label}">`
   : `<input type="color" value="${value}" ${attr} aria-label="${label}">`;
 const picked = el => el.type === "range" ? hueHex(Number(el.value)) : el.value;
+
+/* ---------------------------------------------------------------- QR code lido pela câmera (Android) */
+const APK = "https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraMobile.apk";
+const appLink = (pin, fallback) => `intent://pair?h=${location.host}&p=${pin}#Intent;scheme=syntra;`
+  + (fallback ? `package=com.morfylabs.syntramobile;S.browser_fallback_url=${encodeURIComponent(APK)};` : "") + "end";
+let qrPin = "";
 
 /* ---------------------------------------------------------------- rede */
 async function call(path, body) {
@@ -65,7 +72,7 @@ async function pair(pin) {
 }
 
 async function refresh() {
-  if (!token || (screen === "pc" && data && data.remote !== undefined && padding)) return;
+  if (!token) return;
   const mine = ++request;
   const view = screen === "devices" ? "devices:" + target : screen;
   try {
@@ -141,35 +148,41 @@ const gauge = (value, label, color, unit = "°C", pct = value) =>
 
 const FAN_PRESETS = [["auto", "Automático"], ["silent", "Silencioso"], ["balanced", "Equilibrado"], ["turbo", "Turbo"]];
 
+/* ---------------------------------------------------------------- blocos usados em mais de uma tela */
+const padBox = p => `<div class="g box">${sec("pad", p.name)}${p.hasLight ? `<div class="chips">${[["sync", "Seguir efeitos"], ["color", "Cor fixa"], ["off", "Apagada"]].map(o => `<button class="${p.light === o[0] ? "on" : ""}" data-act="pad_light" data-id="${esc(p.id)}" data-light="${o[0]}">${o[1]}</button>`).join("")}${picker(col(p.color, "#5fe1ff"), `data-pad-color="${esc(p.id)}"`, "cor do controle")}</div>` : `<div class="small">Sem barra de luz.</div>`}</div>`;
+const isengardBox = isen => `<div class="g box row">${ic("fan", "color:var(--accent);width:26px;height:26px")}<div class="grow"><b>Isengard</b><div class="small">${isen.enabled ? "Enviando " + show(isen.temp, "°C") + " ao display" : "Envio pausado"}</div></div>${toggle(isen.enabled, `data-act="isengard" data-on="${!isen.enabled}"`, "display do Isengard")}</div>`;
+const lcdBox = lcd => `<div class="g box">${sec("monitor", "Tela do water cooler")}${lcd.themes.length ? `<div class="chips">${lcd.themes.map(t => `<button class="${t.active ? "on" : ""}" data-act="lcd_theme" data-id="${esc(t.id)}">${esc(t.name)}</button>`).join("")}</div>` : empty("Salve um perfil da tela no PC para trocar por aqui.")}</div>`;
+
+/* aparelho escolhido que não usa os efeitos de luz */
+function other(o) {
+  if (o.pad) return padBox(o.pad);
+  if (o.isengard && o.isengard.detected) return isengardBox(o.isengard);
+  if (o.lcd && o.lcd.detected) return lcdBox(o.lcd);
+  return `<div class="g box"><b>${esc(o.name)}</b><p class="muted" style="margin-top:8px">${esc(o.note)}</p></div>`;
+}
+
 /* ---------------------------------------------------------------- telas */
 const SCREENS = {
+  getapp: () => `<div class="g box" style="text-align:center;margin-top:36px;padding:26px 18px">
+    <img src="/icon.png" width="72" alt=""><h1 style="margin-top:12px">Syntra Mobile</h1>
+    <a class="btn p wide" style="margin-top:18px" href="${esc(appLink(qrPin, true))}">Abrir no app</a>
+    <p class="small" style="margin-top:8px">Sem o app no celular, este botão baixa o APK do GitHub. Depois de instalar, leia o QR code de novo.</p></div>`,
+
   pin: () => `<div class="g box" style="text-align:center;margin-top:36px;padding:26px 18px">
     <img src="/icon.png" width="72" alt=""><h1 style="margin-top:12px">Conectar ao PC</h1>
     <p class="muted" style="margin-top:6px">Digite o PIN que aparece no Syntra do PC,<br>em Ajustes &gt; Integrações.</p>
     <form id="pair"><div class="pin"><input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="7" aria-label="PIN de 6 dígitos"></div>
     <button class="btn p wide" type="submit">Conectar</button></form>
+    ${appVersion ? `<a class="btn wide" style="margin-top:10px" href="syntra://scan">Ler o QR code do PC</a>` : ""}
     <p class="small" style="margin-top:12px">Celular e PC na mesma rede Wi-Fi.</p></div>`,
-
-  pc: () => data.remote ? `<div id="bar">
-      <button class="ib" data-go="home" aria-label="voltar">‹</button>
-      <button class="chip" data-pad="drag">Arrastar</button>
-      <button class="chip" data-pad="out" aria-label="diminuir">−</button><button class="chip" data-pad="fit">Ajustar</button><button class="chip" data-pad="in" aria-label="ampliar">+</button>
-      <button class="chip" data-pad="keys">${ic("keyboard")}</button></div>
-    <div id="pad"><img id="frame" alt="Janela do Syntra no PC" draggable="false"><div id="wait" class="muted">Abrindo a tela do PC…</div></div>
-    <div id="keys" hidden><form id="type"><input type="text" id="typed" maxlength="500" placeholder="Escreva e envie para o PC" autocomplete="off" autocapitalize="off"><button class="btn p" type="submit">Enviar</button></form>
-      <div class="chips">${["ctrl", "shift", "alt", "win"].map(m => `<button data-mod="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join("")}</div>
-      <div class="chips">${[["esc", "Esc"], ["tab", "Tab"], ["backspace", "⌫"], ["delete", "Del"], ["enter", "Enter"], ["left", "←"], ["up", "↑"], ["down", "↓"], ["right", "→"]].map(k => `<button data-key="${k[0]}">${k[1]}</button>`).join("")}</div></div>
-    <p class="small" id="hint">Toque = clique · deslize = rolar · segure e solte = botão direito · segure e mova = arrastar · dois dedos = zoom. Vire o celular para ver maior.</p>`
-    : `<h1>Tela do PC</h1><div class="g box"><p>O <b>Controle total</b> está desligado no PC.</p><p class="muted" style="margin-top:8px">Ligue em Ajustes &gt; Integrações &gt; Syntra Mobile.</p></div>`,
 
   home: () => {
     const d = data.devices || [], s = data.sensors, g = data.games;
     const ramPct = s.ram != null && s.ramTotal ? Math.round(s.ram / s.ramTotal * 100) : 0;
     const fans = (FAN_PRESETS.find(p => p[0] === data.fanPreset) || [0, "Personalizado"])[1];
     return `<h1>Início</h1>
-    <button class="g box row full" data-go="pc">${ic("monitor", "color:var(--accent);width:28px;height:28px")}<div class="grow"><b>Tela do PC</b><div class="small">Controle total: tudo o que o Syntra faz no computador.</div></div><span>›</span></button>
     <div class="g box">${sec("image", "Seus Dispositivos", `${data.deviceCount} conectado${data.deviceCount === 1 ? "" : "s"} ›`, "devices")}
-      ${d.length ? `<div class="grid2">${d.map(x => devCard(x, `data-target="${esc(x.id)}"`)).join("")}</div>` : empty("Nenhum aparelho com luz encontrado.")}</div>
+      ${d.length ? `<div class="grid2">${d.map(x => devCard(x, `data-target="${esc(x.id)}"`)).join("")}</div>` : empty(data.scanning ? "Procurando dispositivos…" : "Nenhum dispositivo encontrado.")}</div>
     <div class="g box">${sec("game", "RGB On Game", "Abrir ›", "games")}
       <div class="row"><div class="grow"><b>${esc(g.current || "Nenhum jogo aberto")}</b><div class="small">${g.rgbOnGame ? (g.current ? "A luz está seguindo o jogo." : "Ativado. Esperando um jogo abrir.") : "Desativado: os jogos não mudam a luz."}</div></div>
       ${toggle(g.rgbOnGame, `data-act="rgb_on_game" data-on="${!g.rgbOnGame}"`, "RGB ON GAME")}</div></div>
@@ -183,6 +196,13 @@ const SCREENS = {
     const l = data.lighting, devs = data.devices || [];
     const chosen = devs.find(x => x.id === l.target);
     const all = l.target === "all";
+    const head = `<div class="title"><h1>Iluminação</h1><button class="btn" data-act="lights">${ic("power")}${data.lightsOn ? "Apagar luzes" : "Acender luzes"}</button></div>
+    <div class="strip"><button class="g dev ${all ? "sel" : ""}" data-target="all">${ring(data.lightsOn ? (all && l.colors ? l.colors[0] : "#00ffd0") : "")}<div class="nm">${ic("grid")}<span>Todos</span></div><div class="small">Sincronizado</div></button>
+      ${devs.map(x => devCard(x, `data-target="${esc(x.id)}"`, x.id === l.target ? "sel" : "")).join("")}</div>`;
+    if (l.other) return head + other(l.other);
+    if (all && !devs.some(x => x.kind === "light")) {
+      return head + `<div class="g box">${empty(data.scanning ? "Procurando dispositivos…" : "Nenhum aparelho com luz controlável neste PC.")}</div>`;
+    }
     const list = tab === "dyn" ? l.dynamic : l.effects.concat(l.modes);
     const tiles = list.map(e => `<button class="g tile ${l.effect === e.key ? "sel" : ""}" data-effect="${esc(e.key)}" ${l.locked ? "disabled" : ""}>
         ${e.key.startsWith("hw:") || e.key === "off" ? `<span class="th" style="background:linear-gradient(#2a2c38,#0c0d16)"></span>` : `<img class="th" data-img="thumb:${esc(e.key)}" alt="">`}${esc(e.name)}</button>`).join("");
@@ -191,15 +211,13 @@ const SCREENS = {
         ${l.colorCount > 1 ? `<span class="small" style="width:100%">${i ? "Segunda cor" : "Cor principal"}</span>` : ""}
         ${swatches.map(x => `<button class="sw ${x === c.toLowerCase() ? "cur" : ""}" style="background:${x}" data-color="${x}" data-index="${i}" aria-label="cor ${x}"></button>`).join("")}
         ${picker(col(c, "#ffffff"), `data-pick-color="${i}"`, "outra cor")}</div>`).join("");
-    return `<div class="title"><h1>Iluminação</h1><button class="btn" data-act="lights">${ic("power")}${data.lightsOn ? "Apagar luzes" : "Acender luzes"}</button></div>
-    <div class="strip"><button class="g dev ${all ? "sel" : ""}" data-target="all">${ring(data.lightsOn ? (all ? l.colors[0] : "#00ffd0") : "")}<div class="nm">${ic("grid")}<span>Todos</span></div><div class="small">Sincronizado</div></button>
-      ${devs.map(x => devCard(x, `data-target="${esc(x.id)}"`, x.id === l.target ? "sel" : "")).join("")}</div>
+    return head + `
     ${l.locked ? `<div class="g box note">${esc(l.locked)}</div>` : ""}
     ${chosen && !l.locked ? `<div class="g box row"><div class="grow"><b>${esc(chosen.name)}</b><div class="small">${chosen.off ? "Desligado" : "Ligado"}</div></div>${toggle(!chosen.off, `data-act="power" data-id="${esc(chosen.id)}"`, "ligar este aparelho")}</div>` : ""}
     <div class="g box">
-      <div class="g tabs">${[["fx", "pulse", "Efeitos"], ["custom", "settings", "Personalizado"], ["dyn", "sparkles", "Dinâmico"]].map(t => `<button class="${tab === t[0] ? "on" : ""}" data-tab="${t[0]}">${ic(t[1])}${t[2]}</button>`).join("")}</div>
-      <b style="display:block;margin:12px 0 8px;font-size:15px">${tab === "dyn" ? "Efeitos que atravessam a mesa" : tab === "fx" ? "Efeito de iluminação" : "Monte o seu"}</b>
-      ${tab === "custom" ? `<p class="muted">Canvas, vídeo ou GIF, pintura tecla por tecla, calibração de cor e os ajustes de teclado e mouse são feitos na tela do PC, daqui mesmo.</p><button class="btn p wide" data-open="canvas">${ic("monitor")}Abrir o Canvas na tela do PC</button>` : `<div class="grid3">${tiles}</div>`}
+      <div class="g tabs">${[["fx", "pulse", "Efeitos"], ["dyn", "sparkles", "Dinâmico"]].map(t => `<button class="${tab === t[0] ? "on" : ""}" data-tab="${t[0]}">${ic(t[1])}${t[2]}</button>`).join("")}</div>
+      <b style="display:block;margin:12px 0 8px;font-size:15px">${tab === "dyn" ? "Efeitos que atravessam a mesa" : "Efeito de iluminação"}</b>
+      <div class="grid3">${tiles}</div>
       ${l.hasBrightness && !l.locked ? `<div class="row" style="margin-top:16px">${ic("sun")}<span class="muted">Brilho</span>${slider("brightness", l.brightness, 0, 100, "%")}</div>` : ""}
       ${l.hasSpeed && !l.locked ? `<div class="row" style="margin-top:14px">${ic("gauge")}<span class="muted">Velocidade</span>${slider("speed", l.speed, 1, 100, "")}</div>` : ""}
     </div>
@@ -213,7 +231,6 @@ const SCREENS = {
     ${s.failsafe ? `<div class="g box err">Modo de segurança ativo: fans controladas em 100%.</div>` : ""}
     ${s.error ? `<div class="g box note">${esc(s.error)}</div>` : ""}
     ${data.fans.length ? `<div class="g box">${sec("bolt", "Perfil para todas as fans")}<div class="chips">${FAN_PRESETS.map(p => `<button class="${data.preset === p[0] ? "on" : ""}" data-act="fan_preset" data-preset="${p[0]}">${p[1]}</button>`).join("")}</div></div>` : empty("Nenhuma fan controlável encontrada.")}
-    <button class="btn wide" data-open="fans">${ic("monitor")}Curvas, nomes e painel: abrir na tela do PC</button>
     ${data.fans.map(f => `<div class="g box"><div class="row">${ic(f.icon, "color:var(--accent);width:28px;height:28px")}<div class="grow"><b>${esc(f.name)}</b><div class="small">${show(f.rpm, " RPM")} · ${show(f.percent, "%")}</div></div>
       <div class="chips">${[["auto", "Auto"], ["fixed", "Fixo"], ["curve", "Curva"]].map(m => `<button class="${f.mode === m[0] ? "on" : ""}" data-act="fan_mode" data-id="${esc(f.id)}" data-mode="${m[0]}">${m[1]}</button>`).join("")}</div></div>
       ${f.mode === "fixed" ? `<div class="row" style="margin-top:12px">${slider("fan:" + esc(f.id), f.fixed, 0, 100, "%")}</div>` : ""}</div>`).join("")}`;
@@ -253,36 +270,34 @@ const SCREENS = {
   extras: () => {
     const x = data.extras, lcd = x.lcd, isen = x.isengard;
     return `<h1>Controles e telas</h1>
-    ${x.pads.map(p => `<div class="g box">${sec("pad", p.name)}${p.hasLight ? `<div class="chips">${[["sync", "Seguir efeitos"], ["color", "Cor fixa"], ["off", "Apagada"]].map(o => `<button class="${p.light === o[0] ? "on" : ""}" data-act="pad_light" data-id="${esc(p.id)}" data-light="${o[0]}">${o[1]}</button>`).join("")}${picker(col(p.color, "#5fe1ff"), `data-pad-color="${esc(p.id)}"`, "cor do controle")}</div>` : `<div class="small">Sem barra de luz.</div>`}</div>`).join("") || `<div class="g box">${sec("pad", "Controles")}${empty("Nenhum controle conectado.")}</div>`}
-    ${isen.detected ? `<div class="g box row">${ic("fan", "color:var(--accent);width:26px;height:26px")}<div class="grow"><b>Isengard</b><div class="small">${isen.enabled ? "Enviando " + show(isen.temp, "°C") + " ao display" : "Envio pausado"}</div></div>${toggle(isen.enabled, `data-act="isengard" data-on="${!isen.enabled}"`, "display do Isengard")}</div>` : ""}
-    ${lcd.detected ? `<div class="g box">${sec("monitor", "Tela do water cooler")}${lcd.themes.length ? `<div class="chips">${lcd.themes.map(t => `<button class="${t.active ? "on" : ""}" data-act="lcd_theme" data-id="${esc(t.id)}">${esc(t.name)}</button>`).join("")}</div>` : empty("Salve um perfil da tela no PC para trocar por aqui.")}</div>` : ""}
+    ${x.pads.map(padBox).join("") || `<div class="g box">${sec("pad", "Controles")}${empty("Nenhum controle conectado.")}</div>`}
+    ${isen.detected ? isengardBox(isen) : ""}
+    ${lcd.detected ? lcdBox(lcd) : ""}
     <div class="g box">${sec("keyboard", "Teclado e mouse")}
       <div class="row line"><span class="grow">Auto clique (${esc(x.autoclick.combo)})${x.autoclick.error ? `<div class="note">${esc(x.autoclick.error)}</div>` : ""}</span>${toggle(x.autoclick.enabled, `data-act="autoclick" data-on="${!x.autoclick.enabled}"`, "auto clique")}</div>
-      ${x.macros.map(m => `<div class="row line"><span class="grow">${esc(m.name)}</span><button class="btn" data-act="macro" data-id="${esc(m.id)}">${ic("play")}Rodar</button></div>`).join("") || `<div class="small">Nenhum macro ainda. Crie na tela do PC.</div>`}</div>
-    <button class="btn wide" data-open="home">${ic("monitor")}Mouse, teclado, tela do cooler: abrir na tela do PC</button>`;
+      ${x.macros.map(m => `<div class="row line"><span class="grow">${esc(m.name)}</span><button class="btn" data-act="macro" data-id="${esc(m.id)}">${ic("play")}Rodar</button></div>`).join("") || `<div class="small">Nenhum macro ainda. Crie no PC.</div>`}</div>`;
   },
 
   settings: () => {
     const own = store.get("theme") || "pc";
     return `<h1>Ajustes</h1>
     <div class="g box">${sec("palette", "Tema neste celular")}<div class="grid2">${THEMES.map(t => { const c = assets.themes[t === "pc" ? data.theme : t] || assets.themes.syntra; return `<button class="g tile ${own === t ? "sel" : ""}" data-theme="${t}"><span class="th" style="display:block;background:linear-gradient(135deg,${c.bg} 40%,${c.fill},${c.fill2})"></span>${TNAME[t]}</button>`; }).join("")}</div></div>
-    <div class="g box">${sec("link", "Conexão")}<div class="row line"><span class="dot"></span><span class="grow">${esc(data.pc)} · Syntra ${esc(data.version)}</span></div><div class="row line"><span class="grow">Desconectar este celular</span><button class="btn" data-leave>Sair</button></div></div>`;
+    <div class="g box">${sec("link", "Conexão")}<div class="row line"><span class="dot"></span><span class="grow">${esc(data.pc)} · Syntra ${esc(data.version)}</span></div><div class="row line"><span class="grow">Desconectar este celular</span><button class="btn" data-leave>Sair</button></div>
+      ${appVersion ? `<div class="row line"><span class="grow">App do celular ${esc(appVersion)}</span><a class="btn" href="syntra://update">Atualizar</a></div>` : ""}</div>`;
   }
 };
 
-const NAV = [["home", "home", "Início"], ["devices", "image", "Dispositivos"], ["pc", "monitor", "Tela do PC"], ["fans", "fan", "Fans"], ["menu", "grid", "Menu"]];
-const SIDE = [["games", "game", "RGB ON GAME"], ["pc", "monitor", "Tela do PC (tudo)"], ["home", "home", "Início"], ["devices", "image", "Dispositivos"], ["fans", "fan", "Fans"], ["overlay", "gauge", "Overlay"],
+const NAV = [["home", "home", "Início"], ["devices", "image", "Dispositivos"], ["games", "game", "Jogos"], ["fans", "fan", "Fans"], ["menu", "grid", "Menu"]];
+const SIDE = [["games", "game", "RGB ON GAME"], ["home", "home", "Início"], ["devices", "image", "Dispositivos"], ["fans", "fan", "Fans"], ["overlay", "gauge", "Overlay"],
   ["optimize", "bolt", "Otimização"], ["profiles", "profiles", "Perfis"], ["extras", "pad", "Controles e telas"], ["settings", "settings", "Ajustes"]];
-const NEEDS = { home: "sensors", devices: "lighting", fans: "fans", games: "games", overlay: "overlay", optimize: "optimize", profiles: "profiles", extras: "extras", settings: "pc", pc: "pc" };
+const NEEDS = { home: "sensors", devices: "lighting", fans: "fans", games: "games", overlay: "overlay", optimize: "optimize", profiles: "profiles", extras: "extras", settings: "pc" };
 
 function render() {
-  if (!token) screen = "pin";
-  const pin = screen === "pin";
-  const remote = screen === "pc";
-  $("#app").classList.toggle("remote", remote);
-  $("#head").hidden = pin || remote; $("#nav").hidden = pin || remote; $("#offline").hidden = pin || !offline;
+  if (!token && screen !== "getapp") screen = "pin";
+  const pin = screen === "pin" || screen === "getapp";  // telas sem cabeçalho nem menu
+  $("#head").hidden = pin; $("#nav").hidden = pin; $("#offline").hidden = pin || !offline;
   const ready = pin || (assets && data && data[NEEDS[screen]] !== undefined);
-  const key = JSON.stringify([screen, tab, store.get("theme"), ready && !pin ? (remote ? data.remote : data) : null]);
+  const key = JSON.stringify([screen, tab, store.get("theme"), ready && !pin ? data : null]);
   // não redesenha à toa, nem por cima de quem está arrastando uma barra ou escolhendo uma cor
   if (key === drawn || holding) return;
   drawn = key;
@@ -299,7 +314,6 @@ function render() {
       + `<div class="grow"></div><div class="g box row"><span class="dot"></span><div><b>Conectado</b><div class="small">${esc(data.pc)}</div></div></div>`;
   }
   hydrate();
-  if (remote && data.remote) startPad();
 }
 
 /* imagens pedem a chave, então não dá para usar src direto */
@@ -324,158 +338,11 @@ function modal(html, onOk) {
   box.querySelector("[data-yes]").onclick = () => { onOk(box); box.innerHTML = ""; };
 }
 
-/* ---------------------------------------------------------------- tela do PC (controle total) */
-const view = { zoom: 1, x: 0, y: 0, drag: false, mods: new Set() };
-let frameId = 0, frameUrl = "", looping = false, sending = Promise.resolve(), lastMove = 0;
-
-function remoteInput(args) {
-  sending = sending.then(() => call("/api/action", { action: "input", args })).catch(e => toast(e.message));
-  return sending;
-}
-
-async function frameLoop() {
-  if (looping) return;
-  looping = true;
-  while (screen === "pc" && token && $("#frame")) {
-    let wait = 90;
-    if (document.hidden) wait = 500;
-    else try {
-      const res = await fetch("/api/screen?since=" + frameId, { headers: { Authorization: "Bearer " + token }, cache: "no-store" });
-      if (res.status === 401) { unpair(); break; }
-      if (res.status === 200) {
-        const next = Number(res.headers.get("X-Frame")), url = URL.createObjectURL(await res.blob());
-        const img = $("#frame");
-        if (!img) break;
-        const old = frameUrl;
-        img.onload = () => { if (old) URL.revokeObjectURL(old); if ($("#wait")) $("#wait").hidden = true; apply(); };
-        img.src = url; frameUrl = url; frameId = next; offline = false;
-      } else if (res.status === 204) wait = 250;
-      else { const j = await res.json().catch(() => ({})); toast(j.message || "O PC não mandou a tela."); wait = 2000; }
-    } catch (e) { wait = 1500; offline = true; }
-    $("#offline").hidden = !offline;
-    await new Promise(r => setTimeout(r, wait));
-  }
-  looping = false;
-}
-
-function apply() {
-  const img = $("#frame"), pad = $("#pad");
-  if (!img) return;
-  const w = img.offsetWidth * view.zoom, h = img.offsetHeight * view.zoom;
-  view.x = Math.min(0, Math.max(view.x, Math.min(0, pad.clientWidth - w)));
-  // menor que o espaço: fica no meio; maior: arrasta até a borda
-  view.y = h <= pad.clientHeight ? (pad.clientHeight - h) / 2 : Math.min(0, Math.max(view.y, pad.clientHeight - h));
-  img.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.zoom})`;
-}
-
-function zoomTo(z, cx, cy) {
-  const pad = $("#pad");
-  if (cx === undefined) { cx = pad.clientWidth / 2; cy = pad.clientHeight / 2; }
-  z = Math.max(1, Math.min(5, z));
-  view.x = cx - (cx - view.x) * z / view.zoom; view.y = cy - (cy - view.y) * z / view.zoom; view.zoom = z;
-  apply();
-}
-
-/* ponto da tela do celular -> posição de 0 a 1 dentro da janela do PC */
-function at(e) {
-  const r = $("#frame").getBoundingClientRect();
-  if (!r.width || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return null;
-  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
-}
-
-function startPad() {
-  const pad = $("#pad");
-  padding = true;
-  frameId = 0;
-  if (frameUrl) $("#frame").src = frameUrl;
-  const fingers = new Map();
-  let mode = "", start = null, hold = 0, pinch = null, scrolled = 0;
-  const spread = () => { const [a, b] = [...fingers.values()]; const r = pad.getBoundingClientRect(); return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2 - r.left, cy: (a.y + b.y) / 2 - r.top }; };
-
-  pad.onpointerdown = e => {
-    e.preventDefault();
-    pad.setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    clearTimeout(hold);
-    if (fingers.size === 2) {
-      if (mode === "drag") remoteInput({ type: "up", ...start.pc });
-      mode = "pinch"; pinch = spread();
-      return;
-    }
-    if (fingers.size > 2) return;
-    const pc = at(e);
-    if (!pc) { mode = ""; return; }
-    start = { x: e.clientX, y: e.clientY, pc, last: { x: e.clientX, y: e.clientY }, now: pc };
-    mode = "wait";
-    if (view.drag) { mode = "drag"; remoteInput({ type: "down", ...pc }); return; }
-    hold = setTimeout(() => { mode = "held"; if (navigator.vibrate) navigator.vibrate(30); }, 400);
-  };
-
-  pad.onpointermove = e => {
-    if (!fingers.has(e.pointerId)) return;
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (mode === "pinch" && fingers.size === 2) {
-      const now = spread();
-      view.x += now.cx - pinch.cx; view.y += now.cy - pinch.cy;
-      zoomTo(view.zoom * now.d / (pinch.d || now.d), now.cx, now.cy);
-      pinch = now;
-      return;
-    }
-    if (!start || fingers.size !== 1) return;
-    const far = Math.hypot(e.clientX - start.x, e.clientY - start.y) > 9;
-    const pc = at(e) || start.now;
-    start.now = pc;
-    if (mode === "wait" && far) { clearTimeout(hold); mode = "scroll"; scrolled = 0; }
-    if (mode === "held" && far) { mode = "drag"; remoteInput({ type: "down", ...start.pc }); }
-    if (mode === "scroll") {
-      const r = $("#frame").getBoundingClientRect();
-      scrolled += (e.clientY - start.last.y) * ($("#frame").naturalHeight / r.height || 1) * 2;
-      start.last = { x: e.clientX, y: e.clientY };
-      if (Math.abs(scrolled) >= 40 && Date.now() - lastMove > 70) { lastMove = Date.now(); remoteInput({ type: "wheel", ...start.pc, dy: Math.round(scrolled) }); scrolled = 0; }
-    }
-    if (mode === "drag" && Date.now() - lastMove > 60) { lastMove = Date.now(); remoteInput({ type: "move", ...pc }); }
-  };
-
-  const end = (e, cancelled) => {
-    if (!fingers.delete(e.pointerId)) return;
-    clearTimeout(hold);
-    if (mode === "pinch") { if (!fingers.size) mode = ""; return; }
-    if (mode === "drag") remoteInput({ type: "up", ...start.now });
-    else if (!cancelled && mode === "wait") remoteInput({ type: "tap", ...start.pc });
-    else if (!cancelled && mode === "held") remoteInput({ type: "menu", ...start.pc });
-    else if (mode === "scroll" && Math.round(scrolled)) remoteInput({ type: "wheel", ...start.pc, dy: Math.round(scrolled) });
-    mode = "";
-  };
-  pad.onpointerup = e => end(e, false);
-  pad.onpointercancel = e => end(e, true);
-  pad.oncontextmenu = e => e.preventDefault();
-  $("#frame").style.transform = "";
-  document.querySelector('[data-pad="drag"]').classList.toggle("on", view.drag);
-  view.zoom = 1; view.x = view.y = 0; view.mods.clear();
-  frameLoop();
-}
-
-function padButton(what, button) {
-  if (what === "in") zoomTo(view.zoom * 1.5);
-  if (what === "out") zoomTo(view.zoom / 1.5);
-  if (what === "fit") { view.zoom = 1; view.x = view.y = 0; apply(); }
-  if (what !== "keys" && what !== "drag") return;
-  if (what === "drag") { view.drag = !view.drag; button.classList.toggle("on", view.drag); toast(view.drag ? "Deslizar agora arrasta (bom para barras)" : "Deslizar rola a página"); }
-  if (what === "keys") { $("#keys").hidden = !$("#keys").hidden; button.classList.toggle("on", !$("#keys").hidden); apply(); }
-}
-
-function pressKey(key) {
-  remoteInput({ type: "key", key, mods: [...view.mods] });
-  view.mods.clear();
-  document.querySelectorAll("[data-mod]").forEach(b => b.classList.remove("on"));
-}
-addEventListener("resize", apply);
-
 /* ---------------------------------------------------------------- eventos */
 function go(to) {
   if (to === "menu") { $("#drawer").classList.toggle("open"); return; }
   $("#drawer").classList.remove("open");
-  screen = to; drawn = ""; padding = false; render(); scrollTo(0, 0); refresh();
+  screen = to; drawn = ""; render(); scrollTo(0, 0); refresh();
 }
 
 document.addEventListener("click", e => {
@@ -484,7 +351,6 @@ document.addEventListener("click", e => {
   if (!el || el.closest("#modal") || el.closest("form")) return;  // formulários têm o próprio evento
   const d = el.dataset;
   if (d.go) return go(d.go);
-  if (d.open) return act("open", { page: d.open }, true).then(() => go("pc"));
   if (d.target) { target = d.target; return go("devices"); }
   if (d.tab) { tab = d.tab; drawn = ""; return render(); }
   if (d.theme) { store.set("theme", d.theme); drawn = ""; setTheme(); return render(); }
@@ -493,9 +359,6 @@ document.addEventListener("click", e => {
     store.set("theme", next); drawn = ""; setTheme(); toast("Tema " + TNAME[next]); return render();
   }
   if ("leave" in d) return modal("<b>Desconectar este celular?</b><p class='small'>Para voltar, digite o PIN do PC de novo.</p>", unpair);
-  if (d.pad) return padButton(d.pad, el);
-  if (d.mod) { view.mods.has(d.mod) ? view.mods.delete(d.mod) : view.mods.add(d.mod); return el.classList.toggle("on", view.mods.has(d.mod)); }
-  if (d.key) return pressKey(d.key);
   if (d.effect) return act("effect", { target, effect: d.effect });
   if (d.color) return act("color", { target, color: d.color, index: Number(d.index) });
   if ("save" in d) return modal("<b>Salvar perfil atual</b><input type='text' id='pname' maxlength='60' placeholder='Nome do perfil'>",
@@ -554,21 +417,22 @@ document.addEventListener("focusout", e => { if (e.target.type === "color") hold
 document.addEventListener("submit", e => {
   e.preventDefault();
   if (e.target.id === "pair") pair($("#pin").value.replace(/\D/g, ""));
-  if (e.target.id === "type") {
-    const box = $("#typed"), text = box.value;
-    if (!text) return pressKey("enter");
-    // com Ctrl/Alt/Win marcado, uma letra vira atalho (ex.: Ctrl + C)
-    if (view.mods.size && /^[a-z0-9]$/i.test(text)) pressKey(text.toLowerCase());
-    else remoteInput({ type: "text", text });
-    box.value = "";
-  }
 });
 
-setInterval(() => { if (!document.hidden && screen !== "pin" && !(screen === "pc" && data && data.remote)) refresh(); }, 2000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden && screen !== "pin" && screen !== "getapp") refresh(); }, 2000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && screen !== "getapp") refresh(); });
 
 const fromQr = /(?:^#|&)pin=(\d{6})/.exec(location.hash);
 if (location.hash) history.replaceState(null, "", location.pathname);  // o PIN não fica no endereço
-render();
-if (token) refresh();
-else if (fromQr) pair(fromQr[1]);
+if (fromQr && !inApp && /Android/.test(navigator.userAgent)) {
+  // veio da câmera: o PIN fica para o app; no navegador do Android só há a tela de abrir (ou baixar) o app
+  qrPin = fromQr[1]; screen = "getapp";
+  render();
+  // tenta abrir sozinho depois de a página carregar; o navegador pode barrar sem um toque: aí vale o botão
+  addEventListener("load", () => setTimeout(() => { if (qrPin) location.href = appLink(qrPin, false); }, 300));
+} else {
+  render();
+  // com uma chave antiga que o PC não aceita mais, o PIN do QR code pareia de novo
+  if (token) refresh().then(() => { if (!token && fromQr) pair(fromQr[1]); });
+  else if (fromQr) pair(fromQr[1]);
+}

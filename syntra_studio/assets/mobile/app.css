@@ -63,7 +63,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 .tg::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#c9cbe8}
 .tg.y{background:linear-gradient(90deg,var(--fill),var(--fill2));border-color:var(--navedge)}
 .tg.y::after{left:22px;background:#fff}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 14px;border-radius:11px;font-weight:700;font-size:13px;border:1px solid var(--line);background:var(--raised)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;color:inherit;text-decoration:none;padding:10px 14px;border-radius:11px;font-weight:700;font-size:13px;border:1px solid var(--line);background:var(--raised)}
 .btn.p{background:linear-gradient(90deg,var(--fill),var(--fill2));border-color:var(--navedge);color:#fff}
 .btn.wide{width:100%}
 .btn svg{width:16px;height:16px}
@@ -108,19 +108,3 @@ button:disabled{opacity:.45}
 .dev .nm span{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .dev .nm svg{flex:none}
 .full{width:100%;text-align:left}
-/* tela do PC */
-#app.remote{max-width:none;height:100vh;height:100dvh;min-height:0;overflow:hidden}
-#app.remote main{padding:0;gap:0;min-height:0}
-#bar{display:flex;gap:6px;align-items:center;padding:calc(6px + env(safe-area-inset-top)) 8px 6px;background:var(--head);overflow-x:auto}
-#bar .ib{font-size:24px;line-height:1}
-.chip{flex:none;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--raised);font-weight:700;font-size:13px;display:flex;align-items:center}
-.chip svg{width:18px;height:18px}
-.chip.on{background:var(--fill2);color:#fff}
-#pad{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none;background:#05060d;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#frame{position:absolute;left:0;top:0;width:100%;transform-origin:0 0;pointer-events:none}
-#wait{position:absolute;inset:0;display:grid;place-items:center}
-#keys{display:flex;flex-direction:column;gap:8px;padding:8px}
-#type{display:flex;gap:8px}
-#type input{flex:1;min-width:0}
-#hint{padding:6px 10px calc(6px + env(safe-area-inset-bottom));text-align:center}
-@media (orientation:landscape){#hint{display:none}}
