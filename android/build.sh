@@ -51,6 +51,7 @@ fi
 mkdir -p "$(dirname "$OUT")"
 "$TOOLS/apksigner" sign --ks "$WORK/key.jks" --ks-key-alias "$ALIAS" --ks-pass env:KS_PASS --key-pass env:KS_PASS \
   --out "$OUT" "$WORK/aligned.apk"
-"$TOOLS/apksigner" verify "$OUT"
+# a impressão digital é pública: serve para conferir que toda versão saiu com a mesma chave
+"$TOOLS/apksigner" verify --print-certs "$OUT" | sed -n 's/.*certificate SHA-256 digest: /Certificado SHA-256: /p'
 rm -f "$OUT.idsig"
 echo "APK $VERSION (código $CODE): $OUT"
