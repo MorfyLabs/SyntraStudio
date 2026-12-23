@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QSlider, QVBoxLayout, Q
 
 from .. import winmouse
 from .glass import alpha
-from .widgets import ChipGroup, ThemedWidget, ToggleSwitch, button, label
+from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 LIBRARY = Path(__file__).resolve().parent.parent / "assets" / "devices"
 
@@ -429,12 +429,7 @@ class MouseCard(QWidget):
         self.underside = None
         if spec.underside:
             self.underside = MouseUnderside(self.shot.width(), self.shot.height())
-            self.underside.hide()
             row.addWidget(self.underside, 0, Qt.AlignHCenter)
-            self.side = ChipGroup([("top", "Em cima"), ("bottom", "Embaixo")])
-            self.side.set_value("top")
-            self.side.changed.connect(self.show_side)
-            v.addWidget(self.side)
         leg = QVBoxLayout()
         leg.setSpacing(5)
         self.legend: dict[str, object] = {}
@@ -444,6 +439,7 @@ class MouseCard(QWidget):
             leg.addWidget(lb)
         leg.addStretch()
         row.addLayout(leg)
+        row.addStretch(1)
         v.addLayout(row)
         self.test = ToggleSwitch("Testar botões", True)
         self.test.toggled.connect(self._testing)
@@ -452,25 +448,13 @@ class MouseCard(QWidget):
                "Os botões de DPI são tratados pelo próprio mouse e não chegam ao Windows."
         if spec.presumed:
             note += " " + spec.presumed
-        self.note = label(note, "small", wrap=True)
-        self._top_note = note
-        v.addWidget(self.note)
+        if spec.underside:
+            note += " A parte de baixo é um desenho ilustrativo; a posição da chave ECO/OFF/ON e o botão Mode não são lidos."
+        v.addWidget(label(note, "small", wrap=True))
         self._poll = QTimer(self)     # só roda com o cartão na tela
         self._poll.setInterval(120)
         self._poll.timeout.connect(self._refresh_legend)
         self._shown: tuple = ()
-
-    def show_side(self, key: str) -> None:
-        top = key == "top"
-        self.side.set_value(key)
-        self.shot.setVisible(top)
-        self.underside.setVisible(not top)
-        self.test.setVisible(top)
-        for lb in self.legend.values():
-            lb.setVisible(top)
-        self.note.setText(self._top_note if top else
-                          "Desenho ilustrativo. O Syntra ainda não sabe ler a posição da chave (ECO ou ON) nem o que o botão "
-                          "Mode mudou. Com a chave em OFF o mouse não responde.")
 
     def showEvent(self, ev) -> None:  # noqa: N802
         super().showEvent(ev)

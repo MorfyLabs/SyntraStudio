@@ -67,7 +67,6 @@ class MousePanel(QWidget):
         self._outer.setSpacing(16)
         side = QVBoxLayout()
         side.setSpacing(16)
-        side.addWidget(self._build_shot())
         side.addWidget(self._build_profile())
         side.addStretch(1)
         self._outer.addLayout(side)
@@ -77,6 +76,7 @@ class MousePanel(QWidget):
         self.tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"),
                                    ("macros", "Macros", "play"), ("more", "Avançado", "settings")], "light")
         self.tabs.changed.connect(self.show_tab)
+        root.insertWidget(0, self._build_shot())
         root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addLayout(self._outer)
         self.tab_pages: dict[str, QWidget] = {}
@@ -199,13 +199,12 @@ class MousePanel(QWidget):
     def _build_shot(self) -> QWidget:
         box, bl = section("Redragon M686")
         self.card = MouseCard(m686(), height=300)
-        bl.addWidget(self.card, 0, Qt.AlignHCenter)
-        self._side_boxes = [box]
+        bl.addWidget(self.card)
         return box
 
     def _build_profile(self) -> QWidget:
         box, bl = section("Memória do mouse")
-        self._side_boxes.append(box)
+        self._side_boxes = [box]
         self.state_pill = label("Não lido: leia o mouse antes de gravar", "syncPill")
         self.state_pill.setProperty("tone", "warn")
         self.state_pill.setAccessibleName("Estado da gravação no mouse")
