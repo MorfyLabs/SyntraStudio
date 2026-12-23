@@ -14,7 +14,7 @@ import shiboken6
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QMimeData, QObject, QPoint, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import (QContextMenuEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage,
                            QKeyEvent, QMouseEvent, QPainter, QWheelEvent)
-from PySide6.QtWidgets import QApplication, QDialog, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMenu, QWidget
 
 from ..mobile_server import ActionError
 
@@ -246,6 +246,7 @@ class RemoteScreen(QObject):
         if kind == "up":
             mime, self.drag = self.drag, None
             self._release(at)
+            self._pick_item(top, at)
             if mime is not None:
                 self._drop(widget, at, mime)
             return
@@ -280,6 +281,7 @@ class RemoteScreen(QObject):
         if kind == "tap":
             self.drag = None
             self._release(at)
+            self._pick_item(top, at)
 
     def _alive(self) -> bool:
         return self._grab is not None and shiboken6.isValid(self._grab)
@@ -291,6 +293,30 @@ class RemoteScreen(QObject):
         self._grab = None
         if grabbed is not None:
             self._mouse(grabbed, QEvent.MouseButtonRelease, at, Qt.LeftButton, Qt.NoButton)
+
+    @staticmethod
+    def _pick_item(popup: QWidget, at: QPoint) -> None:
+        """Lista suspensa que ficou aberta depois do toque num item: escolhe o item. No Windows a lista pode ignorar
+        um soltar que chega logo depois de abrir ou conforme onde está o ponteiro de verdade do PC."""
+        if not shiboken6.isValid(popup) or not popup.isVisible():
+            return
+        combo = popup.parentWidget()
+        if not isinstance(combo, QComboBox):
+            return
+        viewport = combo.view().viewport()
+        local = viewport.mapFromGlobal(at)
+        if not viewport.rect().contains(local):
+            return
+        index = combo.view().indexAt(local)
+        if not index.isValid():
+            index = combo.view().currentIndex()  # entre duas linhas: vale o item marcado, como no Qt
+        if not index.isValid() or not index.flags() & Qt.ItemIsEnabled:
+            return
+        row = index.row()
+        combo.hidePopup()
+        combo.setCurrentIndex(row)
+        combo.activated.emit(row)
+        combo.textActivated.emit(combo.itemText(row))
 
     @staticmethod
     def _mouse(widget: QWidget, kind, at: QPoint, button, buttons) -> None:

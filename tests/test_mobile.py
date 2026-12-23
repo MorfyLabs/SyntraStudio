@@ -483,12 +483,19 @@ def test_dialogs_opened_by_a_tap_can_be_answered(qapp, remote):
     assert _wait(qapp, lambda: answers == [True])
 
 
-def test_menus_appear_and_receive_taps(qapp, remote):
-    from PySide6.QtCore import QPoint
+@pytest.mark.parametrize("ignored_by_qt", [False, True])
+def test_menus_appear_and_receive_taps(qapp, remote, ignored_by_qt):
+    from PySide6.QtCore import QEvent, QObject
     from PySide6.QtWidgets import QComboBox
+
+    class Swallow(QObject):  # como no Windows do CI: a lista recebe o toque e não escolhe nada
+        def eventFilter(self, _obj, ev):
+            return ev.type() == QEvent.MouseButtonRelease
 
     combo = QComboBox(remote)
     combo.addItems(["um", "dois", "três"])
+    chosen = []
+    combo.activated.connect(chosen.append)
     combo.setGeometry(300, 200, 200, 32)
     combo.show()
     combo.raise_()
@@ -500,8 +507,12 @@ def test_menus_appear_and_receive_taps(qapp, remote):
     view = combo.view()
     rect = view.visualRect(view.model().index(2, 0))
     p = view.viewport().mapTo(popup, rect.center()) + at
+    swallow = Swallow()
+    if ignored_by_qt:
+        view.viewport().installEventFilter(swallow)
     remote.send(type="tap", x=p.x() / (remote.width() - 1), y=p.y() / (remote.height() - 1))
     assert combo.currentText() == "três" and len(remote.mobile.screen.layers()) == 1
+    assert chosen == [2]  # escolhido uma vez só
 
 
 def test_hidden_window_is_used_without_appearing_and_goes_back(qapp, remote):
