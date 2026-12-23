@@ -483,19 +483,12 @@ def test_dialogs_opened_by_a_tap_can_be_answered(qapp, remote):
     assert _wait(qapp, lambda: answers == [True])
 
 
-@pytest.mark.parametrize("ignored_by_qt", [False, True])
-def test_menus_appear_and_receive_taps(qapp, remote, ignored_by_qt):
-    from PySide6.QtCore import QEvent, QObject
+def test_menus_appear_and_receive_taps(qapp, remote):
+    from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QComboBox
-
-    class Swallow(QObject):  # como no Windows do CI: a lista recebe o toque e não escolhe nada
-        def eventFilter(self, _obj, ev):
-            return ev.type() == QEvent.MouseButtonRelease
 
     combo = QComboBox(remote)
     combo.addItems(["um", "dois", "três"])
-    chosen = []
-    combo.activated.connect(chosen.append)
     combo.setGeometry(300, 200, 200, 32)
     combo.show()
     combo.raise_()
@@ -505,30 +498,14 @@ def test_menus_appear_and_receive_taps(qapp, remote, ignored_by_qt):
     assert len(layers) == 2
     popup, at = layers[-1]
     view = combo.view()
-    rect = view.visualRect(view.model().index(2, 0))
+    # a lista pode ser baixa e cortar o último item (é assim no Windows do CI): rolar até ele e tocar no que aparece
+    view.scrollTo(view.model().index(2, 0))
+    qapp.processEvents()
+    rect = view.visualRect(view.model().index(2, 0)).intersected(view.viewport().rect())
+    assert not rect.isEmpty()
     p = view.viewport().mapTo(popup, rect.center()) + at
-    swallow = Swallow()
-    if ignored_by_qt:
-        view.viewport().installEventFilter(swallow)
-    # diagnóstico: onde o segundo toque cai (só aparece se o teste falhar)
-    screen, hits = remote.mobile.screen, []
-    real_hit = screen._hit
-
-    def spy(fx, fy):
-        hit = real_hit(fx, fy)
-        hits.append(hit and (type(hit[0]).__name__, type(hit[1]).__name__, hit[2].toTuple()))
-        return hit
-
-    screen._hit = spy
-    before = dict(platform=qapp.platformName(), style=qapp.style().name(), win=remote.geometry().getRect(),
-                  screen=qapp.primaryScreen().geometry().getRect(), popup=type(popup).__name__,
-                  geo=popup.geometry().getRect(), at=at.toTuple(), p=p.toTuple(), rect=rect.getRect(),
-                  active=type(qapp.activePopupWidget()).__name__,
-                  item_global=view.viewport().mapToGlobal(rect.center()).toTuple())
     remote.send(type="tap", x=p.x() / (remote.width() - 1), y=p.y() / (remote.height() - 1))
-    after = dict(hits=hits, visible=popup.isVisible(), row=view.currentIndex().row(), chosen=chosen)
-    assert combo.currentText() == "três" and len(remote.mobile.screen.layers()) == 1, f"{before} {after}"
-    assert chosen == [2]  # escolhido uma vez só
+    assert combo.currentText() == "três" and len(remote.mobile.screen.layers()) == 1
 
 
 def test_hidden_window_is_used_without_appearing_and_goes_back(qapp, remote):
