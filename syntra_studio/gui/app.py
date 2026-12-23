@@ -1857,10 +1857,30 @@ class MainWindow(QMainWindow):
         self.overlay.shutdown()
         self.photos.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
+        guard = _exit_guard()  # depois de devolver as fans e salvar: daqui em diante só o hardware de luz
         self.worker.shutdown()
         self.manager.shutdown()
+        guard.cancel()
         ev.accept()
         QApplication.quit()
+
+
+# Com a detecção do OpenRGB travada, desligar o núcleo nunca volta: o processo ficava vivo, sem janela, segurando
+# a porta serial e o hardware, e a abertura seguinte travava junto.
+EXIT_LIMIT = 10.0
+
+
+def _exit_guard(seconds: float | None = None) -> threading.Timer:
+    """Encerra o processo à força se sair demorar demais. ``cancel()`` quando tudo desligou direito."""
+    def force() -> None:
+        log.warning("o desligamento travou: encerrando o processo")
+        logging.shutdown()
+        os._exit(0)
+
+    guard = threading.Timer(EXIT_LIMIT if seconds is None else seconds, force)
+    guard.daemon = True
+    guard.start()
+    return guard
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -2029,6 +2049,7 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:
         rc = app.exec()
+        _exit_guard()  # threads presas no hardware também não podem segurar o processo (morre junto se sair antes)
         stall.stop()
         if server:
             server.close()
