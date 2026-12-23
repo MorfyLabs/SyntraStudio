@@ -402,17 +402,26 @@ class MouseCard(QWidget):
         if spec.underside:
             self.underside = MouseUnderside(self.shot.height())
             row.addWidget(self.underside, 0, Qt.AlignHCenter)
-        leg = QVBoxLayout()
-        leg.setSpacing(5)
         self.legend: dict[str, object] = {}
-        for name in spec.buttons:
+        leg = QGridLayout() if spec.underside else QVBoxLayout()      # com os dois lados, a legenda vai embaixo
+        leg.setSpacing(5)
+        for i, name in enumerate(spec.buttons):
             lb = label("○ " + name, "small")
             self.legend[name] = lb
-            leg.addWidget(lb)
-        leg.addStretch()
-        row.addLayout(leg)
-        row.addStretch(1)
-        v.addLayout(row)
+            if spec.underside:
+                leg.addWidget(lb, i // 4, i % 4)
+            else:
+                leg.addWidget(lb)
+        if spec.underside:
+            row.insertStretch(0, 1)
+            row.addStretch(1)
+            v.addLayout(row)
+            v.addLayout(leg)
+        else:
+            leg.addStretch()
+            row.addLayout(leg)
+            row.addStretch(1)
+            v.addLayout(row)
         self.test = ToggleSwitch("Testar botões", True)
         self.test.toggled.connect(self._testing)
         v.addWidget(self.test)
@@ -422,6 +431,10 @@ class MouseCard(QWidget):
             note += " " + spec.presumed
         if spec.underside:
             note += " Com a chave em ECO só a luz da rodinha fica acesa; o Syntra ainda não lê a posição da chave nem o botão Mode."
+        if spec.underside:      # coluna estreita: texto curto na tela, o resto na dica
+            self.test.setToolTip(note)
+            note = ("Clique ou role a rodinha em qualquer lugar: o botão acende. Os de DPI dependem do aviso do mouse. "
+                    "Em ECO só a luz da rodinha fica acesa.")
         v.addWidget(label(note, "small", wrap=True))
         self._poll = QTimer(self)     # só roda com o cartão na tela
         self._poll.setInterval(120)

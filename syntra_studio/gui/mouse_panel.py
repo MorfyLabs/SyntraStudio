@@ -77,6 +77,7 @@ class MousePanel(QWidget):
         self._outer.setSpacing(16)
         side = QVBoxLayout()
         side.setSpacing(16)
+        side.addWidget(self._build_shot())
         side.addWidget(self._build_profile())
         side.addStretch(1)
         self._outer.addLayout(side)
@@ -86,7 +87,6 @@ class MousePanel(QWidget):
         self.tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"),
                                    ("macros", "Macros", "play"), ("more", "Avançado", "settings")], "light")
         self.tabs.changed.connect(self.show_tab)
-        root.insertWidget(0, self._build_shot())
         root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addLayout(self._outer)
         self.tab_pages: dict[str, QWidget] = {}
@@ -116,8 +116,8 @@ class MousePanel(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
         side_by_side = ev.size().width() >= 860
         for box in self._side_boxes:
-            box.setMinimumWidth(380 if side_by_side else 0)
-            box.setMaximumWidth(380 if side_by_side else 16777215)
+            box.setMinimumWidth(400 if side_by_side else 0)
+            box.setMaximumWidth(400 if side_by_side else 16777215)
         self._outer.setDirection(QBoxLayout.LeftToRight if side_by_side else QBoxLayout.TopToBottom)
         super().resizeEvent(ev)
 
@@ -248,13 +248,14 @@ class MousePanel(QWidget):
     # -- desenho e memória --------------------------------------------------------------------------------------
     def _build_shot(self) -> QWidget:
         box, bl = section("Redragon M686")
-        self.card = MouseCard(m686(), height=300)
+        self._shot_box = box
+        self.card = MouseCard(m686(), height=228)
         bl.addWidget(self.card)
         return box
 
     def _build_profile(self) -> QWidget:
         box, bl = section("Memória do mouse")
-        self._side_boxes = [box]
+        self._side_boxes = [self._shot_box, box]
         self.state_pill = label("Não lido: leia o mouse antes de gravar", "syncPill")
         self.state_pill.setProperty("tone", "warn")
         self.state_pill.setAccessibleName("Estado da gravação no mouse")
