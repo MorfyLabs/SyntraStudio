@@ -22,6 +22,7 @@ from ..games import GAMES
 from ..isengard import selected_values
 from ..keyboard_model import parse_combo
 from ..mobile_server import ActionError
+from . import mobile_panels
 from .editor import APP_EFFECTS, STUDIO_EFFECTS, mode_info, norm_mode, slider_to_speed, speed_to_slider
 from .fan_icons import default_icon
 from .games_page import is_on, toggle_game
@@ -210,48 +211,30 @@ def effect_key(win: "MainWindow", mode: str) -> str:
     return mode[3:] if mode.startswith("sw:") else mode
 
 
-def _other(win: "MainWindow", target: str) -> dict | None:
-    """O que mostrar quando o aparelho escolhido não tem os efeitos de luz (controle, mouse, teclado, display...)."""
-    for key, name, _icon, dev_id in _entries(win):
-        if _card_id(key, dev_id) != target or (key.startswith("dev:") and any(d.id == dev_id for d in win.devices)):
-            continue
-        out = {"name": name, "note": "O Syntra não muda a luz deste aparelho pelo celular."}
-        if key.startswith("pad:"):
-            pad = win.gamepads.pad(dev_id)
-            if pad is not None:
-                out.update(pad=_pad(win, pad), note="")
-        elif key == "isengard":
-            out.update(isengard=_isengard(win), note="")
-        elif key == "round5":
-            out.update(lcd=_lcd(win), note="")
-        elif any(p.key == dev_id and p.kind == "keyboard" for p in win.peripherals):
-            out["note"] = "Auto clique e macros ficam em Menu > Controles e telas. A luz deste teclado, " \
-                          "quando dá para mudar, é gravada pelo PC."
-        return out
-    return None
-
-
 def _lighting(win: "MainWindow", target: str) -> dict:
-    other = _other(win, target) if target != "all" else None
-    if other is not None:
-        return {"target": target, "other": other}
     d = next((x for x in win.devices if x.id == target), None)
+    if d is None and target != "all":
+        name = next((n for key, n, _i, dev_id in _entries(win) if _card_id(key, dev_id) == target), None)
+        if name is not None:  # controle, mouse, teclado, display: só os ajustes dele
+            return {"target": target, "other": {"name": name},
+                    "panels": mobile_panels.public(mobile_panels.build(win, target))}
     s = win.manager.config.global_settings if d is None else win.manager.settings(d)
     info = mode_info(d, s.mode)
-    effects = [{"key": k, "name": n} for k, n in STUDIO_EFFECTS]
+    static = d is not None and getattr(d, "static_only", False)
+    native = getattr(d, "native_for_app_effect", None)
+    effects = [{"key": k, "name": n} for k, n in STUDIO_EFFECTS
+               if not static or (native is not None and native(k))]  # no Ucal só o que o teclado guarda
     modes = [{"key": f"hw:{e.id}", "name": e.name} for e in d.hardware_effects()] if d is not None else []
-    locked = ""
-    if d is not None and getattr(d, "static_only", False):
-        locked = "Este teclado guarda a luz na memória: grave pela página dele no PC."
-    elif d is not None and s.released:
-        locked = "Este aparelho está com o software do fabricante. Ligue o controle pelo Syntra no PC."
+    locked = "Este aparelho está com o software do fabricante. Ligue o controle pelo Syntra abaixo." \
+        if d is not None and s.released else ""
     colors = list(s.colors) + ["#ffffff", "#ff3fae"]
     return {"target": d.id if d is not None else "all", "locked": locked, "effect": effect_key(win, s.mode),
-            "effects": effects, "modes": modes, "dynamic": [{"key": f"fx:{e.id}", "name": e.name}
-                                                            for e in canvas_fx.EFFECTS],
+            "effects": effects, "modes": modes,
+            "dynamic": [] if static else [{"key": f"fx:{e.id}", "name": e.name} for e in canvas_fx.EFFECTS],
             "colors": colors[:max(1, min(2, info["colors"]))], "colorCount": min(2, info["colors"]),
             "brightness": round(s.brightness * 100), "speed": speed_to_slider(s.speed),
-            "hasSpeed": bool(info["speed"]), "hasBrightness": bool(info["brightness"])}
+            "hasSpeed": bool(info["speed"]), "hasBrightness": bool(info["brightness"]),
+            "panels": mobile_panels.public(mobile_panels.build(win, d.id)) if d is not None else []}
 
 
 def state(win: "MainWindow", view: str) -> dict:
@@ -321,8 +304,6 @@ def _light_target(win: "MainWindow", args: dict):
         return win.manager.config.global_settings, None
     d = _find(win.devices, target, what="aparelho")
     s = win.manager.settings(d)
-    if getattr(d, "static_only", False):
-        raise ActionError("Este teclado guarda a luz na memória: grave pelo PC.")
     if s.released:
         raise ActionError("Este aparelho está com o software do fabricante.")
     return s, d
@@ -333,6 +314,9 @@ def _commit_light(win: "MainWindow", d) -> None:
         if not win.included_devices():
             raise ActionError("Nenhum aparelho segue \"Todos\" agora.")
         win.apply_to_all(True)
+    elif getattr(d, "kind", "") == "ucal":  # só rascunho: gravar é o botão "Gravar na memória"
+        win._save_timer.start()
+        win.ucal_sync.edited(d)
     else:
         win.request_apply([d], f"dev:{d.id}", True, quiet=True)
     win.pages_changed()
@@ -394,6 +378,10 @@ def _a_lights(win: "MainWindow", _args: dict) -> str:
         raise ActionError("Nenhum aparelho com luz foi encontrado.")
     win.toggle_lights()
     return "Luzes acesas" if win.lights_on else "Luzes apagadas"
+
+
+def _a_set(win: "MainWindow", args: dict) -> str:
+    return mobile_panels.run(win, str(args.get("target", "")), str(args.get("field", "")), args)
 
 
 def _a_power(win: "MainWindow", args: dict) -> str:
@@ -591,7 +579,7 @@ ACTIONS = {
     "game": _a_game, "rgb_on_game": _a_rgb_on_game, "overlay": _a_overlay, "overlay_preset": _a_overlay_preset,
     "optimize": _a_optimize, "scan": _a_scan, "clean": _a_clean, "game_mode": _a_game_mode,
     "profile_apply": _a_profile_apply, "profile_save": _a_profile_save, "pad_light": _a_pad_light,
-    "isengard": _a_isengard, "lcd_theme": _a_lcd_theme, "autoclick": _a_autoclick, "macro": _a_macro,
+    "isengard": _a_isengard, "lcd_theme": _a_lcd_theme, "autoclick": _a_autoclick, "macro": _a_macro, "set": _a_set,
 }
 
 

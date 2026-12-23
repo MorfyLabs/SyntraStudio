@@ -153,13 +153,26 @@ const padBox = p => `<div class="g box">${sec("pad", p.name)}${p.hasLight ? `<di
 const isengardBox = isen => `<div class="g box row">${ic("fan", "color:var(--accent);width:26px;height:26px")}<div class="grow"><b>Isengard</b><div class="small">${isen.enabled ? "Enviando " + show(isen.temp, "°C") + " ao display" : "Envio pausado"}</div></div>${toggle(isen.enabled, `data-act="isengard" data-on="${!isen.enabled}"`, "display do Isengard")}</div>`;
 const lcdBox = lcd => `<div class="g box">${sec("monitor", "Tela do water cooler")}${lcd.themes.length ? `<div class="chips">${lcd.themes.map(t => `<button class="${t.active ? "on" : ""}" data-act="lcd_theme" data-id="${esc(t.id)}">${esc(t.name)}</button>`).join("")}</div>` : empty("Salve um perfil da tela no PC para trocar por aqui.")}</div>`;
 
-/* aparelho escolhido que não usa os efeitos de luz */
-function other(o) {
-  if (o.pad) return padBox(o.pad);
-  if (o.isengard && o.isengard.detected) return isengardBox(o.isengard);
-  if (o.lcd && o.lcd.detected) return lcdBox(o.lcd);
-  return `<div class="g box"><b>${esc(o.name)}</b><p class="muted" style="margin-top:8px">${esc(o.note)}</p></div>`;
+/* ajustes do aparelho: o PC manda a lista de campos, aqui só se desenha e devolve o valor */
+const opened = new Set();  // seções abertas pelo usuário (continuam abertas a cada atualização)
+function field(f) {
+  const id = esc(f.id), name = esc(f.label);
+  if (f.type === "info") return `<p class="small">${name}</p>`;
+  if (f.type === "toggle") return `<div class="row line"><span class="grow">${name}</span>${toggle(f.value, `data-set="${id}" data-bool="${!f.value}"`, f.label)}</div>`;
+  if (f.type === "button") return `<button class="btn wide ${f.primary ? "p" : ""}" data-press="${id}">${name}</button>`;
+  if (f.type === "slider") return `<div class="fl"><span class="small">${name}</span><div class="row"><input type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${f.value}" data-field="${id}" data-unit="${esc(f.unit)}"><span class="val">${f.value}${esc(f.unit)}</span></div></div>`;
+  if (f.type === "color") return `<div class="fl"><span class="small">${name}</span>${picker(col(f.value, "#ffffff"), `data-field="${id}"`, f.label)}</div>`;
+  if (f.type === "text") return `<label class="fl"><span class="small">${name}</span><input type="text" value="${esc(f.value)}" maxlength="${f.maxlen}" placeholder="${esc(f.placeholder)}" data-field="${id}" autocomplete="off"></label>`;
+  if (f.options.length <= 6) return `<div class="fl"><span class="small">${name}</span><div class="chips">${f.options.map(o => `<button class="${o[0] === f.value ? "on" : ""}" data-set="${id}" data-value="${esc(o[0])}">${esc(o[1])}</button>`).join("")}</div></div>`;
+  return `<label class="fl"><span class="small">${name}</span><select data-field="${id}">${f.options.map(o => `<option value="${esc(o[0])}" ${o[0] === f.value ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>`;
 }
+const panels = list => (list || []).map((s, i) => {
+  const key = data.lighting.target + "/" + s.title.replace(/ \(\d+ LEDs\)$/, "");
+  const open = opened.has(key) || (data.lighting.other && i < 2 && !opened.has("x" + key));
+  return `<details class="g box panel" data-panel="${esc(key)}" ${open ? "open" : ""}><summary>${ic(s.icon)}<span>${esc(s.title)}</span></summary>${s.fields.map(field).join("")}</details>`;
+}).join("");
+const setField = (id, extra) => act("set", { target: data.lighting.target, field: id, ...extra });
+const findField = id => (data.lighting.panels || []).flatMap(s => s.fields).find(f => f.id === id);
 
 /* ---------------------------------------------------------------- telas */
 const SCREENS = {
@@ -199,7 +212,7 @@ const SCREENS = {
     const head = `<div class="title"><h1>Iluminação</h1><button class="btn" data-act="lights">${ic("power")}${data.lightsOn ? "Apagar luzes" : "Acender luzes"}</button></div>
     <div class="strip"><button class="g dev ${all ? "sel" : ""}" data-target="all">${ring(data.lightsOn ? (all && l.colors ? l.colors[0] : "#00ffd0") : "")}<div class="nm">${ic("grid")}<span>Todos</span></div><div class="small">Sincronizado</div></button>
       ${devs.map(x => devCard(x, `data-target="${esc(x.id)}"`, x.id === l.target ? "sel" : "")).join("")}</div>`;
-    if (l.other) return head + other(l.other);
+    if (l.other) return head + (panels(l.panels) || `<div class="g box">${empty("Este aparelho não está mais disponível.")}</div>`);
     if (all && !devs.some(x => x.kind === "light")) {
       return head + `<div class="g box">${empty(data.scanning ? "Procurando dispositivos…" : "Nenhum aparelho com luz controlável neste PC.")}</div>`;
     }
@@ -213,7 +226,7 @@ const SCREENS = {
         ${picker(col(c, "#ffffff"), `data-pick-color="${i}"`, "outra cor")}</div>`).join("");
     return head + `
     ${l.locked ? `<div class="g box note">${esc(l.locked)}</div>` : ""}
-    ${chosen && !l.locked ? `<div class="g box row"><div class="grow"><b>${esc(chosen.name)}</b><div class="small">${chosen.off ? "Desligado" : "Ligado"}</div></div>${toggle(!chosen.off, `data-act="power" data-id="${esc(chosen.id)}"`, "ligar este aparelho")}</div>` : ""}
+    ${chosen && !l.locked && !chosen.memory ? `<div class="g box row"><div class="grow"><b>${esc(chosen.name)}</b><div class="small">${chosen.off ? "Desligado" : "Ligado"}</div></div>${toggle(!chosen.off, `data-act="power" data-id="${esc(chosen.id)}"`, "ligar este aparelho")}</div>` : ""}
     <div class="g box">
       <div class="g tabs">${[["fx", "pulse", "Efeitos"], ["dyn", "sparkles", "Dinâmico"]].map(t => `<button class="${tab === t[0] ? "on" : ""}" data-tab="${t[0]}">${ic(t[1])}${t[2]}</button>`).join("")}</div>
       <b style="display:block;margin:12px 0 8px;font-size:15px">${tab === "dyn" ? "Efeitos que atravessam a mesa" : "Efeito de iluminação"}</b>
@@ -221,7 +234,8 @@ const SCREENS = {
       ${l.hasBrightness && !l.locked ? `<div class="row" style="margin-top:16px">${ic("sun")}<span class="muted">Brilho</span>${slider("brightness", l.brightness, 0, 100, "%")}</div>` : ""}
       ${l.hasSpeed && !l.locked ? `<div class="row" style="margin-top:14px">${ic("gauge")}<span class="muted">Velocidade</span>${slider("speed", l.speed, 1, 100, "")}</div>` : ""}
     </div>
-    ${l.colorCount && !l.locked ? `<div class="g box">${sec("palette", "Cores")}${colors}</div>` : ""}`;
+    ${l.colorCount && !l.locked ? `<div class="g box">${sec("palette", "Cores")}${colors}</div>` : ""}
+    ${panels(l.panels)}`;
   },
 
   fans: () => {
@@ -351,6 +365,14 @@ document.addEventListener("click", e => {
   if (!el || el.closest("#modal") || el.closest("form")) return;  // formulários têm o próprio evento
   const d = el.dataset;
   if (d.go) return go(d.go);
+  if (d.set) return setField(d.set, { value: d.bool !== undefined ? d.bool === "true" : d.value });
+  if (d.press) {
+    const f = findField(d.press);
+    if (!f) return refresh();
+    if (!f.confirm) return setField(d.press, {});
+    return modal(`<b>${esc(f.label)}</b><p class="small" style="white-space:pre-line">${esc(f.confirm)}</p>`,
+      () => setField(d.press, { confirm: true, seen: f.confirm }));
+  }
   if (d.target) { target = d.target; return go("devices"); }
   if (d.tab) { tab = d.tab; drawn = ""; return render(); }
   if (d.theme) { store.set("theme", d.theme); drawn = ""; setTheme(); return render(); }
@@ -391,6 +413,10 @@ function send(input) {
 document.addEventListener("input", e => {
   const el = e.target;
   if (el.className === "hue") holding = true;  // não redesenhar enquanto o dedo arrasta
+  if (el.dataset.field !== undefined && el.type === "range") {
+    holding = true;
+    if (el.className !== "hue") el.nextElementSibling.textContent = el.value + el.dataset.unit;
+  }
   if (!el.dataset.slide) return;
   holding = true;
   el.nextElementSibling.textContent = el.value + el.dataset.unit;
@@ -405,14 +431,26 @@ document.addEventListener("change", e => {
   if (d.pickColor !== undefined) { holding = false; return act("color", { target, color: picked(el), index: Number(d.pickColor) }); }
   if (d.padColor) { holding = false; return act("pad_light", { id: d.padColor, light: "color", color: picked(el) }); }
   if (d.cat !== undefined) chosen.set(d.cat, el.checked);  // a escolha fica no celular até confirmar
+  if (d.field !== undefined) {
+    holding = false;
+    const value = el.type === "range" && el.className !== "hue" ? Number(el.value) : picked(el);
+    if (el.type === "text") el.blur();
+    return setField(d.field, { value });
+  }
 });
 /* uma barra solta sem mudar de valor não dispara "change" */
 ["pointerup", "pointercancel"].forEach(name => document.addEventListener(name, e => {
   if (e.target.type === "range") setTimeout(() => { holding = false; }, 0);
 }));
 /* enquanto o seletor de cor está aberto, a tela não é redesenhada por baixo dele */
-document.addEventListener("focusin", e => { if (e.target.type === "color") holding = true; });
-document.addEventListener("focusout", e => { if (e.target.type === "color") holding = false; });
+const typing = el => el.type === "color" || (el.dataset && el.dataset.field !== undefined && el.type !== "range");
+document.addEventListener("focusin", e => { if (typing(e.target)) holding = true; });
+document.addEventListener("focusout", e => { if (typing(e.target)) holding = false; });
+document.addEventListener("toggle", e => {
+  const key = e.target.dataset && e.target.dataset.panel;
+  if (!key) return;
+  if (e.target.open) { opened.add(key); opened.delete("x" + key); } else { opened.delete(key); opened.add("x" + key); }
+}, true);
 
 document.addEventListener("submit", e => {
   e.preventDefault();

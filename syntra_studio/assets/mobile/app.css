@@ -108,3 +108,17 @@ button:disabled{opacity:.45}
 .dev .nm span{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .dev .nm svg{flex:none}
 .full{width:100%;text-align:left}
+
+/* ajustes de cada aparelho */
+details.panel summary{display:flex;align-items:center;gap:10px;font-weight:700;cursor:pointer;list-style:none}
+details.panel summary::-webkit-details-marker{display:none}
+details.panel summary span{flex:1;min-width:0}
+details.panel summary::after{content:"+";color:var(--muted);font-size:20px;line-height:1}
+details.panel[open] summary::after{content:"−"}
+details.panel[open] summary{margin-bottom:8px}
+details.panel .fl{display:block;margin-top:12px}
+details.panel .fl>.small{display:block;margin-bottom:6px}
+details.panel .btn{margin-top:10px}
+details.panel input[type=text],details.panel select{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;
+  border:1px solid var(--line);background:var(--solid);color:var(--text);font:inherit}
+details.panel .fl>input[type=range]{width:100%}

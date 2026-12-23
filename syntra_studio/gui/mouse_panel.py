@@ -722,20 +722,24 @@ class MousePanel(QWidget):
                       and bool(mouse_mem.plan_restore(self._base_img, self._backup_img)))
         self.restore_btn.setEnabled(restorable and not busy)
 
+    # Cada pedido devolve (título, pergunta, o que fazer) ou None: a tela do PC e o celular usam o mesmo texto e código.
+    def _ask_and_run(self, request) -> None:
+        if request is not None and dialogs.question(self, request[0], request[1]) == QMessageBox.Yes:
+            request[2]()
+
     def _write(self) -> None:
+        self._ask_and_run(self.write_request())
+
+    def write_request(self):
         if self._base_img is None or self._diag_busy or self._base_profile != self.draft.active:
-            return
+            return None
         base, stages = self._base_img, self._dpi_stages()
         ops, problem = mouse_mem.plan_dpi(base, stages)
         if problem or not ops:
-            return
-        ask = dialogs.question(
-            self, "Gravar DPI no mouse",
-            "O Syntra vai gravar na memória do mouse:\n\n" + "\n".join("• " + o.label for o in ops)
-            + "\n\nEle grava bloco a bloco, relê o mouse para conferir e guarda uma cópia do que o mouse tinha antes "
-              "(o botão Restaurar volta a isso). Feche o software do fabricante antes. Continuar?")
-        if ask != QMessageBox.Yes:
-            return
+            return None
+        ask = ("O Syntra vai gravar na memória do mouse:\n\n" + "\n".join("• " + o.label for o in ops)
+               + "\n\nEle grava bloco a bloco, relê o mouse para conferir e guarda uma cópia do que o mouse tinha antes "
+                 "(o botão Restaurar volta a isso). Feche o software do fabricante antes. Continuar?")
 
         def plan(img: bytes):
             if not mouse_mem.same_blocks(img, base):   # só grava o que a pessoa viu e confirmou
@@ -747,20 +751,20 @@ class MousePanel(QWidget):
             self._result = ("write", res)
             return res.message
 
-        self._diag_start("Gravando…", work)
+        return "Gravar DPI no mouse", ask, lambda: self._diag_start("Gravando…", work)
 
     def _restore_mouse(self) -> None:
+        self._ask_and_run(self.restore_request())
+
+    def restore_request(self):
         if self._base_img is None or self._backup_img is None or self._diag_busy or self._base_profile != self.draft.active:
-            return
+            return None
         base, backup = self._base_img, self._backup_img
         ops = mouse_mem.plan_restore(base, backup)
         if not ops:
-            return
-        ask = dialogs.question(self, "Restaurar o mouse",
-                                   "Devolver ao mouse o DPI que ele tinha na primeira leitura desta sessão?\n\n"
-                                   + "\n".join("• " + o.label for o in ops))
-        if ask != QMessageBox.Yes:
-            return
+            return None
+        ask = ("Devolver ao mouse o DPI que ele tinha na primeira leitura desta sessão?\n\n"
+               + "\n".join("• " + o.label for o in ops))
 
         def work() -> str:
             res = mouse_hid.write_and_verify(
@@ -769,7 +773,7 @@ class MousePanel(QWidget):
             self._result = ("restore", res)
             return res.message
 
-        self._diag_start("Restaurando…", work)
+        return "Restaurar o mouse", ask, lambda: self._diag_start("Restaurando…", work)
 
     def _diag_list(self) -> None:
         def work() -> str:
@@ -793,13 +797,15 @@ class MousePanel(QWidget):
         self._diag_start("Perguntando a bateria…", work)
 
     def _diag_read(self) -> None:
-        ask = dialogs.question(
-            self, "Ler memória do mouse",
+        self._ask_and_run(self.read_request())
+
+    def read_request(self):
+        if self._diag_busy:
+            return None
+        ask = (
             "O Syntra vai enviar ao mouse só comandos de LEITURA da memória (nada é gravado) e mostrar o que ele responder. "
             "O DPI da tela passa a ser o que o mouse guarda (alterações de DPI ainda não gravadas, nesta tela, são trocadas).\n\n"
             "Feche o software do fabricante antes, e deixe o mouse ligado (cabo ou receptor).\n\nContinuar?")
-        if ask != QMessageBox.Yes:
-            return
 
         def work() -> str:
             dump, msg = mouse_hid.read_memory()
@@ -810,4 +816,4 @@ class MousePanel(QWidget):
                     + ("\nBateria: %d%%" % dump.battery if dump.battery is not None else "\nBateria: sem resposta")
                     + "\n\nConferência dos blocos:\n" + mouse_mem.report(dump.blocks))
 
-        self._diag_start("Lendo…", work)
+        return "Ler memória do mouse", ask, lambda: self._diag_start("Lendo…", work)

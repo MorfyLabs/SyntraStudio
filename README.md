@@ -291,12 +291,15 @@ exige que as versões sejam assinadas com a mesma chave (segredo `ANDROID_KEYSTO
 PC. O app usa a biblioteca [ZXing](https://github.com/zxing/zxing) (Apache 2.0) para ler o QR code.
 
 O celular tem telas de Início, Dispositivos, Jogos, Fans, Overlay, Otimização, Perfis, Controles e telas e Ajustes,
-com os mesmos três temas. Mostra os mesmos aparelhos do Início do PC; a luz só muda nos que o Syntra controla. Curvas
-das fans, Canvas, editor do LCD, DPI do mouse, calibração e criação de macros continuam só no PC.
+com os mesmos três temas. Mostra os mesmos aparelhos do Início do PC e, tocando em cada um, os ajustes dele: nome,
+saídas e LEDs, calibração de cor, DPI do M686, ponteiro e rolagem, luz do K619, teclas, auto clique e macros, barra de
+luz, gatilhos, vibração e drift do controle, display do Isengard e tela do water cooler. Curvas das fans, Canvas,
+pintura tecla a tecla e o editor do LCD continuam só no PC.
 
 Segurança: desligado por padrão; só aceita a rede local; cada celular é pareado com um PIN de 6 dígitos; a porta
 (37900) é aberta no Firewall só para redes marcadas como particulares. A conexão é HTTP sem criptografia: use na sua
-rede de casa. Um celular pareado muda luzes e fans, limpa arquivos temporários e roda os macros já criados.
+rede de casa. Um celular pareado muda luzes, fans e ajustes dos aparelhos, limpa arquivos temporários e cria e roda
+macros (um macro pode digitar, apertar teclas e abrir programas, com o Syntra como administrador).
 
 ### Interface de linha de comando
 
