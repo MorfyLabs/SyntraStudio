@@ -1,4 +1,4 @@
-"""Página do fone JBL Quantum 610 no desenho do programa da JBL: cartões na entrada e "MAIS" abrindo cada tela.
+"""Página do fone JBL Quantum 610 no desenho do programa da JBL (cartões e "Mais" abrindo cada tela), com o tema do Syntra.
 
 Luz, tom lateral, desligamento e bateria vão para o próprio fone (``jbl_proto``), sempre fora da thread da interface.
 Equalizadores e Footstep dependem do Equalizer APO (``eq_apo``). ``JblKeeper`` reenvia a luz quando o fone religa.
@@ -11,45 +11,19 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QSlider, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from .. import eq_apo, jbl_hid, jbl_proto as jp
+from . import theme
+from .pages import section
 from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
 REFRESH_MS = 5000
 KEEPER_MS = 15000
 MIC_WORDS = ("quantum", "610")
 PHOTO = Path(__file__).resolve().parent.parent / "assets" / "devices" / "jbl-quantum-610.png"
-# as cores do programa da JBL, só nesta página
-STYLE = """
-QWidget#jbl QLabel { color: #e9e7f2; background: transparent; }
-QWidget#jbl QLabel#small { color: #8f8aa3; font-size: 12px; }
-QWidget#jbl QLabel#jblTitle { font-size: 15px; font-weight: 700; letter-spacing: 1px; }
-QWidget#jbl QFrame#jblCard { background: #221f2b; border: 1px solid #2d2939; border-radius: 16px; }
-QWidget#jbl QFrame#jblInner { background: #2a2736; border: none; border-radius: 8px; }
-QWidget#jbl QComboBox { background: #3b2592; color: white; border: none; border-radius: 8px; padding: 10px 14px;
-    font-weight: 600; }
-QWidget#jbl QComboBox QAbstractItemView { background: #2a2736; color: white; selection-background-color: #3b2592; }
-QWidget#jbl QPushButton { background: #2a2736; color: #d8d5e6; border: 1px solid #38334a; border-radius: 8px;
-    padding: 7px 14px; }
-QWidget#jbl QPushButton:checked { background: #2c1a5e; border: 1px solid #7a4dff; color: white; }
-QWidget#jbl QPushButton:disabled { color: #5f5a72; }
-QWidget#jbl QPushButton#more { background: transparent; border: none; color: #8f8aa3; font-weight: 600; }
-QWidget#jbl QPushButton#back { background: transparent; border: none; color: white; font-size: 22px; }
-QWidget#jbl QSlider::groove:horizontal { height: 4px; background: #3a3648; border-radius: 2px; }
-QWidget#jbl QSlider::sub-page:horizontal { background: #8a5cff; border-radius: 2px; }
-QWidget#jbl QSlider::handle:horizontal { background: white; border: 2px solid #5a16e8; width: 12px; height: 12px;
-    margin: -6px 0; border-radius: 8px; }
-QWidget#jbl QSlider:vertical { min-height: 320px; }
-QWidget#jbl QSlider::groove:vertical { width: 18px; background: #0e0c13; border-radius: 9px; }
-QWidget#jbl QSlider::add-page:vertical, QWidget#jbl QSlider::sub-page:vertical { background: transparent; }
-QWidget#jbl QSlider::handle:vertical { background: #eef7ff; border: none; width: 18px; height: 18px; margin: 0;
-    border-radius: 9px; }
-"""
-
-
 def mic_gain(value: int | None = None) -> int | None:
     """Ganho do microfone do fone no Windows (0 a 100); ``None`` se não der para ler."""
     if sys.platform != "win32":
@@ -100,6 +74,7 @@ class _Bands(QWidget):
             col = QVBoxLayout()
             value = label("0", "small")
             slider = QSlider(Qt.Vertical)
+            slider.setObjectName("eqBand")
             slider.setRange(-eq_apo.LIMIT, eq_apo.LIMIT)
             slider.setFixedHeight(320)
             slider.setAccessibleName(f"{_hz(freq)} Hz")
@@ -121,8 +96,9 @@ class _Bands(QWidget):
 class _Curve(QWidget):
     """A curva do equalizador no cartão de entrada."""
 
-    def __init__(self) -> None:
+    def __init__(self, win) -> None:
         super().__init__()
+        self.win = win
         self.gains: list[int] = [0] * len(eq_apo.BANDS)
         self.setMinimumHeight(130)
 
@@ -136,7 +112,8 @@ class _Curve(QWidget):
         w, h = self.width(), self.height() - 18
         step = w / len(self.gains)
         points = [QPointF(step * (i + 0.5), h / 2 - gain / eq_apo.LIMIT * (h / 2 - 6)) for i, gain in enumerate(self.gains)]
-        g.setPen(QPen(QColor("#34303f"), 1, Qt.DotLine))
+        pal = self.win.palette
+        g.setPen(QPen(QColor(pal.line), 1, Qt.DotLine))
         for point in points:
             g.drawLine(QPointF(point.x(), 0), QPointF(point.x(), h))
         path = QPainterPath(points[0])
@@ -144,55 +121,54 @@ class _Curve(QWidget):
             mid = (before.x() + after.x()) / 2
             path.cubicTo(QPointF(mid, before.y()), QPointF(mid, after.y()), after)
         for width, alpha in ((9, 40), (5, 80), (2, 255)):
-            g.setPen(QPen(QColor(233, 160, 255, alpha), width, Qt.SolidLine, Qt.RoundCap))
+            color = QLinearGradient(0, 0, w, 0)
+            for stop, name in ((0, pal.accent), (1, pal.amber)):
+                tone = QColor(name)
+                tone.setAlpha(alpha)
+                color.setColorAt(stop, tone)
+            g.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap))
             g.drawPath(path)
-        g.setPen(QColor("#8f8aa3"))
+        g.setPen(QColor(pal.muted))
         for i, freq in enumerate(eq_apo.BANDS):
             g.drawText(QRectF(step * i, h + 2, step, 16), Qt.AlignCenter, _hz(freq))
 
 
 class _Hero(QWidget):
-    """O fone no alto, com os anéis do programa da JBL."""
+    """O fone no alto, com anéis nas cores do tema."""
 
-    def __init__(self) -> None:
+    def __init__(self, win) -> None:
         super().__init__()
+        self.win = win
         self.photo = QPixmap(str(PHOTO))
         self.setFixedHeight(190)
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
+        pal = self.win.palette
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         g.setRenderHint(QPainter.SmoothPixmapTransform)
         center = QPointF(self.width() / 2, self.height() * 0.55)
-        for i in range(1, 14):
-            g.setPen(QPen(QColor(110, 80, 190, max(8, 70 - i * 5)), 6))
-            g.drawEllipse(center, 40 + i * 20, 40 + i * 20)
-        fade = QRadialGradient(center, 320)
-        fade.setColorAt(0, QColor(13, 12, 17, 0))
-        fade.setColorAt(1, QColor(13, 12, 17, 255))
-        g.fillRect(self.rect(), fade)
+        for i in range(1, 10):
+            ring = QColor(pal.accent if i % 2 else pal.amber)
+            ring.setAlpha(max(6, 48 - i * 5))
+            g.setPen(QPen(ring, 2))
+            g.drawEllipse(center, 70 + i * 22, 70 + i * 22)
         if not self.photo.isNull():
             size = self.photo.size().scaled(230, 172, Qt.KeepAspectRatio)
             g.drawPixmap(QRectF(center.x() - size.width() / 2, center.y() - size.height() / 2, size.width(),
                                 size.height()), self.photo, QRectF(self.photo.rect()))
-        font = self.font()
-        font.setPixelSize(17)
-        font.setBold(True)
-        g.setFont(font)
-        g.setPen(QColor("white"))
-        g.drawText(QRectF(18, 12, 320, 24), Qt.AlignLeft | Qt.AlignVCenter, "JBL Quantum 610")
+        g.setFont(theme.display_font(17, QFont.Bold))
+        g.setPen(QColor(pal.text))
+        g.drawText(QRectF(4, 8, 320, 24), Qt.AlignLeft | Qt.AlignVCenter, "JBL Quantum 610")
 
 
 def _card(title: str = "", action: QWidget | None = None) -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame()
-    frame.setObjectName("jblCard")
-    lay = QVBoxLayout(frame)
+    frame, lay = section()
     lay.setContentsMargins(16, 16, 16, 16)
     lay.setSpacing(12)
     if title:
         head = QHBoxLayout()
-        name = label(title.upper(), "jblTitle")
-        head.addWidget(name)
+        head.addWidget(label(title, "h2"))
         head.addStretch(1)
         if action is not None:
             head.addWidget(action)
@@ -282,8 +258,7 @@ class _Stops(QWidget):
 class JblPanel(QWidget):
     def __init__(self, win, dev_id: str) -> None:
         super().__init__()
-        self.setObjectName("jbl")
-        self.setStyleSheet(STYLE)
+        self.setObjectName("clear")
         self.win, self.dev_id = win, dev_id
         saved = win.prefs.devices.get(dev_id, {})
         self.light = jp.Light.from_dict(saved.get("jbl_light"))
@@ -314,13 +289,6 @@ class JblPanel(QWidget):
         self._show_sound()
         self._show_blocks()
 
-    def paintEvent(self, _ev) -> None:  # noqa: N802
-        g = QPainter(self)
-        g.setRenderHint(QPainter.Antialiasing)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor("#0d0c11"))
-        g.drawRoundedRect(QRectF(self.rect()), 18, 18)
-
     def _add_page(self, key: str, page: QWidget) -> None:
         self.pages[key] = self.stack.addWidget(page)
 
@@ -328,7 +296,7 @@ class JblPanel(QWidget):
         self.stack.setCurrentIndex(self.pages[key])
 
     def _more(self, key: str) -> QWidget:
-        b = button("MAIS  ›", "more")
+        b = button("Mais  ›", "quiet")
         b.clicked.connect(lambda: self.open(key))
         return b
 
@@ -338,7 +306,7 @@ class JblPanel(QWidget):
         col = QVBoxLayout(page)
         col.setContentsMargins(16, 6, 16, 16)
         col.setSpacing(12)
-        col.addWidget(_Hero())
+        col.addWidget(_Hero(self.win))
         self.status = label("Lendo o fone…", None, wrap=True)
         self.status.setAlignment(Qt.AlignCenter)
         col.addWidget(self.status)
@@ -346,9 +314,9 @@ class JblPanel(QWidget):
         grid.setSpacing(16)
 
         eq, el = _card("Equalizador")
-        self.curve = _Curve()
+        self.curve = _Curve(self.win)
         el.addWidget(self.curve)
-        self.preset = _combo([(k, v[0].upper()) for k, v in eq_apo.PRESETS.items()] + [("custom", "PERSONALIZADO")])
+        self.preset = _combo([(k, v[0]) for k, v in eq_apo.PRESETS.items()] + [("custom", "Personalizado")])
         self.preset.currentIndexChanged.connect(lambda _=0: self._change_sound(preset=self.preset.currentData(), on=True))
         el.addWidget(self.preset)
         el.addStretch(1)
@@ -372,7 +340,7 @@ class JblPanel(QWidget):
         middle.addWidget(foot)
         spatial, sl = _card("Som espacial")
         sl.addWidget(label("Pelo Windows Sonic, do próprio Windows.", "small", wrap=True))
-        open_sound = button("Abrir as configurações de som")
+        open_sound = button("Abrir as configurações de som", "quiet")
         open_sound.clicked.connect(lambda: os.startfile("ms-settings:sound") if sys.platform == "win32" else None)
         sl.addWidget(open_sound)
         middle.addWidget(spatial)
@@ -403,7 +371,7 @@ class JblPanel(QWidget):
         self.on = ToggleSwitch("", self.light.on)
         self.on.toggled.connect(lambda v: self._change(on=v))
         light, ll = _card("Iluminação", self.on)
-        self.light_preset = _combo([(k, v[0].upper()) for k, v in jp.PRESETS.items()] + [("custom", "PERSONALIZADA")])
+        self.light_preset = _combo([(k, v[0]) for k, v in jp.PRESETS.items()] + [("custom", "Personalizada")])
         self.light_preset.currentIndexChanged.connect(lambda _=0: self._change(preset=self.light_preset.currentData()))
         ll.addWidget(self.light_preset)
         ll.addStretch(1)
@@ -430,14 +398,14 @@ class JblPanel(QWidget):
         col = QVBoxLayout(page)
         col.setContentsMargins(16, 12, 16, 16)
         head = QHBoxLayout()
-        back = button("‹", "back")
+        back = button("‹  Voltar", "quiet")
         back.setAccessibleName("Voltar")
         back.clicked.connect(lambda: self.open("home"))
         head.addWidget(back)
         head.addStretch(1)
-        head.addWidget(label(title.upper(), "jblTitle"))
+        head.addWidget(label(title, "h2"))
         head.addStretch(1)
-        head.addSpacing(40)
+        head.addSpacing(back.sizeHint().width())
         col.addLayout(head)
         col.addWidget(body)
         col.addStretch(1)
@@ -448,9 +416,9 @@ class JblPanel(QWidget):
         bl.addWidget(label("O equalizador usa o <b>Equalizer APO</b>, um programa gratuito. Instale, marque o fone e o "
                            "microfone no configurador dele e reinicie o PC.", None, wrap=True))
         row = QHBoxLayout()
-        get = button("Baixar o Equalizer APO")
+        get = button("Baixar o Equalizer APO", "primary")
         get.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(eq_apo.DOWNLOAD)))
-        again = button("Já instalei")
+        again = button("Já instalei", "quiet")
         again.clicked.connect(self._check_apo)
         row.addWidget(get)
         row.addWidget(again)
@@ -467,7 +435,7 @@ class JblPanel(QWidget):
         self.eq_on = ToggleSwitch("Equalizador ligado", self.sound.on)
         self.eq_on.toggled.connect(lambda v: self._change_sound(on=v))
         col.addWidget(self.eq_on)
-        self.eq_preset = _combo([(k, v[0].upper()) for k, v in eq_apo.PRESETS.items()] + [("custom", "PERSONALIZADO")])
+        self.eq_preset = _combo([(k, v[0]) for k, v in eq_apo.PRESETS.items()] + [("custom", "Personalizado")])
         self.eq_preset.currentIndexChanged.connect(lambda _=0: self._change_sound(preset=self.eq_preset.currentData()))
         col.addWidget(self.eq_preset, 0, Qt.AlignLeft)
         box, bl = _card()
@@ -499,9 +467,9 @@ class JblPanel(QWidget):
         self.bar.picked.connect(self._pick_block)
         bl.addWidget(self.bar)
         tools = QHBoxLayout()
-        self.cut = button("✂ Dividir", tip="Divide o bloco escolhido em dois")
+        self.cut = button("✂ Dividir", "quiet", tip="Divide o bloco escolhido em dois")
         self.cut.clicked.connect(self._split)
-        self.trash = button("Apagar bloco", tip="O bloco vizinho ocupa o lugar")
+        self.trash = button("Apagar bloco", "quiet", tip="O bloco vizinho ocupa o lugar")
         self.trash.clicked.connect(self._remove)
         tools.addWidget(self.cut)
         tools.addWidget(self.trash)

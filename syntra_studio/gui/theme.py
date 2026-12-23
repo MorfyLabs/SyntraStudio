@@ -232,6 +232,11 @@ QSlider::handle:horizontal:focus {{ background: {p.accent}; }}
 QSlider::sub-page:horizontal:disabled {{ background: {p.faint}; }}
 QSlider::handle:horizontal:disabled {{ border: 3px solid {p.faint}; }}
 
+QSlider#eqBand:vertical {{ min-height: 320px; min-width: 24px; }}
+QSlider#eqBand::groove:vertical {{ width: 8px; background: {edge}; border-radius: 4px; }}
+QSlider#eqBand::add-page:vertical, QSlider#eqBand::sub-page:vertical {{ background: transparent; }}
+QSlider#eqBand::handle:vertical {{ background: #FFFFFF; border: 3px solid {knob}; height: 12px; width: 12px; margin: 0 -5px; border-radius: 9px; }}
+
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {edge}; border-radius: 3px; min-height: 32px; }}
 QScrollBar:horizontal {{ height: 0; }}
