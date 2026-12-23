@@ -232,3 +232,20 @@ jobs:
             No PC, ligue em Ajustes > Integrações > Syntra Mobile; no celular, na mesma rede, o app acha o PC sozinho,
             ou leia o QR code.
           generate_release_notes: true
+
+      - name: Completar a Release atual com o instalador de nome fixo
+        # Releases de antes do botão de download (0.9.32) não têm o arquivo; sem versão nova, copia o instalador publicado.
+        if: env.RELEASE != 'true' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $base = $env:VERSION -replace '\.dev\d+$', ''
+          $names = gh release view "v$base" --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "Release v$base não encontrada" }
+          if ($names -contains 'SyntraStudio-Setup.exe') { Write-Host "Já anexado"; exit 0 }
+          gh release download "v$base" --pattern "SyntraStudio-Setup-$base.exe" --dir publicado
+          if ($LASTEXITCODE -ne 0) { throw "falha ao baixar o instalador publicado" }
+          Copy-Item "publicado/SyntraStudio-Setup-$base.exe" publicado/SyntraStudio-Setup.exe
+          gh release upload "v$base" publicado/SyntraStudio-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "falha ao anexar o instalador" }
