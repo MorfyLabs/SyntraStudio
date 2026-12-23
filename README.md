@@ -273,6 +273,23 @@ Ao suspender o PC, o Syntra pausa o motor e manda preto (menos Ucal e aparelhos 
 - Instância única e log em `%APPDATA%\syntra-studio\syntra-studio.log`.
 - Verificação e instalação de atualizações por GitHub Releases nas versões instaladas (aba Atualizações e sino da barra de título).
 
+### Syntra Mobile (controle pelo celular)
+
+Controle o Syntra pelo navegador do celular, na mesma rede local do PC. Não há aplicativo para instalar.
+
+1. No PC, abra **Ajustes > Integrações > Syntra Mobile** e ligue a opção.
+2. Aponte a câmera do celular para o QR code (ou abra o endereço mostrado e digite o PIN).
+
+O celular tem telas próprias (Início, Dispositivos, Fans, Jogos, Overlay, Otimização, Perfis, Controles e telas)
+com os mesmos três temas, e a aba **Tela do PC**, que mostra a janela do Syntra e recebe toque (clique), deslize
+(rolagem), segurar (botão direito ou arrastar), zoom com dois dedos e teclado. Por ela ficam disponíveis todas as
+funções do aplicativo. Só a janela do Syntra aparece: o restante do Windows (outros programas, instaladores, avisos
+do sistema) não é mostrado nem controlado.
+
+Segurança: desligado por padrão; só aceita a rede local; cada celular é pareado com um PIN de 6 dígitos; o
+"Controle total" pode ser desligado à parte; a porta (37900) é aberta no Firewall só para redes marcadas como
+**Privada**. A conexão é HTTP sem criptografia e o Syntra roda como administrador: use somente em uma rede sua.
+
 ### Interface de linha de comando
 
 O projeto oferece o comando `syntra-studio-cli` para listar dispositivos, definir efeitos, configurar zonas e manter animações em execução.

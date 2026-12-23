@@ -19,6 +19,7 @@ from . import glass
 from .fan_icons import ICON_CHOICES, default_icon, draw_fan_icon
 from .pages import page_base, section
 from .widgets import ChipGroup, SegmentedTabs, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
+from .mobile_screen import take_drag
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -581,9 +582,11 @@ class DragFx:
     _hot = 0.0
 
     def _drag_with_fx(self, mime_format: str, entry_id: str) -> None:
-        drag = QDrag(self)
         mime = QMimeData()
         mime.setData(mime_format, entry_id.encode("utf-8"))
+        if take_drag(mime):  # toque vindo do celular
+            return
+        drag = QDrag(self)
         drag.setMimeData(mime)
         shot = self.grab()
         pad = 18

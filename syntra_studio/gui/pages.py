@@ -20,6 +20,8 @@ from .dialogs import NameDialog
 from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
+from .mobile_card import MobileBox
+from .mobile_screen import take_drag
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -389,6 +391,8 @@ class ZoneRow(QFrame):
         from PySide6.QtGui import QDrag
         md = QMimeData()
         md.setData(self.MIME, f"{self.device.id}|{self.zi}".encode())
+        if take_drag(md):  # toque vindo do celular
+            return
         drag = QDrag(self)
         drag.setMimeData(md)
         drag.setPixmap(self.grab().scaledToWidth(min(self.width(), 480)))
@@ -1290,8 +1294,10 @@ class _Columns(QWidget):
         if wide == self.wide:
             return
         self.wide = wide
-        while self.grid.count():
-            self.grid.takeAt(0)
+        # removeWidget (e não takeAt) destrói o item antigo: senão o item novo nunca é avisado de que o cartão
+        # mudou de altura e a grade continua usando a medida velha
+        for card in self.left + self.right:
+            self.grid.removeWidget(card)
         if wide and self.right:
             for row in range(max(len(self.left), len(self.right))):
                 for col, cards in enumerate((self.left, self.right)):
@@ -1495,7 +1501,11 @@ class SettingsPage(QWidget):
         self._icue_bridge = _Bridge()
         self._icue_bridge.done.connect(self._icue_downloaded)
         self._icue_note()
-        panel("integrations", [drv], [corsair])
+
+        phone, sl = _card("Syntra Mobile", "link")
+        sl.addWidget(MobileBox(win))
+        sl.addStretch()
+        panel("integrations", [phone, drv], [corsair])
 
         # ------------------------------------------------------------ Atualizações
         news, sl = _card("Atualizações", "cycle")

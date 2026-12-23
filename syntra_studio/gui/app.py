@@ -485,6 +485,9 @@ class MainWindow(QMainWindow):
         self.overlay_page = OverlayPage(self)
         self.optimize_page = OptimizePage(self)
         self.profiles_page = ProfilesPage(self)
+        from .mobile import MobileController
+
+        self.mobile = MobileController(self)  # celular na rede local (desligado até a pessoa ligar)
         self.settings_page = SettingsPage(self)
         from .home_page import HomePage
 
@@ -524,6 +527,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
         self._setup_tray()
         self.go("home")
+        self.mobile.start()
         self.root.setFocusPolicy(Qt.ClickFocus)  # ao abrir, nenhum botão aparece marcado pelo foco
         self.root.setFocus()
         self._check_pawnio()
@@ -1682,10 +1686,11 @@ class MainWindow(QMainWindow):
         if self.isVisible() and not self.isMinimized():  # janela aberta: acompanha mouse/fone que ligam e desligam
             self.refresh_peripherals(gap=20.0)
         hidden = not self.isVisible() or self.isMinimized()
-        self.fans.background = hidden and not self.overlay.enabled
+        phone = self.mobile.watching()  # celular olhando os sensores conta como tela aberta
+        self.fans.background = hidden and not self.overlay.enabled and not phone
         # sensores só precisam ser frescos para quem os mostra: overlay, display do Isengard, LCD do WC ou a
         # janela aberta numa tela com leituras (as curvas das fans continuam a cada segundo de qualquer jeito)
-        live = (self.overlay.enabled or self.isengard.status().detected or self.round5.status().detected
+        live = (phone or self.overlay.enabled or self.isengard.status().detected or self.round5.status().detected
                 or (not hidden and self.current in ("home", "fans", "isengard", "round5", "overlay")))
         self.fans.relaxed = not live
         self._update_isengard_nav()
@@ -1776,6 +1781,7 @@ class MainWindow(QMainWindow):
         self.tray.show()
 
     def _show(self) -> None:
+        self.mobile.screen.release()  # quem está no PC manda: a janela volta a aparecer no monitor
         self.showMaximized()
         self.activateWindow()
         self.raise_()
@@ -1837,6 +1843,7 @@ class MainWindow(QMainWindow):
             self.tray.showMessage("Syntra Studio", "Continua na bandeja para manter os efeitos. Para sair, use o ícone da bandeja.",
                                   QSystemTrayIcon.Information, 3000)
             return
+        self.mobile.shutdown()
         self._save_config()
         self.canvas_feed.stop()
         self.games.stop()

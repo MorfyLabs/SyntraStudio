@@ -1,0 +1,9 @@
+{
+  "name": "Syntra Mobile",
+  "short_name": "Syntra",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0A0B1E",
+  "theme_color": "#0A0B1E",
+  "icons": [{ "src": "/icon.png", "sizes": "any", "type": "image/png" }]
+}

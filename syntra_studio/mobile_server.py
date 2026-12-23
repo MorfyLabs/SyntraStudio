@@ -6,7 +6,8 @@ Como o celular entra:
 2. O celular abre o endereço, manda o PIN uma vez e recebe uma chave própria (guardada aqui só como hash).
 3. Daí em diante cada pedido leva a chave no cabeçalho ``Authorization``.
 
-A ponte não sabe o que os comandos fazem: ela só autentica e repassa ``state``/``action`` para quem a criou.
+A ponte não sabe o que os comandos fazem: ela só autentica e repassa ``state``/``action``/``assets``/``image`` para
+quem a criou.
 
 Segurança: só aceita endereços de rede local; confere o cabeçalho ``Host`` (um site malicioso não consegue apontar
 um nome próprio para o PC); não usa cookies; errar o PIN 5 vezes troca o PIN e trava o pareamento por 1 minuto.
@@ -161,10 +162,15 @@ class MobileServer:
     """Servidor HTTP da ponte. ``state(visão)`` e ``action(nome, argumentos)`` são chamados das threads do servidor."""
 
     def __init__(self, pairing: Pairing, state: Callable[[str], dict], action: Callable[[str, dict], str],
-                 port: int = DEFAULT_PORT, host: str = "0.0.0.0", web_dir: Path = WEB_DIR) -> None:
+                 port: int = DEFAULT_PORT, host: str = "0.0.0.0", web_dir: Path = WEB_DIR,
+                 assets: Callable[[], dict] = dict, image: Callable[[str], bytes | None] = lambda _key: None,
+                 screen: Callable[[int], tuple[int, bytes] | None] = lambda _since: None) -> None:
         self.pairing = pairing
         self.state = state
         self.action = action
+        self.assets = assets  # ícones, temas e fundo (o mesmo desenho do PC)
+        self.image = image    # fotos dos aparelhos e miniaturas dos efeitos, em PNG
+        self.screen = screen  # controle total: a janela do PC em JPEG (None = não mudou)
         self.port = port
         self.host = host
         self.web_dir = web_dir
@@ -211,15 +217,18 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args) -> None:  # sem uma linha no registro a cada consulta do celular
         pass
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
         self.send_response(status)
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; "
+                         "style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -260,6 +269,18 @@ class _Handler(BaseHTTPRequestHandler):
                 view = parse_qs(url.query).get("view", ["home"])[0]
                 self._call(lambda: self.owner.state(view))
             return
+        if url.path == "/api/assets":
+            if self._authorized():
+                self._call(self.owner.assets)
+            return
+        if url.path == "/api/image":
+            if self._authorized():
+                self._image(parse_qs(url.query).get("id", [""])[0])
+            return
+        if url.path == "/api/screen":
+            if self._authorized():
+                self._screen(parse_qs(url.query).get("since", ["0"])[0])
+            return
         entry = STATIC.get(url.path)
         if entry is None:
             self._json(404, {"ok": False, "message": "Não existe."})
@@ -270,6 +291,36 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "message": "Arquivo da página não encontrado."})
             return
         self._send(200, body, entry[1])
+
+    def _screen(self, since: str) -> None:
+        def reply() -> None:
+            frame = self.owner.screen(int(since) if since.isdigit() and len(since) < 18 else 0)
+            if frame is None:
+                self._send(204, b"", "image/jpeg")
+            else:
+                self._send(200, frame[1], "image/jpeg", {"X-Frame": str(frame[0])})
+        try:
+            reply()
+        except ActionError as exc:
+            self._json(400, {"ok": False, "message": str(exc)})
+        except TimeoutError:
+            self._json(503, {"ok": False, "message": "O Syntra no PC está ocupado. Tente de novo."})
+        except ConnectionError:
+            pass
+        except Exception:  # noqa: BLE001
+            log.exception("Syntra Mobile: falha na tela remota")
+            self._json(500, {"ok": False, "message": "O PC não conseguiu mostrar a tela."})
+
+    def _image(self, key: str) -> None:
+        try:
+            data = self.owner.image(key)
+        except Exception:  # noqa: BLE001
+            log.debug("imagem %s falhou", key, exc_info=True)
+            data = None
+        if data is None:
+            self._json(404, {"ok": False, "message": "Sem imagem."})
+        else:
+            self._send(200, data, "image/png")
 
     def _body(self) -> dict | None:
         # exigir JSON faz o navegador barrar pedidos vindos de outros sites (preflight que nunca é aceito)
