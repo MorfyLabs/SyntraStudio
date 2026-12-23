@@ -25,11 +25,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraStudio-Setup.exe"><strong>⬇ Baixar para Windows</strong></a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraMobile.apk"><strong>⬇ Baixar para Android</strong></a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/MorfyLabs/SyntraStudio/releases">Todas as versões</a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraStudio-Setup.exe"><img src="./.github/assets/botao-windows.svg" alt="Baixar para Windows" width="250" height="64"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraMobile.apk"><img src="./.github/assets/botao-android.svg" alt="Baixar para Android" width="250" height="64"></a>
+  <a href="https://github.com/MorfyLabs/SyntraStudio/releases"><img src="./.github/assets/botao-versoes.svg" alt="Ver todas as versões" width="250" height="64"></a>
 </p>
 
 ---
