@@ -249,6 +249,36 @@ class BlockBar(QWidget):
                 self.picked.emit(i)
 
 
+class _Stops(QWidget):
+    """Barra de 4 posições com o nome embaixo, como o "Tom lateral" do programa da JBL."""
+
+    changed = Signal(str)
+
+    def __init__(self, options) -> None:
+        super().__init__()
+        self.keys = [k for k, _t in options]
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, len(options) - 1)
+        self.slider.setPageStep(1)
+        self.slider.setTracking(False)   # só envia ao soltar
+        self.slider.valueChanged.connect(lambda i: self.changed.emit(self.keys[i]))
+        col.addWidget(self.slider)
+        names = QHBoxLayout()
+        for i, (_k, text) in enumerate(options):
+            if i:
+                names.addStretch(1)
+            names.addWidget(label(text, "small"))
+        col.addLayout(names)
+
+    def set_value(self, key: str | None) -> None:
+        if key in self.keys and not self.slider.isSliderDown():
+            self.slider.blockSignals(True)
+            self.slider.setValue(self.keys.index(key))
+            self.slider.blockSignals(False)
+
+
 class JblPanel(QWidget):
     def __init__(self, win, dev_id: str) -> None:
         super().__init__()
@@ -363,7 +393,7 @@ class JblPanel(QWidget):
         self.gain.valueChanged.connect(self._set_gain)
         ml.addWidget(self.gain)
         ml.addWidget(label("Tom lateral:", "small"))
-        self.sidetone = ChipGroup(list(jp.SIDETONE))
+        self.sidetone = _Stops(jp.SIDETONE)
         self.sidetone.changed.connect(lambda k: self._write(lambda h: h.set_sidetone(int(k))))
         ml.addWidget(self.sidetone)
         ml.addStretch(1)
@@ -381,7 +411,7 @@ class JblPanel(QWidget):
         grid.addWidget(light, 1, 0)
 
         power, pl = _card("Desligar sozinho")
-        self.auto_off = ChipGroup(list(jp.AUTO_OFF_CHOICES))
+        self.auto_off = _Stops(jp.AUTO_OFF_CHOICES)
         self.auto_off.changed.connect(lambda k: self._write(lambda h: h.set_auto_off(int(k))))
         pl.addWidget(self.auto_off)
         pl.addStretch(1)

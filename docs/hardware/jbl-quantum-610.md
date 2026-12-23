@@ -21,7 +21,7 @@ guarda só estas notas e a implementação própria: nenhum arquivo, imagem ou c
 | Microfone mudo / balanço jogo-chat | 0x67 / 0x62 | | sentido não confirmado, não usados |
 | Firmware | 0x51 | | 12 bytes: (build, minor, major) × 4 |
 
-Efeitos: 0 respiração, 1 fixa, 2 onda, 3 glitch. Velocidade: 100 = 0,5x, 75 = 1x, 50 = 1,5x, 25 = 2x. Até 5 quadros.
+Efeitos: 0 respiração, 1 fixa, 2 onda, 3 glitch. Velocidade: 100 = 0,5x, 75 = 1x, 50 = 1,5x, 25 = 2x. Até 10 blocos (quadros).
 Ordem para a luz: ligar se estiver desligada, animação, quadros, `0x4B 1`, com 5 ms entre envios.
 
 **Nunca enviar** 0x60 (reset de fábrica), reinício ou firmware (`jbl_proto.WRITE_ALLOWED`).
