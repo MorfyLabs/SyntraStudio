@@ -207,6 +207,12 @@ jobs:
         shell: pwsh
         run: Copy-Item "dist/SyntraMobile-$env:VERSION.apk" "dist/SyntraMobile.apk"
 
+      - name: Instalador com nome fixo (botão de download do README)
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        # sem o hífen depois de "Setup": a atualização do app continua pegando só o arquivo com a versão
+        run: Copy-Item "dist/SyntraStudio-Setup-$env:VERSION.exe" dist/SyntraStudio-Setup.exe
+
       - name: Publicar release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -216,6 +222,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: |
             dist/SyntraStudio-Setup-*.exe
+            dist/SyntraStudio-Setup.exe
             dist/SyntraMobile-*.apk
             dist/SyntraMobile.apk
           body: |
