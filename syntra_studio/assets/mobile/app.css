@@ -53,6 +53,7 @@ h1{font-size:24px;font-weight:800}
 .line:first-of-type{border-top:0}
 input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:5px;border-radius:3px;background:linear-gradient(90deg,#4a7bff,var(--amber))}
 .flat input[type=range]{background:linear-gradient(90deg,var(--accent),var(--amber))}
+input[type=range].hue{flex-basis:100%;height:12px;border-radius:6px;background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:#fff;border:3px solid var(--amber)}
 .val{color:var(--accent);font:600 12px Consolas,monospace;min-width:42px;text-align:right}
 .sw{width:30px;height:30px;border-radius:50%;border:2px solid #ffffff55}

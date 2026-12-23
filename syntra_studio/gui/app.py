@@ -1502,9 +1502,12 @@ class MainWindow(QMainWindow):
             self.fans.on_resume()
             self.worker.submit(self.manager.resume)
             # USB e SMBus podem demorar a responder depois de acordar
-            QTimer.singleShot(6000, lambda: self._suspended or self.fans.on_resume())
-            QTimer.singleShot(6000, lambda: self._suspended or self.worker.submit(self.manager.reapply))
-            QTimer.singleShot(6000, self.ucal_sync.recheck)  # o teclado pode ter ficado sem energia: lê de novo
+            # com a janela como dona, os avisos atrasados somem junto com ela
+            QTimer.singleShot(6000, self, lambda: self._suspended or self._quitting or self.fans.on_resume())
+            QTimer.singleShot(6000, self, lambda: self._suspended or self._quitting
+                              or self.worker.submit(self.manager.reapply))
+            # o teclado pode ter ficado sem energia: lê de novo
+            QTimer.singleShot(6000, self, lambda: self._quitting or self.ucal_sync.recheck())
 
     def toggle_lights(self) -> None:
         """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""

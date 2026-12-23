@@ -19,6 +19,24 @@ const esc = v => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&": "&a
 const col = (c, other = "#3a3d55") => /^#[0-9a-f]{6}$/i.test(c || "") ? c : other;
 const show = (v, unit = "") => v == null ? "—" : `${String(v).replace(".", ",")}${unit}`;
 
+/* No app Android o seletor de cor do navegador pode não abrir (WebView): vira uma barra de matiz. */
+const inApp = /SyntraMobileApp/.test(navigator.userAgent);
+function hueHex(h) {
+  const f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); };
+  return "#" + f(5) + f(3) + f(1);
+}
+function hueOf(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  if (!d) return 0;
+  const h = max === r ? (g - b) / d : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return Math.round((h * 60 + 360) % 360);
+}
+const picker = (value, attr, label) => inApp
+  ? `<input type="range" class="hue" min="0" max="359" value="${hueOf(value)}" ${attr} aria-label="${label}">`
+  : `<input type="color" value="${value}" ${attr} aria-label="${label}">`;
+const picked = el => el.type === "range" ? hueHex(Number(el.value)) : el.value;
+
 /* ---------------------------------------------------------------- rede */
 async function call(path, body) {
   const headers = token ? { Authorization: "Bearer " + token } : {};
@@ -172,7 +190,7 @@ const SCREENS = {
     const colors = l.colors.map((c, i) => `<div class="row" style="flex-wrap:wrap;margin-bottom:10px">
         ${l.colorCount > 1 ? `<span class="small" style="width:100%">${i ? "Segunda cor" : "Cor principal"}</span>` : ""}
         ${swatches.map(x => `<button class="sw ${x === c.toLowerCase() ? "cur" : ""}" style="background:${x}" data-color="${x}" data-index="${i}" aria-label="cor ${x}"></button>`).join("")}
-        <input type="color" value="${col(c, "#ffffff")}" data-pick-color="${i}" aria-label="outra cor"></div>`).join("");
+        ${picker(col(c, "#ffffff"), `data-pick-color="${i}"`, "outra cor")}</div>`).join("");
     return `<div class="title"><h1>Iluminação</h1><button class="btn" data-act="lights">${ic("power")}${data.lightsOn ? "Apagar luzes" : "Acender luzes"}</button></div>
     <div class="strip"><button class="g dev ${all ? "sel" : ""}" data-target="all">${ring(data.lightsOn ? (all ? l.colors[0] : "#00ffd0") : "")}<div class="nm">${ic("grid")}<span>Todos</span></div><div class="small">Sincronizado</div></button>
       ${devs.map(x => devCard(x, `data-target="${esc(x.id)}"`, x.id === l.target ? "sel" : "")).join("")}</div>
@@ -235,7 +253,7 @@ const SCREENS = {
   extras: () => {
     const x = data.extras, lcd = x.lcd, isen = x.isengard;
     return `<h1>Controles e telas</h1>
-    ${x.pads.map(p => `<div class="g box">${sec("pad", p.name)}${p.hasLight ? `<div class="chips">${[["sync", "Seguir efeitos"], ["color", "Cor fixa"], ["off", "Apagada"]].map(o => `<button class="${p.light === o[0] ? "on" : ""}" data-act="pad_light" data-id="${esc(p.id)}" data-light="${o[0]}">${o[1]}</button>`).join("")}<input type="color" value="${col(p.color, "#5fe1ff")}" data-pad-color="${esc(p.id)}" aria-label="cor do controle"></div>` : `<div class="small">Sem barra de luz.</div>`}</div>`).join("") || `<div class="g box">${sec("pad", "Controles")}${empty("Nenhum controle conectado.")}</div>`}
+    ${x.pads.map(p => `<div class="g box">${sec("pad", p.name)}${p.hasLight ? `<div class="chips">${[["sync", "Seguir efeitos"], ["color", "Cor fixa"], ["off", "Apagada"]].map(o => `<button class="${p.light === o[0] ? "on" : ""}" data-act="pad_light" data-id="${esc(p.id)}" data-light="${o[0]}">${o[1]}</button>`).join("")}${picker(col(p.color, "#5fe1ff"), `data-pad-color="${esc(p.id)}"`, "cor do controle")}</div>` : `<div class="small">Sem barra de luz.</div>`}</div>`).join("") || `<div class="g box">${sec("pad", "Controles")}${empty("Nenhum controle conectado.")}</div>`}
     ${isen.detected ? `<div class="g box row">${ic("fan", "color:var(--accent);width:26px;height:26px")}<div class="grow"><b>Isengard</b><div class="small">${isen.enabled ? "Enviando " + show(isen.temp, "°C") + " ao display" : "Envio pausado"}</div></div>${toggle(isen.enabled, `data-act="isengard" data-on="${!isen.enabled}"`, "display do Isengard")}</div>` : ""}
     ${lcd.detected ? `<div class="g box">${sec("monitor", "Tela do water cooler")}${lcd.themes.length ? `<div class="chips">${lcd.themes.map(t => `<button class="${t.active ? "on" : ""}" data-act="lcd_theme" data-id="${esc(t.id)}">${esc(t.name)}</button>`).join("")}</div>` : empty("Salve um perfil da tela no PC para trocar por aqui.")}</div>` : ""}
     <div class="g box">${sec("keyboard", "Teclado e mouse")}
@@ -509,6 +527,7 @@ function send(input) {
 }
 document.addEventListener("input", e => {
   const el = e.target;
+  if (el.className === "hue") holding = true;  // não redesenhar enquanto o dedo arrasta
   if (!el.dataset.slide) return;
   holding = true;
   el.nextElementSibling.textContent = el.value + el.dataset.unit;
@@ -520,8 +539,8 @@ document.addEventListener("change", e => {
     clearTimeout(pending); pending = 0; holding = false;
     return send(el).then(() => { drawn = ""; refresh(); });
   }
-  if (d.pickColor !== undefined) { holding = false; return act("color", { target, color: el.value, index: Number(d.pickColor) }); }
-  if (d.padColor) { holding = false; return act("pad_light", { id: d.padColor, light: "color", color: el.value }); }
+  if (d.pickColor !== undefined) { holding = false; return act("color", { target, color: picked(el), index: Number(d.pickColor) }); }
+  if (d.padColor) { holding = false; return act("pad_light", { id: d.padColor, light: "color", color: picked(el) }); }
   if (d.cat !== undefined) chosen.set(d.cat, el.checked);  // a escolha fica no celular até confirmar
 });
 /* uma barra solta sem mudar de valor não dispara "change" */
