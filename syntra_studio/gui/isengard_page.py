@@ -1,10 +1,11 @@
 """Página individual do display SuperFrame Isengard: prévia da tela, controle dela e as três fontes."""
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QConicalGradient, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..isengard import (
@@ -24,7 +25,7 @@ class DisplayPreview(QWidget, ThemedWidget):
         super().__init__()
         self.values: dict = {}
         self.on = True
-        self.setFixedSize(236, 236)
+        self.setFixedSize(300, 300)
         self.setAccessibleName("Prévia da tela da bomba")
 
     def show_values(self, values: dict, on: bool) -> None:
@@ -32,46 +33,92 @@ class DisplayPreview(QWidget, ThemedWidget):
         self.update()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
-        p = self.palette_
+        """A cabeça da bomba como ela é: corpo branco com aro ciano serrilhado e o mesmo desenho da tela."""
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        outer = QRectF(self.rect()).adjusted(6, 6, -6, -6)
-        ring = QConicalGradient(outer.center(), 90)
-        for at, color in ((0.0, p.accent), (0.5, p.amber), (1.0, p.accent)):
-            ring.setColorAt(at, QColor(color if self.on else p.line))
-        g.setPen(Qt.NoPen)
-        g.setBrush(ring)
-        g.drawEllipse(outer)
-        g.setBrush(QColor("#05060B"))
-        screen = outer.adjusted(7, 7, -7, -7)
-        g.drawEllipse(screen)
+        g.scale(self.width() / 300, self.height() / 300)
+        c = QPointF(150, 150)
+        cyan = QColor("#7CF3EA")
 
-        def text(rect: QRectF, value: str, size: int, color: str, bold: bool = True) -> None:
-            font = QFont(self.font())
-            font.setPixelSize(size)
-            font.setBold(bold)
-            g.setFont(font)
+        def disc(radius: float, brush) -> None:
+            g.setPen(Qt.NoPen)
+            g.setBrush(brush)
+            g.drawEllipse(c, radius, radius)
+
+        glow = QRadialGradient(c, 150)
+        glow.setColorAt(0.80, QColor(124, 243, 234, 110 if self.on else 0))
+        glow.setColorAt(1.0, QColor(124, 243, 234, 0))
+        disc(150, glow)
+        disc(138, cyan if self.on else QColor("#B9C4CC"))
+        g.setPen(QPen(QColor(255, 255, 255, 200), 3))
+        for step in range(72):   # o serrilhado do aro
+            a = math.radians(step * 5)
+            g.drawLine(c + QPointF(math.cos(a), math.sin(a)) * 129, c + QPointF(math.cos(a), math.sin(a)) * 137)
+        body = QLinearGradient(40, 30, 260, 270)
+        body.setColorAt(0, QColor("#FFFFFF"))
+        body.setColorAt(1, QColor("#C9CDD8"))
+        disc(127, body)
+        disc(113, QColor("#15161D"))
+        disc(109, QColor("#030306"))
+
+        def font(size: int, weight=QFont.DemiBold, italic: bool = False) -> QFont:
+            f = QFont(self.font())
+            f.setPixelSize(size)
+            f.setWeight(weight)
+            f.setItalic(italic)
+            g.setFont(f)
+            return f
+
+        def text(rect: QRectF, value: str, color: str = "#FFFFFF", align=Qt.AlignCenter) -> None:
             g.setPen(QColor(color))
-            g.drawText(rect, Qt.AlignCenter, value)
+            g.drawText(rect, align, value)
 
-        cx, top = screen.center().x(), screen.top()
         if not self.on:
-            text(screen, "Tela desligada", 15, "#5A5F78")
+            font(17)
+            text(QRectF(0, 0, 300, 300), "Tela desligada", "#4B5068")
             return
-        for x, key, name in ((cx - 76, "pump_rpm", "BOMBA"), (cx + 6, "fan_rpm", "FANS")):
-            box = QRectF(x, top + 36, 70, 54)
-            g.setPen(QPen(QColor(p.line), 1))
-            g.setBrush(QColor("#0E1020"))
-            g.drawRoundedRect(box, 9, 9)
+
+        def pair(cx: float, base: float, value: str, big: int, unit: str, small: int, raise_: int = 0) -> None:
+            """Número grande com a unidade menor ao lado, centralizados juntos."""
+            vm = QFontMetricsF(font(big, QFont.Bold))
+            vw = vm.horizontalAdvance(value)
+            um = QFontMetricsF(font(small, QFont.Bold))
+            x = cx - (vw + 2 + um.horizontalAdvance(unit)) / 2
+            g.setPen(QColor("#FFFFFF"))
+            font(big, QFont.Bold)
+            g.drawText(QPointF(x, base), value)
+            font(small, QFont.Bold)
+            g.drawText(QPointF(x + vw + 2, base - raise_), unit)
+
+        # logotipo com os dois traços
+        font(13, QFont.Black, italic=True)
+        text(QRectF(0, 52, 300, 18), "SUPERFRAME")
+        g.setPen(QPen(QColor("#FFFFFF"), 1.6, Qt.SolidLine, Qt.RoundCap))
+        g.drawLine(QPointF(100, 52), QPointF(184, 52))
+        g.drawLine(QPointF(116, 71), QPointF(200, 71))
+
+        for cx, key, name in ((107.0, "fan_rpm", "FAN SPEED"), (193.0, "pump_rpm", "PUMP SPEED")):
+            g.setPen(QPen(QColor("#E6E8F2"), 2.2))
+            g.setBrush(Qt.NoBrush)
+            g.drawEllipse(QPointF(cx, 119), 39, 39)
             value = self.values.get(key)
-            text(box.adjusted(0, 3, 0, -18), "—" if value is None else f"{value:.0f}", 20, "#FFFFFF")
-            text(box.adjusted(0, 32, 0, -3), f"{name} RPM", 9, "#8A90B8", False)
+            pair(cx, 122, "—" if value is None else f"{value:.0f}", 22, "RPM", 7)
+            font(8, QFont.Bold)
+            text(QRectF(cx - 39, 127, 78, 14), name)
+
+        # o arco grande de baixo, onde fica a temperatura
+        g.save()
+        clip = QPainterPath()
+        clip.addEllipse(c, 107, 107)
+        g.setClipPath(clip)
+        g.setPen(QPen(QColor("#E6E8F2"), 2.2))
+        g.setBrush(Qt.NoBrush)
+        g.drawEllipse(QPointF(150, 270), 104, 104)
+        g.restore()
         temp = self.values.get("temperature")
-        text(QRectF(screen.left(), top + 98, screen.width(), 62), "—" if temp is None else f"{temp:.1f}", 50, "#FFFFFF")
-        text(QRectF(screen.left(), top + 160, screen.width(), 18), "°C", 14, p.accent)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor(p.accent))
-        g.drawEllipse(QPointF(cx, screen.bottom() - 18), 3, 3)
+        pair(150, 221, "—" if temp is None else f"{temp:.1f}", 44, "°C", 17, 18)
+        font(12, QFont.Bold)
+        text(QRectF(0, 231, 300, 16), "CPU")
 
 
 class IsengardPage(QWidget):
