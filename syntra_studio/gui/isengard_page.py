@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import math
 import time
+from types import SimpleNamespace
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QConicalGradient, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..isengard import (
@@ -14,7 +15,7 @@ from ..isengard import (
     selected_values,
     temperature_options,
 )
-from .pages import page_base, section
+from .pages import ZoneRow, page_base, section
 from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 
@@ -25,12 +26,19 @@ class DisplayPreview(QWidget, ThemedWidget):
         super().__init__()
         self.values: dict = {}
         self.on = True
+        self.colors: list[str] = []   # as cores da saída ARGB da bomba, ao vivo
         self.setFixedSize(300, 300)
         self.setAccessibleName("Prévia da tela da bomba")
 
     def show_values(self, values: dict, on: bool) -> None:
         self.values, self.on = dict(values), on
         self.update()
+
+    def set_colors(self, colors: list) -> None:
+        picked = [colors[i * len(colors) // 24].to_hex() for i in range(24)] if colors else []
+        if picked != self.colors:
+            self.colors = picked
+            self.update()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         """A cabeça da bomba como ela é: corpo branco com aro ciano serrilhado e o mesmo desenho da tela."""
@@ -45,11 +53,18 @@ class DisplayPreview(QWidget, ThemedWidget):
             g.setBrush(brush)
             g.drawEllipse(c, radius, radius)
 
+        if self.colors:   # o aro com as cores que a saída da bomba está mostrando
+            ring = QConicalGradient(c, 90)
+            for i, color in enumerate(self.colors + self.colors[:1]):
+                ring.setColorAt(i / len(self.colors), QColor(color))
+            lit = QColor(self.colors[0])
+        else:
+            ring, lit = (cyan, cyan) if self.on else (QColor("#B9C4CC"), QColor("#B9C4CC"))
         glow = QRadialGradient(c, 150)
-        glow.setColorAt(0.80, QColor(124, 243, 234, 110 if self.on else 0))
-        glow.setColorAt(1.0, QColor(124, 243, 234, 0))
+        glow.setColorAt(0.80, QColor(lit.red(), lit.green(), lit.blue(), 110))
+        glow.setColorAt(1.0, QColor(lit.red(), lit.green(), lit.blue(), 0))
         disc(150, glow)
-        disc(138, cyan if self.on else QColor("#B9C4CC"))
+        disc(138, ring)
         g.setPen(QPen(QColor(255, 255, 255, 200), 3))
         for step in range(72):   # o serrilhado do aro
             a = math.radians(step * 5)
@@ -176,6 +191,25 @@ class IsengardPage(QWidget):
         lay.addWidget(label("A bomba pode aparecer como \"Fan\" na leitura da placa-mãe: escolha o sensor certo em cada um.",
                             "small", wrap=True))
 
+        light, ll = section("Luz da bomba", "O RGB não passa pelo cabo da tela: vai na saída ARGB onde a bomba está "
+                            "plugada (controladora ou placa-mãe).")
+        pick = QHBoxLayout()
+        self.rgb_output = QComboBox()
+        self.rgb_output.setAccessibleName("Saída ARGB da bomba")
+        self.rgb_output.currentIndexChanged.connect(self._pick_output)
+        pick.addWidget(self.rgb_output, 1)
+        self.identify = button("Piscar", "quiet", "Pisca a saída escolhida, para conferir se é a bomba")
+        self.identify.clicked.connect(self._identify)
+        pick.addWidget(self.identify)
+        ll.addLayout(pick)
+        self.rgb_hint = label("Ligue <b>Efeito próprio</b> para dar à bomba cor e efeito só dela.", "small", wrap=True)
+        ll.addWidget(self.rgb_hint)
+        self.rgb_box = QVBoxLayout()
+        ll.addLayout(self.rgb_box)
+        self.rgb_row: ZoneRow | None = None
+        self._rgb_signature: tuple = ()
+        lay.addWidget(light)
+
         options, ol = section("Ajustes")
         refresh_row = QHBoxLayout()
         refresh_row.addWidget(label("Atualizar a cada", "field"))
@@ -211,6 +245,68 @@ class IsengardPage(QWidget):
         cl.addWidget(combo)
         row.addWidget(card, 1)
         return combo, value
+
+    # -- luz da bomba (uma saída de um aparelho com RGB) -----------------------------------------------------------
+    def _output(self) -> tuple:
+        """(aparelho, saída) escolhidos, ou (None, -1)."""
+        dev_id, _, zi = str(self.win.manager.config.isengard.get("rgb_output") or "").rpartition("|")
+        for d in self.win.devices:
+            if d.id == dev_id and zi.isdigit() and int(zi) < len(d.zones):
+                return d, int(zi)
+        return None, -1
+
+    def _sync_output(self) -> None:
+        options = []
+        for d in self.win.devices:
+            if getattr(d, "kind", "") == "ucal" or getattr(d, "static_only", False):
+                continue
+            for zi, zone in enumerate(d.zones):
+                name = self.win.prefs.zone_meta(d.id, zi).get("name") or zone.name
+                options.append((f"{d.id}|{zi}", f"{self.win.device_name(d)} · {name} ({zone.led_count} LEDs)"))
+        saved = str(self.win.manager.config.isengard.get("rgb_output") or "")
+        device, zi = self._output()
+        signature = (tuple(options), saved, id(device))
+        if signature == self._rgb_signature:
+            return
+        self._rgb_signature = signature
+        self.rgb_output.blockSignals(True)
+        self.rgb_output.clear()
+        self.rgb_output.addItem("Onde a bomba está ligada?", "")
+        for key, text in options:
+            self.rgb_output.addItem(text, key)
+        self.rgb_output.setCurrentIndex(max(0, self.rgb_output.findData(saved)))
+        self.rgb_output.blockSignals(False)
+        self.identify.setEnabled(device is not None)
+        self.rgb_hint.setVisible(device is not None)
+        if self.rgb_row is not None:
+            self.rgb_row.hide()
+            self.rgb_row.deleteLater()
+            self.rgb_row = None
+        if device is not None:
+            self.rgb_row = ZoneRow(SimpleNamespace(win=self.win, device=device), zi, True)
+            self.win.theme_widget(self.rgb_row)
+            self.rgb_box.addWidget(self.rgb_row)
+        else:
+            self.preview.set_colors([])
+
+    def _pick_output(self, *_args) -> None:
+        self.win.manager.config.isengard["rgb_output"] = str(self.rgb_output.currentData() or "")
+        self.win.manager.save()
+        self._sync_output()
+        self._update_light()
+
+    def _identify(self) -> None:
+        device, zi = self._output()
+        if device is not None:
+            self.win.identify(device, zi)
+
+    def _update_light(self) -> None:
+        device, zi = self._output()
+        if device is None or self.rgb_row is None:
+            return
+        colors = (self.win.frames.get(device.id) or {}).get(zi, [])
+        self.rgb_row.bar.set_colors(colors)
+        self.preview.set_colors(colors)
 
     def _request(self, action: str) -> None:
         self.win.isengard.request(action)
@@ -299,8 +395,11 @@ class IsengardPage(QWidget):
         self._sync_combo(self.pump_rpm, pump_rpm_options(snap, cfg), "pump_rpm_sensor", "Escolha o sensor…")
         self._sync_combo(self.fan_rpm, fan_rpm_options(snap, cfg), "fan_rpm_sensor", "Escolha o sensor…")
         self._update_preview()
+        self._sync_output()
+        self._update_light()
 
     def tick(self) -> None:
+        self._update_light()
         now = time.monotonic()
         if now - self._last_tick < self.win.isengard.display_refresh_interval():
             return
