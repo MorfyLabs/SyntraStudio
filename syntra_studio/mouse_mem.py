@@ -132,6 +132,7 @@ def report(blocks: dict[int, bytes | None]) -> str:
 # --- gravação (só DPI: valores, cores e quantos estágios ficam ligados) --------------------------------------------
 STAGES = 5                       # estágios que a tela do software oficial e o Syntra mostram (a memória tem 8 vagas)
 DPI_ADDR, COLOR_ADDR, COUNT_ADDR = 0x0C, 0x2C, 0x02
+ACTIVE_ADDR = 0x04     # estágio de DPI em uso, a partir de 0 (leitura real + documentação da família CompX)
 
 
 @dataclass(frozen=True)
@@ -158,7 +159,18 @@ def allowed(addr: int, data: bytes) -> bool:
         return data[2] == 0 and data[0] == data[1] and byte_to_dpi(data[0]) is not None
     if len(data) == 4 and addr in range(COLOR_ADDR, COLOR_ADDR + 4 * STAGES, 4):
         return True
-    return addr == COUNT_ADDR and len(data) == 2 and 1 <= data[0] <= STAGES
+    if len(data) != 2:
+        return False
+    if addr == ACTIVE_ADDR:
+        return 0 <= data[0] < STAGES
+    return addr == COUNT_ADDR and 1 <= data[0] <= STAGES
+
+
+def active_stage(data: bytes) -> int | None:
+    """Estágio em uso a partir dos 2 bytes do endereço 0x04; ``None`` se não estão no formato conhecido."""
+    if len(data) < 2 or data[1] != checksum(data[:1]) or data[0] >= STAGES:
+        return None
+    return data[0]
 
 
 def _rgb(color: str) -> tuple[int, int, int]:
@@ -192,7 +204,7 @@ def adopt_dpi(img: bytes) -> list[tuple[bool, int, str]] | None:
     return out
 
 
-def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]]) -> tuple[list[Op], str | None]:
+def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]], active: int | None = None) -> tuple[list[Op], str | None]:
     """Gravações que levam a memória ``img`` aos ``stages`` desejados (só o que mudou). Devolve (ops, problema)."""
     if len(stages) != STAGES:
         return [], "o mouse tem 5 estágios de DPI"
@@ -214,22 +226,27 @@ def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]]) -> tuple[list[Op],
         a = COLOR_ADDR + 4 * i
         if img[a:a + 4] != rgb:
             ops.append(Op(a, rgb, f"estágio {i + 1}: cor #%02x%02x%02x → {color}" % tuple(img[a:a + 3])))
+    if active is not None:
+        if not 0 <= active < count:
+            return [], "o DPI em uso precisa ser um estágio ligado"
+        if img[ACTIVE_ADDR:ACTIVE_ADDR + 2] != _pair(active):
+            ops.append(Op(ACTIVE_ADDR, _pair(active), f"DPI em uso: estágio {active + 1}"))
     bad = [o for o in ops if not allowed(o.addr, o.data)]
     return ([], "bloco fora da lista permitida") if bad else (ops, None)
 
 
 def same_blocks(a: bytes, b: bytes) -> bool:
     """As duas imagens são iguais nos blocos que o Syntra pode gravar (contagem, DPI e cores)."""
-    spans = [(COUNT_ADDR, COUNT_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
+    spans = [(COUNT_ADDR, COUNT_ADDR + 2), (ACTIVE_ADDR, ACTIVE_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
     return all(a[x:y] == b[x:y] for x, y in spans)
 
 
 def plan_restore(img: bytes, backup: bytes) -> list[Op]:
     """Gravações que devolvem os blocos permitidos ao que estava na leitura ``backup``."""
     ops = []
-    addrs = [COUNT_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
+    addrs = [COUNT_ADDR, ACTIVE_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
     for a in addrs:
-        n = 2 if a == COUNT_ADDR else 4
+        n = 2 if a in (COUNT_ADDR, ACTIVE_ADDR) else 4
         if img[a:a + n] != backup[a:a + n] and allowed(a, bytes(backup[a:a + n])):
             ops.append(Op(a, bytes(backup[a:a + n]), "restaurar bloco %04x" % a))
     return ops

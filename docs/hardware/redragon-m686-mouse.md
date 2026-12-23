@@ -179,3 +179,12 @@ Corroboração de que gravar entradas soltas não é um padrão novo: o software
 0x2C+4i (0x440B88) e 2 bytes em 0x02 (0x40B32F). Ele espera o ACK por até ~1 s (0x43F800) e reenvia até 3 vezes (0x440620); o Syntra faz o mesmo
 (reenvia o mesmo bloco se não houver resposta; status diferente de 0 é recusa e para na hora). Antes de gravar o Syntra lê de novo e só segue
 se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale para o perfil selecionado na hora da leitura.
+
+## DPI em uso e carga (23/12/2026)
+
+- **0x04** (2 bytes, `[estágio a partir de 0, 0x55−valor]`): estágio de DPI em uso. A linha `0x00` da família CompX é
+  `[polling, ~, nº de estágios, ~, estágio atual, ~]` (documentação do projeto OpenATK, que o autor diz não ter testado em
+  aparelho) e bate com a leitura real do mouse do usuário (`01`, `05`, `01`). O Syntra lê e, pelo botão "Gravar no mouse", grava.
+- **Bateria**: o byte seguinte ao nível é tratado como "carregando" quando vale 1. **Não conferido.**
+- **Chave ECO**: em ECO os LEDs laterais e o dragão apagam e só a rodinha acende (relato do usuário). Ainda não se sabe
+  como ler a posição da chave.

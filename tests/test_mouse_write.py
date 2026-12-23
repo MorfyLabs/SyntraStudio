@@ -165,3 +165,11 @@ def test_battery_reply_needs_command_4_status_0():
     assert mp.parse_battery(ok) == 70
     assert mp.parse_battery(mp.parse_reply(bytes([9, 4, 1, 0, 0, 0, 7]) + bytes(10))) is None
     assert mp.parse_battery(mp.parse_reply(bytes([9, 8, 0, 0, 0, 0, 7]) + bytes(10))) is None
+
+
+def test_current_dpi_stage_is_read_planned_and_limited():
+    from syntra_studio import mouse_mem as mem
+    assert mem.active_stage(bytes([1, 0x54])) == 1
+    assert mem.active_stage(bytes([1, 0])) is None and mem.active_stage(bytes([9, 0x4C])) is None
+    assert mem.allowed(mem.ACTIVE_ADDR, bytes([0, 0x55]))
+    assert not mem.allowed(mem.ACTIVE_ADDR, bytes([5, 0x50])) and not mem.allowed(0x00, bytes([1, 0x54]))

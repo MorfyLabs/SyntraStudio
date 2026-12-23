@@ -361,55 +361,27 @@ class MouseShot(QWidget, ThemedWidget):
 
 
 # ------------------------------------------------------------------------------------------------- parte de baixo
-class MouseUnderside(QWidget, ThemedWidget):
-    """Esquema ilustrativo da parte de baixo do M686 (pés, sensor, botão Mode e chave ECO/OFF/ON), feito pela descrição
-    do usuário; as posições não vieram de uma foto. A posição da chave não é lida: o Syntra ainda não sabe perguntar."""
+class MouseUnderside(QWidget):
+    """Imagem da parte de baixo do M686 (escolhida pelo usuário): chave ECO/OFF/ON, sensor, botão Mode e encaixe do
+    receptor. A posição da chave não é lida: o Syntra ainda não sabe perguntar."""
 
-    def __init__(self, width: int, height: int) -> None:
+    PHOTO = "redragon-m686-embaixo.png"
+
+    def __init__(self, height: int) -> None:
         super().__init__()
-        self.setFixedSize(width, height)
+        self.photo = QPixmap(str(LIBRARY / self.PHOTO))
+        ratio = self.photo.width() / self.photo.height() if not self.photo.isNull() else 0.74
+        self.setFixedSize(round(height * ratio), height)
         self.setAccessibleName("Parte de baixo do mouse: sensor, botão Mode e chave ECO, OFF e ON")
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
-        p = self.palette_
         g = QPainter(self)
-        g.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        g.translate((w - h * 0.72) / 2, 0)
-        w = h * 0.72
-        body = _poly([(0.34, 0.03), (0.66, 0.03), (0.86, 0.10, 0.86, 0.22), (0.99, 0.47, 0.96, 0.66), (0.80, 0.92),
-                      (0.50, 1.02, 0.20, 0.92), (0.04, 0.66), (0.01, 0.47, 0.14, 0.22), (0.14, 0.10, 0.34, 0.03)])
-        g.setPen(QPen(alpha(QColor(p.accent), 0.55), 1.6))
-        g.setBrush(QColor("#14151c"))
-        g.drawPath(QTransform().scale(w, h * 0.97).map(body))
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor(255, 255, 255, 28))                                     # pés
-        for x, y, fw, fh in ((0.32, 0.07, 0.36, 0.055), (0.22, 0.85, 0.56, 0.06)):
-            g.drawRoundedRect(QRectF(x * w, y * h, fw * w, fh * h), 8, 8)
-
-        def caption(text: str, y: float, color: str) -> None:
-            g.setPen(QColor(color))
-            g.drawText(QRectF(0, y * h, w, 18), Qt.AlignCenter, text)
-
-        g.setPen(QPen(QColor(p.accent), 2))                                       # sensor
-        g.setBrush(QColor("#06070b"))
-        g.drawRoundedRect(QRectF(0.39 * w, 0.29 * h, 0.22 * w, 0.14 * h), 10, 10)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor("#ff3b3b"))
-        g.drawEllipse(QPointF(0.50 * w, 0.36 * h), 5, 5)
-        caption("Sensor", 0.44, p.muted)
-        g.setPen(QPen(QColor(p.amber), 2))                                        # botão Mode
-        g.setBrush(QColor("#1d1e28"))
-        g.drawEllipse(QPointF(0.50 * w, 0.56 * h), 0.055 * w, 0.055 * w)
-        caption("Mode", 0.60, p.muted)
-        track = QRectF(0.22 * w, 0.69 * h, 0.56 * w, 0.07 * h)                    # chave
-        g.setPen(QPen(alpha(QColor(p.accent), 0.7), 1.4))
-        g.setBrush(QColor("#06070b"))
-        g.drawRoundedRect(track, 9, 9)
-        for i, text in enumerate(("ECO", "OFF", "ON")):
-            g.setPen(QColor(p.text))
-            g.drawText(QRectF(track.x() + i * track.width() / 3, track.y(), track.width() / 3, track.height()),
-                       Qt.AlignCenter, text)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        dpr = self.devicePixelRatioF()
+        pm = self.photo.scaled(int(self.width() * dpr), int(self.height() * dpr), Qt.IgnoreAspectRatio,
+                               Qt.SmoothTransformation)
+        pm.setDevicePixelRatio(dpr)
+        g.drawPixmap(0, 0, pm)
 
 
 # ------------------------------------------------------------------------------------------------- cartão do mouse
@@ -428,7 +400,7 @@ class MouseCard(QWidget):
         row.addWidget(self.shot, 0, Qt.AlignHCenter)
         self.underside = None
         if spec.underside:
-            self.underside = MouseUnderside(self.shot.width(), self.shot.height())
+            self.underside = MouseUnderside(self.shot.height())
             row.addWidget(self.underside, 0, Qt.AlignHCenter)
         leg = QVBoxLayout()
         leg.setSpacing(5)
@@ -449,7 +421,7 @@ class MouseCard(QWidget):
         if spec.presumed:
             note += " " + spec.presumed
         if spec.underside:
-            note += " A parte de baixo é um desenho ilustrativo; a posição da chave ECO/OFF/ON e o botão Mode não são lidos."
+            note += " Com a chave em ECO só a luz da rodinha fica acesa; o Syntra ainda não lê a posição da chave nem o botão Mode."
         v.addWidget(label(note, "small", wrap=True))
         self._poll = QTimer(self)     # só roda com o cartão na tela
         self._poll.setInterval(120)
