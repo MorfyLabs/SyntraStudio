@@ -1,9 +1,9 @@
 name: Build e Release
 
-# Só Windows. Todo push: roda os testes e gera o instalador como artefato.
+# App só Windows. Todo push: roda os testes e gera o instalador (e o APK do Syntra Mobile) como artefatos.
 # - Push na main com uma versão (syntra_studio/__init__.py) que ainda não tem
 #   Release, ou tag "v1.2.3": publica a Release com o instalador, que é o
-#   que o app usa para se atualizar sozinho.
+#   que o app usa para se atualizar sozinho, e o APK do celular.
 on:
   push:
     branches: ["**"]
@@ -14,7 +14,31 @@ permissions:
   contents: write
 
 jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Montar o APK
+        env:
+          # opcionais: com uma chave guardada nos segredos, o APK novo instala por cima do anterior
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v=${GITHUB_REF_NAME#v}
+          else v=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' syntra_studio/__init__.py); fi
+          android/build.sh "$v" "dist/SyntraMobile-$v.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SyntraMobile-apk
+          path: dist/SyntraMobile-*.apk
+
   windows:
+    needs: android
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -168,6 +192,13 @@ jobs:
           name: SyntraStudio-Setup-${{ env.VERSION }}
           path: dist/SyntraStudio-Setup-*.exe
 
+      - name: Baixar o APK
+        if: env.RELEASE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: SyntraMobile-apk
+          path: dist
+
       - name: Publicar release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -175,5 +206,12 @@ jobs:
           tag_name: v${{ env.VERSION }}
           name: Syntra Studio ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
-          files: dist/SyntraStudio-Setup-*.exe
+          files: |
+            dist/SyntraStudio-Setup-*.exe
+            dist/SyntraMobile-*.apk
+          body: |
+            **PC:** o Syntra Studio instalado se atualiza sozinho (ou baixe o `SyntraStudio-Setup`).
+
+            **Celular (Android):** baixe o `SyntraMobile` (.apk) e instale. No PC, ligue em Ajustes > Integrações >
+            Syntra Mobile; no celular, na mesma rede, toque em "Procurar o PC" e digite o PIN.
           generate_release_notes: true

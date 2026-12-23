@@ -1024,7 +1024,7 @@ class GamesPage(QWidget):
         self.covers = Covers(custom, (360, 540))  # vertical (Início)
         self.art = Covers(custom, (960, 560), wide=True)  # deitada (cards e destaque)
         # só o card daquela capa redesenha (antes eram todos, a cada capa que chegava)
-        self.art.loaded.connect(lambda gid: [c.update() for c in self.cards if c.info.id == gid])
+        self.art.loaded.connect(self._art_loaded)  # método do widget: desliga sozinho quando a página some
         self.snap = win.games.snapshot()
         self.on: dict[str, bool] = {}
         self.selected: str | None = None
@@ -1119,6 +1119,11 @@ class GamesPage(QWidget):
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close_detail)
         self._relayout(force=True)
         self.refresh()
+
+    def _art_loaded(self, gid: str) -> None:
+        for c in self.cards:
+            if c.info.id == gid:
+                c.update()
 
     def _build_config(self) -> QWidget:
         box = QWidget()

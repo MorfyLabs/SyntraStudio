@@ -51,6 +51,9 @@ class UiPrefs:
     profile_dirty: bool = False
     # Otimização (modo jogo): ver ``optimizer.DEFAULTS``
     optimizer: dict = field(default_factory=dict)
+    # Syntra Mobile: a ponte na rede local só liga se a pessoa pedir
+    mobile: bool = False
+    mobile_screen: bool = True  # o celular pode ver a janela e usar tudo nela
 
     @classmethod
     def load(cls, path: Path | None = None) -> "UiPrefs":
@@ -74,6 +77,8 @@ class UiPrefs:
             optimizer=raw.get("optimizer") if isinstance(raw.get("optimizer"), dict) else {},
             active_profile=str(raw.get("active_profile") or ""),
             profile_dirty=bool(raw.get("profile_dirty", False)),
+            mobile=raw.get("mobile") is True,
+            mobile_screen=raw.get("mobile_screen") is not False,
         )
 
     # -- personalização de dispositivos e saídas ---------------------------------

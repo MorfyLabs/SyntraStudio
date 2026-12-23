@@ -144,6 +144,7 @@ def test_throttle_sends_final_value(qapp):
 @pytest.fixture
 def window(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))  # fora do Windows as preferências ficam aqui
     from syntra_studio.gui import app as gui
 
     m = Manager(Config(), config_path=tmp_path / "config.json", openrgb_backend=FakeBackend())
@@ -2623,3 +2624,22 @@ def test_resize_cursor_does_not_stick_over_children(qapp, window):
     ev = QMouseEvent(QEvent.MouseMove, QPointF(300, 30), QPointF(inside), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
     window.eventFilter(window.titlebar, ev)
     assert window.root.cursor().shape() == Qt.ArrowCursor
+
+
+def test_late_game_cover_after_the_page_is_gone(qapp, window, monkeypatch):
+    """A capa carrega em outra thread e pode chegar depois de a tela ser destruída: não pode levantar erro."""
+    import sys
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    from syntra_studio.gui.games_page import GamesPage
+
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: errors.append(exc[1]))
+    page = GamesPage(window)
+    art, game = page.art, page.cards[0].info.id
+    page.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    art.loaded.emit(game)
+    qapp.processEvents()
+    assert not errors

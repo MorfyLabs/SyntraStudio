@@ -22,7 +22,7 @@ a = Analysis(
            (str(ROOT / "syntra_studio" / "devices" / "corsair_detectors.json"), "syntra_studio/devices")] +
           [(str(p), "chroma") for p in (NATIVE / "chroma").glob("RzChromaSDK64.dll")],
     hiddenimports=["clr", "pythonnet", "clr_loader", "serial", "serial.tools.list_ports",
-                   "serial.tools.list_ports_windows", "PySide6.QtMultimedia"],
+                   "serial.tools.list_ports_windows", "PySide6.QtMultimedia", "segno"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
               "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf"],
     noarchive=False,

@@ -91,6 +91,7 @@ class OptimizePage(QWidget):
         self.win = win
         self.setObjectName("optimizePage")
         self._clean_text = ""
+        self.scan_report = None  # última medida (o celular mostra os mesmos tamanhos)
         self._jobs = _Jobs(self)
         self._jobs.scanned.connect(self._scanned)
         self._jobs.cleaned.connect(self._cleaned)
@@ -336,6 +337,7 @@ class OptimizePage(QWidget):
         self._run(lambda: optimizer.scan(chosen), self._jobs.scanned)
 
     def _scanned(self, rep) -> None:
+        self.scan_report = rep
         self._busy = False
         self._busy_ui(False)
         for cid, lbl in self.sizes.items():
@@ -362,6 +364,14 @@ class OptimizePage(QWidget):
         if not confirm(self.win, "Limpar arquivos",
                        f"Vai apagar: {names}.\n\nIsso não pode ser desfeito. Arquivos em uso são ignorados.", "Limpar"):
             return
+        self.start_clean(chosen)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._busy)
+
+    def start_clean(self, chosen: list[str]) -> None:
+        """Apaga as categorias pedidas. A confirmação é de quem chama (aqui ou no celular)."""
         if self._busy:  # outra tarefa começou enquanto a pergunta estava aberta
             return
         self.total.setText("Limpando…")
