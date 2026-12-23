@@ -295,3 +295,47 @@ def test_update_interval_change_resets_the_send_schedule():
     service.set_display_refresh_interval(3.0)
     assert service.update_display_if_due({}, now=11.0)
     assert len(sent) == 2
+
+
+def test_screen_commands_send_the_expected_bytes():
+    from types import SimpleNamespace
+
+    from syntra_studio.isengard import IsengardService
+
+    sent, restarts = [], []
+
+    class Port:
+        is_open = True
+
+        def __init__(self, **_kw):
+            self.is_open = True
+
+        def reset_input_buffer(self):
+            pass
+
+        def write(self, data):
+            sent.append(bytes(data))
+
+        def flush(self):
+            pass
+
+        def read(self, _n):
+            return b"!"
+
+        def close(self):
+            self.is_open = False
+
+    service = IsengardService(None, SimpleNamespace(isengard={}), port_provider=list, serial_factory=Port,
+                              usb_restart=lambda: restarts.append(1) or True)
+    service._stop.set()   # sem esperas
+    assert service.screen_on()
+    for action, expected in (("off", [b"\x02\x00\x01"]), ("on", [b"\x02\x01\x00"]),
+                             ("pulse", [b"\x02\x00\x01", b"\x02\x01\x00"])):
+        service.request(action)
+        sent.clear()
+        service.run_command("COM3")
+        assert sent == expected
+        assert service.screen_on() is (action != "off")
+    service.request("usb")
+    service.run_command("COM3")
+    assert restarts == [1] and not service._transport.is_open

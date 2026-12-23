@@ -37,6 +37,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **JBL Quantum 610** (23/12/2026, pedido do usuário): `jbl_proto.py`/`jbl_hid.py` (Feature Reports na página `0xFF13` do `0ECB:205C`, decifrados descompilando o QuantumENGINE; ver `docs/hardware/jbl-quantum-610.md`) e `gui/jbl_panel.py` na página do fone: luz do logo, retorno do microfone, desligamento automático, bateria; `JblKeeper` reenvia a luz quando o fone religa. EQ, som espacial, Footstep e redução de ruído são do PC, não do fone: não criar controles sem efeito. Não testado no fone real.
 
+- **Tela do Isengard** (23/12/2026, pedido do usuário: a tela apagava na inicialização e só voltava reiniciando o PC): a thread de envio manda `02 01 00` assim que abre a porta, sem esperar os três sensores, e de novo ao voltar da suspensão. A página tem prévia redonda, "Tela ligada", "Acordar a tela" (off, reabre, on) e "Reiniciar o USB da tela" (`pnputil /restart-device` só no CH340). `02 00 01` (desligar) vem da referência pública, que o define e não usa. **Nada testado no display real**; a causa do apagão é hipótese (junto com os detectores Arctic/Skydimo que mexiam na mesma porta).
+
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).

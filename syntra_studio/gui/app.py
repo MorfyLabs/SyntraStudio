@@ -1502,6 +1502,8 @@ class MainWindow(QMainWindow):
             if self.stall is not None:
                 self.stall.resume()
             self.fans.on_resume()
+            if self.isengard.screen_on():
+                self.isengard.request("on")   # a tela da bomba pode ter apagado com o PC suspenso
             self.worker.submit(self.manager.resume)
             # USB e SMBus podem demorar a responder depois de acordar
             # com a janela como dona, os avisos atrasados somem junto com ela

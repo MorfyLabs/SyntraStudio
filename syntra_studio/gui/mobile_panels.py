@@ -783,7 +783,15 @@ def _isengard(win: "MainWindow") -> list[dict]:
         win.isengard_page.display_refresh_interval.setValue(float(value))
         return ""
 
-    fields = [toggle("isen.enabled", "Enviar dados para o display", win.isengard.transmission_enabled(), transmit)]
+    def screen(action: str, done: str) -> str:
+        win.isengard.request(action)
+        saved()
+        return done
+
+    fields = [toggle("isen.screen", "Tela ligada", win.isengard.screen_on(),
+                     lambda on: screen("on" if on else "off", "Tela " + ("ligada" if on else "desligada"))),
+              press("isen.wake", "Acordar a tela", lambda: screen("pulse", "Acordando a tela")),
+              toggle("isen.enabled", "Enviar dados para o display", win.isengard.transmission_enabled(), transmit)]
     for name, title, options, current in (
             ("temperature_sensor", "Temperatura", temperature_options(snap, win.manager.config.fans), values["temperature"]),
             ("pump_rpm_sensor", "Bomba (RPM)", pump_rpm_options(snap, win.manager.config.fans), values["pump_rpm"]),

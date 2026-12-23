@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +35,11 @@ REG_TEMPERATURE = 0x01
 CMD_KEEPALIVE = bytes((0x02, 0x01, 0x00))
 ACK_WRITE = 0x21
 KEEPALIVE_INTERVAL = 69.0
+# o keepalive público é "tela ligada" (02 01 00); a mesma referência define 02 00 01 como desligar, sem usar: não
+# verificado no display
+CMD_SCREEN_ON = CMD_KEEPALIVE
+CMD_SCREEN_OFF = bytes((0x02, 0x00, 0x01))
+SCREEN_ACTIONS = ("on", "off", "pulse", "usb")
 
 DEFAULT_DISPLAY_REFRESH_INTERVAL = 1.0
 MIN_DISPLAY_REFRESH_INTERVAL = 0.5
@@ -97,6 +103,19 @@ def encode_status_packet(temperature: float, pump_rpm: float, fan_rpm: float) ->
         (fan >> 8) & 0xFF,
         fan & 0xFF,
     ))
+
+
+def restart_usb_adapter() -> bool:
+    """Pede ao Windows para reiniciar o dispositivo USB do CH340 (o Syntra roda como administrador)."""
+    if sys.platform != "win32":
+        return False
+    script = ("$d = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_1A86&PID_7523*' }); "
+              "if (-not $d) { exit 2 }; foreach ($x in $d) { pnputil /restart-device $x.InstanceId; "
+              "if ($LASTEXITCODE -ne 0) { exit 1 } }")
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                          timeout=40, creationflags=0x08000000)
+    log.info("Isengard: reinício do USB terminou com código %s", done.returncode)
+    return done.returncode == 0
 
 
 class IsengardSerialTransport:
@@ -262,6 +281,7 @@ class IsengardService:
         port_provider=None,
         interval: float = 2.0,
         serial_factory=None,
+        usb_restart=None,
     ) -> None:
         self.fan_service = fan_service
         self.config = config
@@ -273,6 +293,8 @@ class IsengardService:
         self._status = IsengardStatus()
         self._transport = IsengardSerialTransport(serial_factory=serial_factory)
         self._stop = threading.Event()
+        self._command = ""
+        self._usb_restart = usb_restart or restart_usb_adapter
         self._thread: threading.Thread | None = None
         self._tx_thread: threading.Thread | None = None
 
@@ -311,6 +333,46 @@ class IsengardService:
         if not enabled:
             self._transport.close()
             self._set_transmission_state("Transmissão pausada pelo usuário.")
+        with self._display_schedule_lock:
+            self._last_display_update = None
+
+    def screen_on(self) -> bool:
+        return bool((getattr(self.config, "isengard", {}) or {}).get("screen_on", True))
+
+    def request(self, action: str) -> None:
+        """Pede ligar, desligar, acordar ou reiniciar o USB; quem fala com a porta é a thread de envio."""
+        if action not in SCREEN_ACTIONS:
+            raise ValueError(f"ação desconhecida: {action}")
+        settings = getattr(self.config, "isengard", None)
+        if not isinstance(settings, dict):
+            settings = {}
+            setattr(self.config, "isengard", settings)
+        settings["screen_on"] = action != "off"
+        self._command = action
+
+    def run_command(self, port: str) -> None:
+        """Executa o pedido pendente (chamado pela thread de envio)."""
+        action, self._command = self._command, ""
+        if not action:
+            return
+        if action == "usb":
+            self._transport.close()
+            self._set_transmission_state("Reiniciando o USB da tela…")
+            if not self._usb_restart():
+                raise OSError("O Windows não reiniciou o USB da tela.")
+            self._stop.wait(3.0)
+        else:
+            self._transport.open(port)
+            if action == "off":
+                self._transport.exchange(CMD_SCREEN_OFF)
+            else:
+                if action == "pulse":   # desliga, fecha a porta, reabre e liga
+                    self._transport.exchange(CMD_SCREEN_OFF)
+                    self._stop.wait(1.0)
+                    self._transport.close()
+                    self._stop.wait(0.5)
+                    self._transport.open(port)
+                self._transport.exchange(CMD_SCREEN_ON)
         with self._display_schedule_lock:
             self._last_display_update = None
 
@@ -425,25 +487,29 @@ class IsengardService:
         retry_delay = 0.0
         while not self._stop.is_set():
             status = self.status()
-            if not self.transmission_enabled():
-                self._transport.close()
-                self._set_transmission_state("Transmissão pausada pelo usuário.")
-                self._stop.wait(0.25)
-                continue
             if not status.detected or not status.port:
                 self._transport.close()
                 self._set_transmission_state("Aguardando adaptador CH340.")
                 self._stop.wait(0.25)
                 continue
 
-            values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
             try:
+                self.run_command(status.port)
+                if not self.transmission_enabled() or not self.screen_on():
+                    self._transport.close()
+                    self._set_transmission_state("Tela desligada." if not self.screen_on()
+                                                 else "Transmissão pausada pelo usuário.")
+                    self._stop.wait(0.25)
+                    continue
+                if not self._transport.is_open:
+                    # liga a tela assim que a porta abre, sem esperar os sensores (a CPU pode levar 30 s)
+                    self._transport.open(status.port)
+                    self._transport.exchange(CMD_SCREEN_ON)
+                    last_keepalive = time.monotonic()
+                values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
                 all_values_ready = all(values[key] is not None for key in ("temperature", "pump_rpm", "fan_rpm"))
-                was_open = self._transport.is_open
                 if all_values_ready and self.display_update_due():
                     ack = self.write_display_update(values)
-                    if not was_open and self._transport.is_open:
-                        last_keepalive = time.monotonic()
                     retry_delay = 0.0
                     self._set_transmission_state(
                         f"Dados enviados para {status.port} · " +
