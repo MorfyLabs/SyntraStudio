@@ -21,7 +21,6 @@ from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
 from .mobile_card import MobileBox
-from .mobile_screen import take_drag
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -391,8 +390,6 @@ class ZoneRow(QFrame):
         from PySide6.QtGui import QDrag
         md = QMimeData()
         md.setData(self.MIME, f"{self.device.id}|{self.zi}".encode())
-        if take_drag(md):  # toque vindo do celular
-            return
         drag = QDrag(self)
         drag.setMimeData(md)
         drag.setPixmap(self.grab().scaledToWidth(min(self.width(), 480)))

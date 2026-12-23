@@ -1784,7 +1784,6 @@ class MainWindow(QMainWindow):
         self.tray.show()
 
     def _show(self) -> None:
-        self.mobile.screen.release()  # quem está no PC manda: a janela volta a aparecer no monitor
         self.showMaximized()
         self.activateWindow()
         self.raise_()

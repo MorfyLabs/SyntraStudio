@@ -24,13 +24,16 @@ jobs:
           java-version: "17"
       - name: Montar o APK
         env:
-          # opcionais: com uma chave guardada nos segredos, o APK novo instala por cima do anterior
+          # a chave fixa faz o app se atualizar por cima; sem ela só montagens de teste (fora da main e das tags)
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then v=${GITHUB_REF_NAME#v}
           else v=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' syntra_studio/__init__.py); fi
+          if [ -z "$ANDROID_KEYSTORE_B64" ] && { [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_REF_NAME" = main ]; }; then
+            echo "::error::Sem o segredo ANDROID_KEYSTORE_B64 o app não se atualiza: publicação parada"; exit 1
+          fi
           android/build.sh "$v" "dist/SyntraMobile-$v.apk"
       - uses: actions/upload-artifact@v4
         with:
@@ -199,6 +202,11 @@ jobs:
           name: SyntraMobile-apk
           path: dist
 
+      - name: APK com nome fixo (link direto da página que o QR code abre)
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        run: Copy-Item "dist/SyntraMobile-$env:VERSION.apk" "dist/SyntraMobile.apk"
+
       - name: Publicar release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -209,9 +217,11 @@ jobs:
           files: |
             dist/SyntraStudio-Setup-*.exe
             dist/SyntraMobile-*.apk
+            dist/SyntraMobile.apk
           body: |
             **PC:** o Syntra Studio instalado se atualiza sozinho (ou baixe o `SyntraStudio-Setup`).
 
-            **Celular (Android):** baixe o `SyntraMobile` (.apk) e instale. No PC, ligue em Ajustes > Integrações >
-            Syntra Mobile; no celular, na mesma rede, toque em "Procurar o PC" e digite o PIN.
+            **Celular (Android):** baixe o `SyntraMobile.apk` e instale (quem já tem o app recebe o aviso dentro dele).
+            No PC, ligue em Ajustes > Integrações > Syntra Mobile; no celular, na mesma rede, o app acha o PC sozinho,
+            ou leia o QR code.
           generate_release_notes: true

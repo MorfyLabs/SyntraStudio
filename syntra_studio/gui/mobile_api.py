@@ -49,16 +49,34 @@ def _light(win: "MainWindow", d) -> str:
     return s.colors[0] if s.colors else "#ffffff"
 
 
+def _entries(win: "MainWindow") -> list[tuple[str, str, str, str]]:
+    """Os mesmos aparelhos do Início do PC: (tela, nome, ícone, id). Controles registram a foto aqui também."""
+    for pad in win.gamepads.pads():
+        win.photos.register(pad.id, pad.name, "")
+    return win.home_page._entries()
+
+
+def _card_id(key: str, dev_id: str) -> str:
+    """Aparelho com luz é escolhido pelo id dele; os outros, pela tela (``pad:``, ``periph:``, ``isengard``)."""
+    return dev_id if key.startswith("dev:") else key
+
+
 def _devices(win: "MainWindow") -> list[dict]:
+    lights = {d.id: d for d in win.devices}
     out = []
-    for d in win.devices:
-        s = win.manager.settings(d)
-        photo = win.photos.image(d.id)
-        light = _light(win, d)
-        out.append({"id": d.id, "name": win.device_name(d), "icon": win.device_icon(d), "light": light,
-                    "off": norm_mode(s.mode) == "sw:off", "released": bool(s.released),
-                    "memory": bool(getattr(d, "static_only", False)),
-                    "image": f"photo:{d.id}:{photo.cacheKey() if photo is not None else light}"})
+    for key, name, icon, dev_id in _entries(win):
+        d = lights.get(dev_id)
+        item = {"id": _card_id(key, dev_id), "name": name, "icon": icon, "light": "", "kind": "other",
+                "off": False, "released": False, "memory": False}
+        if d is not None:
+            s = win.manager.settings(d)
+            item.update(light=_light(win, d), off=norm_mode(s.mode) == "sw:off", released=bool(s.released),
+                        memory=bool(getattr(d, "static_only", False)))
+            if key.startswith("dev:"):
+                item["kind"] = "light"
+        photo = win.photos.image(dev_id)
+        item["image"] = f"photo:{dev_id}:{photo.cacheKey() if photo is not None else item['light']}"
+        out.append(item)
     return out
 
 
@@ -151,26 +169,34 @@ def _profiles(win: "MainWindow") -> dict:
                           "current": p.id == win.current_profile} for p in win.profiles.profiles]}
 
 
-def _extras(win: "MainWindow") -> dict:
-    pads = []
-    for pad in win.gamepads.pads():
-        cfg = win.prefs.devices.get(pad.id, {}).get("pad") or {}
-        pads.append({"id": pad.id, "name": win.prefs.device_name(pad.id, pad.name),
-                     "hasLight": pad.family in ("ps4", "ps5"), "light": cfg.get("light", "sync"),
-                     "color": cfg.get("color", "#5FE1FF")})
+def _pad(win: "MainWindow", pad) -> dict:
+    cfg = win.prefs.devices.get(pad.id, {}).get("pad") or {}
+    return {"id": pad.id, "name": win.prefs.device_name(pad.id, pad.name), "hasLight": pad.family in ("ps4", "ps5"),
+            "light": cfg.get("light", "sync"), "color": cfg.get("color", "#5FE1FF")}
+
+
+def _isengard(win: "MainWindow") -> dict:
     isen = {"detected": bool(win.isengard.status().detected)}
     if isen["detected"]:
         values = selected_values(win.fans.snapshot(), win.manager.config.isengard)
         isen.update(enabled=win.isengard.transmission_enabled(),
                     temp=None if values["temperature"] is None else round(values["temperature"]))
+    return isen
+
+
+def _lcd(win: "MainWindow") -> dict:
     lcd = {"detected": bool(win.round5.status().detected)}
     if lcd["detected"]:
         active = win.round5_page.active_theme_id()
         lcd["themes"] = [{"id": t["id"], "name": t["name"], "active": t["id"] == active}
                          for t in round5_model.themes(win.round5_page._round5_config())]
+    return lcd
+
+
+def _extras(win: "MainWindow") -> dict:
     svc = win.keyboard_service
     ac = svc.cfg.autoclick
-    return {"pads": pads, "isengard": isen, "lcd": lcd,
+    return {"pads": [_pad(win, p) for p in win.gamepads.pads()], "isengard": _isengard(win), "lcd": _lcd(win),
             "autoclick": {"enabled": ac.enabled, "combo": ac.combo, "running": bool(svc.clicker.running),
                           "error": svc.errors.get("autoclick", "")},
             "macros": [{"id": m.id, "name": m.name or m.combo or m.id, "combo": m.combo}
@@ -184,7 +210,31 @@ def effect_key(win: "MainWindow", mode: str) -> str:
     return mode[3:] if mode.startswith("sw:") else mode
 
 
+def _other(win: "MainWindow", target: str) -> dict | None:
+    """O que mostrar quando o aparelho escolhido não tem os efeitos de luz (controle, mouse, teclado, display...)."""
+    for key, name, _icon, dev_id in _entries(win):
+        if _card_id(key, dev_id) != target or (key.startswith("dev:") and any(d.id == dev_id for d in win.devices)):
+            continue
+        out = {"name": name, "note": "O Syntra não muda a luz deste aparelho pelo celular."}
+        if key.startswith("pad:"):
+            pad = win.gamepads.pad(dev_id)
+            if pad is not None:
+                out.update(pad=_pad(win, pad), note="")
+        elif key == "isengard":
+            out.update(isengard=_isengard(win), note="")
+        elif key == "round5":
+            out.update(lcd=_lcd(win), note="")
+        elif any(p.key == dev_id and p.kind == "keyboard" for p in win.peripherals):
+            out["note"] = "Auto clique e macros ficam em Menu > Controles e telas. A luz deste teclado, " \
+                          "quando dá para mudar, é gravada pelo PC."
+        return out
+    return None
+
+
 def _lighting(win: "MainWindow", target: str) -> dict:
+    other = _other(win, target) if target != "all" else None
+    if other is not None:
+        return {"target": target, "other": other}
     d = next((x for x in win.devices if x.id == target), None)
     s = win.manager.config.global_settings if d is None else win.manager.settings(d)
     info = mode_info(d, s.mode)
@@ -209,9 +259,9 @@ def state(win: "MainWindow", view: str) -> dict:
     name, _, arg = str(view).partition(":")
     profile = win.profiles.get(win.current_profile) if win.current_profile else None
     out = {"pc": socket.gethostname(), "version": __version__, "theme": win.prefs.theme,
-           "remote": bool(win.prefs.mobile_screen),
+           "scanning": bool(win.scanning),
            "profile": profile.name if profile else "", "profileDirty": bool(win.profile_dirty),
-           "lightsOn": bool(win.lights_on), "deviceCount": len(win.devices)}
+           "lightsOn": bool(win.lights_on), "deviceCount": len(_entries(win))}
     if name in ("home", "devices"):
         out["devices"] = _devices(win)
     if name in ("home", "fans"):
@@ -237,16 +287,6 @@ def state(win: "MainWindow", view: str) -> dict:
 
 
 # ====================================================================== ações
-def _a_open(win: "MainWindow", args: dict) -> str:
-    """Abre uma página no PC (usado antes de ir para a tela remota)."""
-    page = args.get("page")
-    if page not in ("home", "all", "canvas", "games", "fans", "isengard", "round5", "overlay", "optimize", "profiles",
-                    "settings"):
-        raise ActionError("Página desconhecida.")
-    win.go(page)
-    return ""
-
-
 def _find(items, value, key="id", what="item"):
     found = next((i for i in items if getattr(i, key) == value), None)
     if found is None:
@@ -546,7 +586,6 @@ def _a_macro(win: "MainWindow", args: dict) -> str:
 
 
 ACTIONS = {
-    "open": _a_open,
     "effect": _a_effect, "color": _a_color, "level": _a_level, "lights": _a_lights, "power": _a_power,
     "fan_preset": _a_fan_preset, "fan_mode": _a_fan_mode, "fan_fixed": _a_fan_fixed,
     "game": _a_game, "rgb_on_game": _a_rgb_on_game, "overlay": _a_overlay, "overlay_preset": _a_overlay_preset,

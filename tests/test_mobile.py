@@ -185,6 +185,30 @@ def test_every_screen_can_be_read(qapp, window):
     assert ask(qapp, window, lambda: window.mobile._image("thumb:../x")) is None
 
 
+def test_phone_lists_the_same_devices_as_the_pc_home(qapp, window, monkeypatch):
+    """Mouse, teclado e fone que o Windows lista aparecem no celular mesmo sem nenhum aparelho com luz."""
+    from syntra_studio.inventory import Peripheral
+
+    peripherals = [Peripheral("mouse", "Mouse USB", "046D:C05A"), Peripheral("keyboard", "Teclado Genérico", "1A2C:0001")]
+    monkeypatch.setattr(window, "refresh_peripherals", lambda *a, **k: None)
+    assert _wait(qapp, lambda: not window._periph_busy)  # a leitura da abertura não pode apagar a lista do teste
+    window.peripherals, window.devices = peripherals, []
+    home = ask(qapp, window, lambda: window.mobile._state("home"))
+    assert home["deviceCount"] == 2
+    assert [(d["name"], d["kind"]) for d in home["devices"]] == [("Mouse USB", "other"), ("Teclado Genérico", "other")]
+    for d in home["devices"]:
+        assert ask(qapp, window, lambda k=d["image"]: window.mobile._image(k)).startswith(b"\x89PNG")
+    mouse, keyboard = home["devices"]
+    seen = ask(qapp, window, lambda: window.mobile._state(f"devices:{mouse['id']}"))["lighting"]
+    assert seen["target"] == mouse["id"] and "luz" in seen["other"]["note"]
+    seen = ask(qapp, window, lambda: window.mobile._state(f"devices:{keyboard['id']}"))["lighting"]
+    assert "macros" in seen["other"]["note"]
+    gone = ask(qapp, window, lambda: window.mobile._state("devices:periph:nao-existe"))["lighting"]
+    assert gone["target"] == "all" and "other" not in gone
+    with pytest.raises(ms.ActionError):  # sem luz para mudar
+        ask(qapp, window, lambda: window.mobile._action("effect", {"target": mouse["id"], "effect": "static"}))
+
+
 def test_lighting_commands_change_the_app(qapp, window):
     do = lambda name, args: ask(qapp, window, lambda: window.mobile._action(name, args))  # noqa: E731
     do("effect", {"target": "all", "effect": "rainbow"})
@@ -314,237 +338,3 @@ def test_switch_in_settings_starts_and_stops_the_bridge(qapp, window):
     window.mobile.set_enabled(False)
     assert not window.mobile.server.running and not window.mobile.watching()
     assert _wait(qapp, lambda: [a for a, _p in rules] == [True, False])
-
-
-# ===================================================================== controle total (a janela no celular)
-def spot(win, widget, dx=None, dy=None):
-    """Onde o componente está na imagem da tela (0..1), como o celular tocaria."""
-    from PySide6.QtCore import QPoint
-
-    p = widget.mapTo(win, QPoint(widget.width() // 2 if dx is None else dx, widget.height() // 2 if dy is None else dy))
-    return {"x": p.x() / (win.width() - 1), "y": p.y() / (win.height() - 1)}
-
-
-@pytest.fixture
-def remote(qapp, window):
-    from PySide6.QtCore import Qt
-
-    window.prefs.mobile_screen = True
-    window.resize(1280, 800)
-    window.show()
-    qapp.processEvents()
-    do = lambda name, args: ask(qapp, window, lambda: window.mobile._action(name, args))  # noqa: E731
-
-    def send(**args):
-        do("input", args)
-        for _ in range(20):
-            qapp.processEvents()
-
-    window.send = send
-    yield window
-    window.mobile.screen.release()
-    assert not qapp.testAttribute(Qt.AA_DontUseNativeDialogs)
-
-
-def frame(qapp, win, since=0):
-    return ask(qapp, win, lambda: win.mobile._screen(since))
-
-
-def test_screen_frames_only_when_something_changes(qapp, remote):
-    number, jpeg = frame(qapp, remote)
-    assert jpeg.startswith(b"\xff\xd8") and len(jpeg) > 5000
-    assert remote.mobile.screen.active
-    remote.go("settings")
-    qapp.processEvents()
-    changed = frame(qapp, remote, number)
-    assert changed is not None and changed[0] > number
-
-
-def test_screen_can_be_turned_off_on_the_pc(qapp, remote):
-    remote.mobile.set_screen_enabled(False)
-    with pytest.raises(ms.ActionError, match="Controle total"):
-        frame(qapp, remote)
-    with pytest.raises(ms.ActionError, match="Controle total"):
-        remote.send(type="tap", x=.5, y=.5)
-    assert ask(qapp, remote, lambda: remote.mobile._state("home"))["remote"] is False
-
-
-def test_tap_text_and_keys_work_like_on_the_pc(qapp, remote):
-    from PySide6.QtWidgets import QCheckBox, QLineEdit, QPushButton, QVBoxLayout, QWidget
-
-    page = QWidget(remote)
-    lay = QVBoxLayout(page)
-    edit, box, button = QLineEdit(), QCheckBox("marcar"), QPushButton("vai")
-    clicks = []
-    button.clicked.connect(lambda: clicks.append(1))
-    for w in (edit, box, button):
-        lay.addWidget(w)
-    page.setAutoFillBackground(True)
-    page.setGeometry(300, 200, 300, 200)
-    page.show()
-    page.raise_()
-    qapp.processEvents()
-    remote.send(type="tap", **spot(remote, button))
-    remote.send(type="tap", **spot(remote, box, dx=8))
-    assert clicks == [1] and box.isChecked()
-    remote.send(type="tap", **spot(remote, edit))
-    remote.send(type="text", text="Olá PC 42")
-    remote.send(type="key", key="backspace")
-    remote.send(type="key", key="a", mods=["ctrl"])
-    remote.send(type="text", text="novo")
-    assert edit.text() == "novo"
-
-
-def test_sidebar_scroll_and_drag(qapp, remote):
-    from PySide6.QtCore import QMimeData
-    from PySide6.QtWidgets import QLabel, QScrollArea, QSlider, QVBoxLayout, QWidget
-    from PySide6.QtCore import Qt
-
-    from syntra_studio.gui.mobile_screen import take_drag
-
-    area = QScrollArea(remote)
-    inner = QWidget()
-    lay = QVBoxLayout(inner)
-    for i in range(60):
-        lay.addWidget(QLabel(f"linha {i}"))
-    area.setWidget(inner)
-    area.setGeometry(300, 100, 300, 300)
-    area.show()
-    area.raise_()
-    qapp.processEvents()
-    remote.send(type="wheel", dy=-480, **spot(remote, area))
-    assert area.verticalScrollBar().value() > 0
-    area.hide()
-
-    slider = QSlider(Qt.Horizontal, remote)
-    slider.setRange(0, 100)
-    slider.setGeometry(300, 450, 400, 30)
-    slider.show()
-    slider.raise_()
-    qapp.processEvents()
-    remote.send(type="down", **spot(remote, slider, dx=6))
-    remote.send(type="move", **spot(remote, slider, dx=390))
-    remote.send(type="up", **spot(remote, slider, dx=390))
-    assert slider.value() > 90 and not slider.isSliderDown()
-
-    dropped = []
-
-    class Source(QWidget):
-        def mouseMoveEvent(self, _ev):
-            mime = QMimeData()
-            mime.setData("application/x-teste", b"carta")
-            assert take_drag(mime)
-
-    class Target(QWidget):
-        def dragEnterEvent(self, ev):
-            ev.acceptProposedAction()
-
-        def dropEvent(self, ev):
-            dropped.append(bytes(ev.mimeData().data("application/x-teste")))
-
-    a, b = Source(remote), Target(remote)
-    b.setAcceptDrops(True)
-    a.setGeometry(300, 500, 100, 100)
-    b.setGeometry(600, 500, 100, 100)
-    for w in (a, b):
-        w.show()
-        w.raise_()
-    qapp.processEvents()
-    remote.send(type="down", **spot(remote, a))
-    remote.send(type="move", **spot(remote, b))
-    remote.send(type="up", **spot(remote, b))
-    assert dropped == [b"carta"]
-    assert not take_drag(QMimeData())  # fora de um toque do celular o arrasto do PC continua normal
-
-
-def test_dialogs_opened_by_a_tap_can_be_answered(qapp, remote):
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QPushButton
-
-    from syntra_studio.gui.dialogs import ask as confirm
-
-    answers = []
-    button = QPushButton("apagar", remote)
-    button.setGeometry(300, 200, 120, 40)
-    button.clicked.connect(lambda: answers.append(confirm(remote, "Certeza?", "Texto", "Sim")))
-    button.show()
-    button.raise_()
-    qapp.processEvents()
-
-    def touch_ok():  # o segundo toque chega enquanto o diálogo do primeiro ainda está aberto
-        ok = next((b for b in remote.findChildren(QPushButton) if b.text() == "Sim" and b.isVisible()), None)
-        if ok is None:
-            QTimer.singleShot(50, touch_ok)
-        else:
-            remote.mobile.screen.input({"type": "tap", **spot(remote, ok)})
-
-    QTimer.singleShot(100, touch_ok)
-    remote.send(type="tap", **spot(remote, button))
-    assert _wait(qapp, lambda: answers == [True])
-
-
-def test_menus_appear_and_receive_taps(qapp, remote):
-    from PySide6.QtCore import QPoint
-    from PySide6.QtWidgets import QComboBox
-
-    combo = QComboBox(remote)
-    combo.addItems(["um", "dois", "três"])
-    combo.setGeometry(300, 200, 200, 32)
-    combo.show()
-    combo.raise_()
-    qapp.processEvents()
-    remote.send(type="tap", **spot(remote, combo))
-    layers = remote.mobile.screen.layers()
-    assert len(layers) == 2
-    popup, at = layers[-1]
-    view = combo.view()
-    # a lista pode ser baixa e cortar o último item (é assim no Windows do CI): rolar até ele e tocar no que aparece
-    view.scrollTo(view.model().index(2, 0))
-    qapp.processEvents()
-    rect = view.visualRect(view.model().index(2, 0)).intersected(view.viewport().rect())
-    assert not rect.isEmpty()
-    p = view.viewport().mapTo(popup, rect.center()) + at
-    remote.send(type="tap", x=p.x() / (remote.width() - 1), y=p.y() / (remote.height() - 1))
-    assert combo.currentText() == "três" and len(remote.mobile.screen.layers()) == 1
-
-
-def test_hidden_window_is_used_without_appearing_and_goes_back(qapp, remote):
-    from PySide6.QtCore import Qt
-
-    remote.hide()
-    qapp.processEvents()
-    assert frame(qapp, remote)[1]
-    assert remote.isVisible() and remote.testAttribute(Qt.WA_DontShowOnScreen)
-    assert qapp.testAttribute(Qt.AA_DontUseNativeDialogs)
-    remote.mobile.screen.release()
-    qapp.processEvents()
-    assert not remote.isVisible() and not remote.testAttribute(Qt.WA_DontShowOnScreen)
-    frame(qapp, remote)
-    remote._show()  # a pessoa abriu pelo ícone da bandeja
-    qapp.processEvents()
-    assert remote.isVisible() and not remote.testAttribute(Qt.WA_DontShowOnScreen)
-    assert not remote.mobile.screen.active
-
-
-def test_screen_session_expires(qapp, remote):
-    frame(qapp, remote)
-    remote.mobile.screen._seen -= 60
-    remote.mobile.screen._expire()
-    assert not remote.mobile.screen.active
-
-
-@pytest.mark.parametrize("args", [{"type": "tap", "x": 2, "y": 0}, {"type": "tap", "x": "0", "y": 0},
-                                  {"type": "text", "text": "x" * 501}, {"type": "key", "key": "power"},
-                                  {"type": "key", "key": "a", "mods": ["super"]}, {"type": "exec"}])
-def test_bad_screen_input_is_refused(qapp, remote, args):
-    with pytest.raises(ms.ActionError):
-        remote.send(**args)
-
-
-def test_screen_route(server):
-    token = pair(server)
-    assert request(server, "/api/screen?since=0")[0] == 401
-    assert request(server, "/api/screen?since=0", token=token)[0] == 204
-    server.screen = lambda since: (7, b"\xff\xd8jpeg")
-    status, body, headers = request(server, "/api/screen?since=abc", token=token)
-    assert status == 200 and body.startswith(b"\xff\xd8") and headers["X-Frame"] == "7"

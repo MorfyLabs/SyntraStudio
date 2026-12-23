@@ -277,24 +277,26 @@ Ao suspender o PC, o Syntra pausa o motor e manda preto (menos Ucal e aparelhos 
 
 Controle o Syntra pelo celular, na mesma rede local do PC: pelo app Android ou pelo navegador.
 
-1. No PC, abra **Ajustes > Integrações > Syntra Mobile** e ligue a opção.
-2. **Android:** baixe o `SyntraMobile-X.Y.Z.apk` na [última versão](https://github.com/MorfyLabs/SyntraStudio/releases/latest)
-   e instale (o Android pede para permitir apps de fora da loja). Toque em **Procurar o PC** e digite o PIN.
-3. **Sem instalar nada:** aponte a câmera para o QR code (ou abra o endereço mostrado no navegador) e digite o PIN.
+1. No PC, abra **Ajustes > Integrações > Syntra Mobile** e ligue a opção (fica ligada).
+2. **Android:** aponte a câmera para o QR code que aparece no PC. Se o app estiver instalado, a página oferece abri-lo;
+   se não, o mesmo botão baixa o
+   [SyntraMobile.apk](https://github.com/MorfyLabs/SyntraStudio/releases/latest/download/SyntraMobile.apk) (o Android
+   pede para permitir apps de fora da loja). Dentro do app também há **Ler o QR code do PC**, e ele procura o PC na rede
+   sozinho (aí é só digitar o PIN).
+3. **Outros celulares:** abra o endereço que aparece no PC no navegador e digite o PIN.
 
-O APK é só a porta de entrada: a tela vem do Syntra do PC, então ela acompanha as atualizações do PC. Cada versão do
-APK é assinada com uma chave nova; para instalar uma por cima de outra é preciso desinstalar a antiga antes (a não ser
-que se guarde uma chave nos segredos do GitHub, ver `android/build.sh`).
+O app se atualiza sozinho: ao abrir, confere a última versão no GitHub, baixa e pede ao Android para instalar. Isso
+exige que as versões sejam assinadas com a mesma chave (segredo `ANDROID_KEYSTORE_B64` do repositório, ver
+`android/build.sh`). O APK é só a porta de entrada: a tela vem do Syntra do PC, então ela acompanha as atualizações do
+PC. O app usa a biblioteca [ZXing](https://github.com/zxing/zxing) (Apache 2.0) para ler o QR code.
 
-O celular tem telas próprias (Início, Dispositivos, Fans, Jogos, Overlay, Otimização, Perfis, Controles e telas)
-com os mesmos três temas, e a aba **Tela do PC**, que mostra a janela do Syntra e recebe toque (clique), deslize
-(rolagem), segurar (botão direito ou arrastar), zoom com dois dedos e teclado. Por ela ficam disponíveis todas as
-funções do aplicativo. Só a janela do Syntra aparece: o restante do Windows (outros programas, instaladores, avisos
-do sistema) não é mostrado nem controlado.
+O celular tem telas de Início, Dispositivos, Jogos, Fans, Overlay, Otimização, Perfis, Controles e telas e Ajustes,
+com os mesmos três temas. Mostra os mesmos aparelhos do Início do PC; a luz só muda nos que o Syntra controla. Curvas
+das fans, Canvas, editor do LCD, DPI do mouse, calibração e criação de macros continuam só no PC.
 
-Segurança: desligado por padrão; só aceita a rede local; cada celular é pareado com um PIN de 6 dígitos; o
-"Controle total" pode ser desligado à parte; a porta (37900) é aberta no Firewall só para redes marcadas como
-**Privada**. A conexão é HTTP sem criptografia e o Syntra roda como administrador: use somente em uma rede sua.
+Segurança: desligado por padrão; só aceita a rede local; cada celular é pareado com um PIN de 6 dígitos; a porta
+(37900) é aberta no Firewall só para redes marcadas como particulares. A conexão é HTTP sem criptografia: use na sua
+rede de casa. Um celular pareado muda luzes e fans, limpa arquivos temporários e roda os macros já criados.
 
 ### Interface de linha de comando
 
