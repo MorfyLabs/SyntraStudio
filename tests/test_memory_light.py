@@ -75,6 +75,27 @@ def test_board_saves_only_modes_with_the_flag():
     assert mb.id in m.engine._jobs                         # mesmo com erro, a luz ao vivo volta
 
 
+def test_commander_modes_are_only_for_saving():
+    save = o.FLAG_MANUAL_SAVE
+    xt = o.ORGBController(
+        0, 3, "Corsair Commander Core XT", "Corsair", "", "", "", "HID: y", 0,
+        [DIRECT(), mode("Static", save | o.FLAG_HAS_MODE_SPECIFIC_COLOR, 1, o.COLORS_MODE_SPECIFIC),
+         mode("Rainbow Wave", save | o.FLAG_HAS_SPEED), mode("Random Color Pulse", save | o.FLAG_HAS_SPEED)],
+        [o.ORGBZone(f"P{i}", o.ZONE_LINEAR, 0, 34, 16) for i in range(7)], ["LED"] * 112, [RGB(0, 0, 0)] * 112)
+    b = FakeBackend(controllers_data=[xt])
+    m = Manager(Config(), openrgb_backend=b)
+    d = m.scan()[0]
+    assert d.hardware_effects() == []
+    assert [n for _k, n in memory_light.options(d.memory_effects())] == [
+        "Cor fixa", "Onda arco-íris", "Respiração (cores sorteadas)", "Apagado"]
+    assert memory_light.suggest(d.memory_effects(), "sw:breathing") == "mode3"
+    m.settings(d).colors = ["#102030"]
+    b.received.clear()
+    m.store_memory(d, "mode1")
+    assert [r.cmd for r in b.received[:2]] == ["mode", "save"]
+    assert b.calls("mode")[0].args[1].colors == [RGB(0x10, 0x20, 0x30)]
+
+
 def test_suggestions_follow_the_current_effect():
     _b, _m, ram, mb = setup()
     names = dict(memory_light.options(ram.memory_effects()))
@@ -103,17 +124,16 @@ def test_box_asks_before_writing(keyboard, monkeypatch):  # noqa: F811
     assert all(f["confirm"] for f in fields)
 
 
-def test_commander_says_it_is_not_supported(keyboard):  # noqa: F811
+def test_board_without_memory_says_so(keyboard):  # noqa: F811
     _qapp, win, kb, _io = keyboard
 
-    class Xt:
-        name = "Corsair Commander Core XT"
-        id = "xt"
+    class Board:
+        name, id, type_name = "MSI", "msi", "Placa-mãe"
 
         def memory_effects(self):
             return []
 
-    assert memory_box.available(Xt()) and memory_box.MemoryBox(win, Xt()).save is None
+    assert memory_box.available(Board()) and memory_box.MemoryBox(win, Board()).save is None
     assert not memory_box.available(kb)
 
 

@@ -44,7 +44,8 @@ PRISMA_API int          prisma_orgb_set_custom_mode(int index);
 /* Mesmo corpo do pacote UPDATEMODE: u32 tamanho | i32 modo | descrição do modo. */
 PRISMA_API int          prisma_orgb_update_mode(int index, uint32_t protocol, const uint8_t* data, uint32_t len);
 /* Espera o aparelho terminar o que está na fila e grava o modo ativo na memória dele (modos que gravam sozinhos só
-   esperam). -2: o modo ativo não pode ser gravado. */
+   esperam). -2: o modo ativo não pode ser gravado; -3: o aparelho não devolveu o que foi gravado
+   (só a Commander Core XT é relida). */
 PRISMA_API int          prisma_orgb_save_mode(int index);
 PRISMA_API int          prisma_orgb_resize_zone(int index, int zone, int size);
 

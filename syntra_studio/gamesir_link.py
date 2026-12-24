@@ -26,6 +26,7 @@ from .pad_learn import media_codes
 log = logging.getLogger(__name__)
 
 GAMESIR = 0x3537
+SEARCH = 4.0                    # sem controle no canal, procura de novo a cada tanto
 BEAT = .5                       # intervalo do "estou aqui"
 FRESH = 1.0                     # botões mais velhos que isso não valem
 BATTERY_FRESH = 600.0           # bateria mais velha que isso não é mais "agora"
@@ -69,7 +70,9 @@ def parse_vendor(payload: bytes, now: float = 0.0) -> Reading | None:
 
 
 def parse_hid(report: bytes, now: float = 0.0, pid: int = 0) -> Reading | None:
-    """Relatório HID 0x12 (modo PC)."""
+    """Relatório HID 0x12 (modo PC) ou 0x10 (modo 3537:1022: o mesmo quadro ``E0`` do modo Xbox, sem precisar pedir)."""
+    if len(report) >= 59 and report[0] == 0x10 and report[3:5] == b"\x3c\xe0":
+        return parse_vendor(report[4:], now)
     if len(report) < 62 or report[0] != 0x12 or not any(report[1:5]):
         return None
     at = 63 if pid in PIDS_8K else 61      # fora dos 8K, 62 e 63 são os gatilhos
@@ -400,8 +403,16 @@ class GamesirLink:
             windows = TriggerRumble()                 # o Windows.Gaming.Input tem bits próprios para as pás
             pads: set[int] = set()                    # aparelhos GIP da GameSir
             sequence, beat, turn = 0, 0.0, 0
+            again = time.monotonic() + SEARCH
             while not stop.is_set():
                 now = time.monotonic()
+                if now >= again:                          # trocar de modo (Xbox + Share) faz o controle voltar como outro USB
+                    again = now + SEARCH
+                    if not handles:
+                        handles = self._open_hid()
+                        self.opened = len(handles)
+                    if gip is not None and not pads:
+                        gip._ioctl(GIP_REENUMERATE)
                 if now - beat >= BEAT:
                     beat = now
                     sequence = sequence % 255 + 1

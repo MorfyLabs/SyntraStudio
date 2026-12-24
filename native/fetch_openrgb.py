@@ -48,7 +48,7 @@ PATCHES = [
     ),
     *COMMANDER_XT_PATCHES,
 ]
-PATCH_VERSION = "3"
+PATCH_VERSION = "4"
 
 DEST = Path(__file__).resolve().parent / "third_party" / "OpenRGB"
 STAMP = DEST / ".prisma-version"

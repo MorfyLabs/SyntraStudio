@@ -11,14 +11,21 @@ NAMES = {
     "wave 3": "Onda 3", "wave 4": "Onda 4", "color wave": "Onda de cor", "flashing": "Piscando",
     "double flash": "Piscada dupla", "random": "Aleatório", "visor": "Vaivém", "rain": "Chuva", "marquee": "Letreiro",
     "sequential": "Sequencial",
+    # Commander Core XT: cores sorteadas pela própria controladora
+    "spiral rainbow": "Arco-íris em espiral", "color warp": "Distorção de cores",
+    "random color shift": "Troca de cores (sorteadas)", "random color pulse": "Respiração (cores sorteadas)",
+    "random color wave": "Onda de cores (sorteadas)", "random arc": "Arco (cores sorteadas)",
+    "random heartbeat": "Batimento (cores sorteadas)", "random rain": "Chuva (cores sorteadas)",
+    "random sequential": "Sequencial (cores sorteadas)", "random strobing": "Piscando (cores sorteadas)",
+    "random visor": "Vaivém (cores sorteadas)",
 }
 _SOLID = ("custom", "static")
 # efeito do Syntra -> nomes que servem, do mais parecido para o menos
 _LIKE = {
-    "breathing": ("breathing", "color pulse"),
+    "breathing": ("breathing", "color pulse", "random color pulse"),
     "rainbow": ("rainbow wave", "wave", "rainbow", "color cycle", "spectrum cycle"),
     "spectrum": ("color cycle", "spectrum cycle", "rainbow", "rainbow wave"),
-    "color_wave": ("color wave", "wave"),
+    "color_wave": ("color wave", "wave", "random color wave"),
     "canvas": ("rainbow wave", "wave", "rainbow", "color cycle"),
 }
 

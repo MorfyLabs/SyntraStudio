@@ -13,14 +13,11 @@ from .widgets import Section, button, label
 if TYPE_CHECKING:
     from .app import MainWindow
 
-XT_NOTE = ("A Commander tem memória, mas o comando para gravar a luz nela não é público e o Syntra ainda não sabe "
-           "usá-lo. Por enquanto, as fans acendem com o que o iCUE deixou gravado até o Syntra abrir.")
+XT_NOTE = "Na Commander, a luz gravada é uma só para todas as fans e a entrada RGB."
 BOARD_NOTE = "O controlador desta placa-mãe não informou que aceita gravar a luz, então o Syntra não tenta."
 
 
 def _note(device) -> str:
-    if commander_xt.is_xt(device.name):
-        return XT_NOTE
     return BOARD_NOTE if getattr(device, "type_name", "") == "Placa-mãe" else ""
 
 
@@ -37,10 +34,13 @@ def store_request(win: "MainWindow", device, choice: str) -> tuple[str, str]:
 
 
 def store(win: "MainWindow", device, choice: str, finished=None) -> None:
-    """Grava em segundo plano; o aparelho não devolve o que guardou, então quem confere é a pessoa."""
+    """Grava em segundo plano; fora a Commander, o aparelho não devolve o que guardou: quem confere é a pessoa."""
     def done(_result, exc) -> None:
+        checked = commander_xt.is_xt(device.name)   # a única que o Syntra relê depois de gravar
         if exc is not None:
             win.toast(f"Não deu para gravar em {win.device_name(device)}: {exc}", "error")
+        elif checked:
+            win.toast(f"Gravado e conferido em {win.device_name(device)}. Aparece ao fechar o Syntra ou ligar o PC.", "ok")
         else:
             win.toast(f"Enviado para a memória de {win.device_name(device)}. Desligue e ligue o PC para conferir.")
         if finished is not None:
@@ -64,6 +64,8 @@ class MemoryBox(Section):
             return
         lay.addWidget(label("Fica guardada no aparelho e acende antes de o Syntra abrir. Usa as cores, a velocidade e o "
                             "brilho escolhidos nesta página.", "small", wrap=True))
+        if commander_xt.is_xt(device.name):
+            lay.addWidget(label(XT_NOTE, "small", wrap=True))
         row = QHBoxLayout()
         row.setSpacing(10)
         self.combo = QComboBox()

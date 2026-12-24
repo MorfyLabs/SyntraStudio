@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 
+#include "CorsairCommanderCoreController.h"
 #include "DetectionManager.h"
 #include "RGBController.h"
 #include "ResourceManager.h"
@@ -245,8 +246,9 @@ PRISMA_API int prisma_orgb_save_mode(int index)
     unsigned int flags = c->GetModeFlags(c->GetActiveMode());
     if(flags & MODE_FLAG_MANUAL_SAVE)
     {
+        syntra_save_result = 0;      /* quem relê o que gravou (Commander Core XT) diz se conferiu */
         c->SaveMode();
-        return 0;
+        return syntra_save_result;
     }
     return (flags & MODE_FLAG_AUTOMATIC_SAVE) ? 0 : -2;
 }

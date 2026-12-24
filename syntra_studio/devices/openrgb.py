@@ -392,7 +392,10 @@ class EmbeddedOpenRGB:
 
     def save_mode(self, index: int) -> None:
         # sem a trava: espera a fila deste aparelho, e os outros não podem parar enquanto isso
-        self._check(self._lib.prisma_orgb_save_mode(index), "gravar na memória")
+        rc = self._lib.prisma_orgb_save_mode(index)
+        if rc == -3:
+            raise RuntimeError("o aparelho não confirmou a gravação (a releitura veio diferente)")
+        self._check(rc, "gravar na memória")
 
     def resize_zone(self, index: int, zone_idx: int, size: int) -> None:
         with self._lock:
@@ -527,6 +530,10 @@ class OpenRGBDevice(ZoneOrder, Device):
 
     # -- modos do próprio dispositivo (via OpenRGB) ---------------------------
     def hardware_effects(self) -> list[HardwareEffect]:
+        # na Commander Core XT os modos além do direto só existem para gravar: escolher um não muda a luz ao vivo
+        return [] if commander_xt.is_xt(self.name) else self._mode_effects()
+
+    def _mode_effects(self) -> list[HardwareEffect]:
         out = []
         for i, m in enumerate(self.ctrl.modes):
             if m.name.lower() == "direct":
@@ -581,7 +588,7 @@ class OpenRGBDevice(ZoneOrder, Device):
 
     def memory_effects(self) -> list[HardwareEffect]:
         flags = FLAG_MANUAL_SAVE | FLAG_AUTOMATIC_SAVE
-        return [e for e in self.hardware_effects() if self.ctrl.modes[int(e.id.removeprefix("mode"))].flags & flags]
+        return [e for e in self._mode_effects() if self.ctrl.modes[int(e.id.removeprefix("mode"))].flags & flags]
 
     def store_memory(self, effect_id: str, colors: list[RGB], speed: int = 2, direction: int = 1, brightness: float = 1.0,
                      zone_colors: dict[int, RGB] | None = None) -> None:

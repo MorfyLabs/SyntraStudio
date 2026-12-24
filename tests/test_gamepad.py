@@ -417,3 +417,14 @@ def test_gamesir_diagnostics_separate_collections_and_report_ids():
         link._count(report, page)
     text = link.status()
     assert "0001 id 00 ×2: 00 10 20" in text and "FFF0 id 02 ×2: 02 01 | 02 02" in text
+
+
+def test_gamesir_native_hid_mode_streams_the_battery_in_report_10():
+    from syntra_studio.gamesir_link import parse_hid
+
+    r = bytearray(64)
+    r[0], r[3], r[4], r[32], r[33], r[57] = 0x10, 0x3C, 0xE0, 1, 87, 0x08
+    found = parse_hid(bytes(r), 1.0, 0x1022)
+    assert (found.battery, found.charging, found.buttons) == (87, True, {"l4"})
+    r[4] = 0x05                                            # resposta de configuração: não é o quadro de entrada
+    assert parse_hid(bytes(r), 1.0, 0x1022) is None

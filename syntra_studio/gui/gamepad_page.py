@@ -893,9 +893,9 @@ class GamepadPage(QWidget):
             self.mode_note.setVisible(self.link.silent)
             if self.link.silent and not self.mode_note.text():
                 self.mode_note.setText(
-                    "O controle está no modo PC, e nele não respondeu ao pedido de bateria. No modo Xbox o Syntra tem "
-                    "outro caminho para ler a bateria e as pás. Em alguns G7 Pro a troca é segurar Share + Menu, mas "
-                    "isso pode apagar os botões que você personalizou no perfil em uso.")
+                    "O controle está no modo PC, e nele não informa a bateria. Para trocar para o modo Xbox, segure os "
+                    "botões Xbox + Share por 3 segundos (instrução da GameSir) e deixe esta página aberta: a porcentagem "
+                    "aparece aqui. A mesma combinação volta ao modo PC.")
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now
             self._update_virtual_info()
