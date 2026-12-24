@@ -178,6 +178,7 @@ class Config:
     skipped_version: str = ""
     # LEDs por zona/porta de dispositivos configuráveis (portas da Nollie, headers ARGB)
     zone_sizes: dict[str, list[int]] = field(default_factory=dict)
+    xt_ports: int = 0       # versão das portas da Commander Core XT em zone_sizes (commander_xt.PORTS_VERSION)
     # OpenRGB embutido: reconhece os dispositivos que o OpenRGB suporta
     openrgb_enabled: bool = True
     devices: dict[str, DeviceSettings] = field(default_factory=dict)
@@ -262,6 +263,7 @@ class Config:
             check_updates=bool(raw.get("check_updates", True)),
             skipped_version=str(raw.get("skipped_version", "")),
             zone_sizes={**entries("nollie_led_counts", int_list), **entries("zone_sizes", int_list)},
+            xt_ports=1 if raw.get("xt_ports") == 1 else 0,
             openrgb_enabled=bool(raw.get("openrgb_enabled", True)),
             devices=entries("devices", device),
             global_settings=global_settings,

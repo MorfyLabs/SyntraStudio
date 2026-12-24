@@ -9,13 +9,14 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from .. import __version__, autostart, canvas_fx, elevation, updater
 from ..config import DeviceSettings
 from ..devices.base import Device
+from ..devices import commander_xt
 from .dialogs import NameDialog
 from . import art
 from .device_photos import photo_menu
@@ -380,6 +381,19 @@ class AllPage(QWidget):
 
 
 # ================================================================== Dispositivo
+def fan_type_combo(leds: int, name: str, chosen) -> QComboBox:
+    """Tipo de fan de uma porta da Commander Core XT; ``chosen`` recebe os LEDs do tipo escolhido pela pessoa."""
+    box = QComboBox()
+    for n, text in commander_xt.FAN_TYPES:
+        box.addItem(text, n)
+    box.setCurrentIndex(box.findData(commander_xt.port_size(leds)) if leds >= 0 else -1)
+    box.setAccessibleName(name)
+    box.setToolTip("O mesmo que escolher a série da ventoinha no iCUE. Fan comum com adaptador: LL; se não acender, "
+                   "tente 8 LEDs, HD ou QL")
+    box.activated.connect(lambda i: chosen(box.itemData(i)))
+    return box
+
+
 class ZoneRow(QFrame):
     """Uma saída do dispositivo (ex.: canal da Nollie): nome, tipo, LEDs, efeito próprio."""
 
@@ -458,7 +472,10 @@ class ZoneRow(QFrame):
         top.addWidget(self.name, 1)
         resizable = {z: (lo, hi) for z, lo, hi in d.resizable_zones()}
         self.spin = None
-        if zi in resizable:
+        if zi in resizable and commander_xt.is_xt(d.name) and zone.name != commander_xt.HEADER:
+            top.addWidget(fan_type_combo(zone.led_count, f"Tipo de fan da saída {zi + 1}",
+                                         lambda n: n != d.zones[zi].led_count and win.resize_zones(d, {zi: n})))
+        elif zi in resizable:
             lo, hi = resizable[zi]
             self.spin = Stepper(lo, hi, zone.led_count, "LEDs", f"Quantidade de LEDs da saída {zi + 1}")
             self.spin.setToolTip(f"Quantos LEDs estão ligados nesta saída ({lo} a {hi})")
@@ -818,6 +835,8 @@ class DevicePage(QWidget):
 
         self.zone_rows: list[ZoneRow] = []
         empty = [d.zones[zi].name for zi, _lo, _hi in d.resizable_zones() if zi < len(d.zones) and not d.zones[zi].led_count]
+        if commander_xt.is_xt(d.name):  # porta vazia ali é normal: a pessoa escolhe "Nada ligado"
+            empty = []
         if empty:  # a cor não chega a lugar nenhum até a pessoa informar os LEDs
             warn = label(f"⚠ {len(empty)} saída(s) com 0 LEDs ({', '.join(empty[:4])}{'…' if len(empty) > 4 else ''}). "
                          "Este dispositivo não informa sozinho quantos LEDs há em cada saída: preencha o número de LEDs "
@@ -825,6 +844,16 @@ class DevicePage(QWidget):
             lay.insertWidget(lay.indexOf(self.main), warn)
         if len(d.zones) > 1 or d.resizable_zones():
             zs, zl = section("Saídas", "Dê nome e tipo a cada saída (fan, bomba, fita…). Cada uma pode seguir o dispositivo ou ter efeito próprio.")
+            if commander_xt.is_xt(d.name):
+                ports = [i for i, z in enumerate(d.zones) if z.name != commander_xt.HEADER]
+                counts = {d.zones[i].led_count for i in ports}
+                line = QHBoxLayout()
+                line.addWidget(label("Tipo das fans em todas as portas", "small"), 1)
+                every = fan_type_combo(counts.pop() if len(counts) == 1 else -1, "Tipo das fans em todas as portas",
+                                       lambda n: win.resize_zones(d, {i: n for i in ports}))
+                every.setPlaceholderText("Vários tipos")
+                line.addWidget(every)
+                zl.addLayout(line)
             for zi in range(len(d.zones)):
                 if d.zones[zi].matrix and has_matrix and zi == 0:
                     continue

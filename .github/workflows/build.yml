@@ -90,7 +90,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: native/out
-          key: orgb-win64-rwdi-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
+          key: orgb-win64-rwdi-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py', 'native/patch_commander_xt.py') }}
 
       - name: Compilar núcleo do OpenRGB
         if: steps.orgb-cache.outputs.cache-hit != 'true'

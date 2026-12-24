@@ -9,7 +9,7 @@ from pathlib import Path
 from .color import BLACK, RGB, calibrate
 from .config import Config, DeviceSettings, config_dir
 from .devices import Device
-from .devices import openrgb
+from .devices import commander_xt, openrgb
 from .effects import EFFECTS_BY_ID, DeviceJob, EffectEngine
 from .layers import parse_layers
 
@@ -196,10 +196,11 @@ class Manager:
         for ctrl in ctrls:
             dev = openrgb.OpenRGBDevice(self.openrgb, ctrl)
             saved = self._saved_zones(dev)
-            if saved is None and ctrl.name == "Corsair Commander Core XT" and not any(z.leds_count for z in ctrl.zones):
-                # o núcleo começa com 0 LEDs em cada porta (nada acende) e põe a controladora no modo de 34 por
-                # porta de fan; a entrada "RGB Header" (0) fica para a pessoa, porque depende do que está plugado
-                saved = [0] + [34] * (len(ctrl.zones) - 1)
+            if commander_xt.is_xt(ctrl.name):
+                saved = commander_xt.sizes(saved, len(ctrl.zones),
+                                           self.config.xt_ports >= commander_xt.PORTS_VERSION)
+                self.config.zone_sizes[dev.id] = list(saved)
+                self.config.xt_ports = commander_xt.PORTS_VERSION
             if saved and dev.resizable_zones():
                 try:
                     dev.resize_zones({i: n for i, n in enumerate(saved) if i < len(ctrl.zones)})
@@ -326,6 +327,8 @@ class Manager:
 
     def resize_zones(self, device: Device, sizes: dict[int, int]) -> None:
         self.engine.set_job(device, None)
+        if commander_xt.is_xt(device.name):
+            sizes = {i: n if i == 0 else commander_xt.port_size(n) for i, n in sizes.items()}
         device.resize_zones(sizes)
         if isinstance(device, openrgb.OpenRGBDevice):
             self.config.zone_sizes[device.id] = [z.leds_count for z in device.ctrl.zones]

@@ -2646,12 +2646,12 @@ def test_late_game_cover_after_the_page_is_gone(qapp, window, monkeypatch):
 
 
 def test_controller_with_empty_ports_still_shows_as_a_light(qapp, window):
-    """Commander Core XT começa com 0 LEDs em todas as saídas: aparece mesmo assim, com o aviso para informar os LEDs."""
+    """Controladora com 0 LEDs em todas as saídas aparece mesmo assim, com o aviso para informar os LEDs."""
     from syntra_studio.devices import openrgb as o
     from tests.test_openrgb import FakeBackend as Backend, mode
 
     zones = [o.ORGBZone(f"Port {i + 1}", o.ZONE_LINEAR, 0, 204, 0, None) for i in range(6)]
-    ctrl = o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
+    ctrl = o.ORGBController(0, 5, "Controladora ARGB", "Corsair", "", "1", "XT1", "HID: x", 0,
                             [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
     backend = Backend(controllers_data=[ctrl])
     backend.start()
@@ -2667,24 +2667,48 @@ def test_controller_with_empty_ports_still_shows_as_a_light(qapp, window):
     assert "0 LEDs" in texts
 
 
-def test_commander_core_xt_fan_ports_start_lit(qapp, window):
+def test_commander_core_xt_fan_type_per_port(qapp, window):
+    from PySide6.QtWidgets import QComboBox
+
     from syntra_studio.devices import openrgb as o
     from tests.test_openrgb import FakeBackend as Backend, mode
 
-    zones = [o.ORGBZone("Corsair RGB Header", o.ZONE_LINEAR, 0, 204, 0, None)]
-    zones += [o.ORGBZone(f"Corsair Fan Header {i + 1}", o.ZONE_LINEAR, 0, 34, 0, None) for i in range(6)]
-    ctrl = o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
-                            [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
-    backend = Backend(controllers_data=[ctrl])
-    backend.start()
+    def ctrl():
+        zones = [o.ORGBZone("Corsair RGB Header", o.ZONE_LINEAR, 0, 204, 0, None)]
+        zones += [o.ORGBZone(f"Corsair Fan Header {i + 1}", o.ZONE_LINEAR, 0, 34, 0, None) for i in range(6)]
+        return o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
+                                [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
+
     m = window.manager
-    old, m.openrgb = m.openrgb, backend
+    old = m.openrgb
+
+    def build():
+        m.openrgb = Backend(controllers_data=[ctrl()])
+        m.openrgb.start()
+        return m.build_devices([m.openrgb.controller(0)])[0]
+
+    def leds(d):
+        return [z.leds_count for z in d.ctrl.zones]
+
     try:
-        dev = m.build_devices([backend.controller(0)])[0]
-        assert [z.leds_count for z in dev.ctrl.zones] == [0] + [34] * 6
-        m.config.zone_sizes[dev.id] = [16] + [0] * 6     # o que a pessoa escolheu continua valendo
-        dev = m.build_devices([ctrl])[0]
-        assert dev.ctrl.zones[0].leds_count == 16
+        dev = build()
+        assert leds(dev) == [0] + [16] * 6                      # LL, como no iCUE dele
+        m.config.zone_sizes[dev.id], m.config.xt_ports = [20] + [34] * 6, 0
+        dev = build()                                           # números de antes da escolha de tipo: recomeça em LL
+        assert leds(dev) == [20] + [16] * 6
+        m.resize_zones(dev, {1: 34, 2: 9, 3: 0})                # 9 não é um tipo: vai para o que comporta
+        assert leds(build()) == [20, 34, 10, 0, 16, 16, 16]     # a escolha continua depois de reabrir
+
+        m.devices = [*m.devices, dev]
+        window.devices = m.devices
+        window.go(f"dev:{dev.id}")
+        qapp.processEvents()
+        boxes = {b.accessibleName(): b for b in window.device_page.findChildren(QComboBox)}
+        every = boxes["Tipo das fans em todas as portas"]
+        assert every.currentIndex() == -1 and boxes["Tipo de fan da saída 2"].currentData() == 34
+        every.activated.emit(every.findData(8))
+        assert _wait(qapp, lambda: leds(dev)[1:] == [8] * 6)
+        assert leds(dev)[0] == 20
     finally:
         m.openrgb = old
 
