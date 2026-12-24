@@ -1,4 +1,5 @@
 import threading
+import time
 import zlib
 
 from syntra_studio import gamepad as gp
@@ -284,7 +285,7 @@ def test_xinput_battery_level_only_counts_for_a_known_battery():
 
 
 def test_probe_journal_logs_only_changes_and_stops_at_the_limit():
-    from syntra_studio.pad_probe import Journal
+    from syntra_studio.gamesir_link import Journal
 
     j = Journal(limit=3)
     assert j.note("a", b"\x01", 0.0)
@@ -345,3 +346,43 @@ def test_trigger_rumble_is_harmless_without_a_controller():
     worker.start()                                         # o COM não pode mudar a thread do Qt
     worker.join(10)
     assert found == [0]
+
+
+def test_gamesir_vendor_frames_give_paddles_and_battery():
+    from syntra_studio import gamesir_link as gs
+
+    body = bytearray(60)
+    body[0], body[28], body[29], body[53], body[54] = 0xE0, 1, 96, 0x02 | 0x08 | 0x20, 0x02
+    found = gs.parse_vendor(bytes(body))
+    assert found.buttons == {"share", "l4", "m", "r5"} and found.battery == 96 and found.charging
+    body[29] = 0
+    assert gs.parse_vendor(bytes(body)).battery is None                      # sem valor não vira 0%
+    assert gs.parse_vendor(b"\x0a" + bytes(59)) is None and gs.parse_vendor(b"\xe0") is None
+
+    report = bytearray(64)
+    report[0], report[35], report[36], report[60], report[63] = 0x12, 0, 87, 0x10, 0x01
+    found = gs.parse_hid(bytes(report))
+    assert found.buttons == {"r4", "l5"} and found.battery == 87 and not found.charging
+    assert gs.parse_hid(b"\x01" + bytes(63)) is None
+
+    message = gs.gip_message(7, gs.GIP_VENDOR_OUT, 3, b"\xf2\x00")
+    assert len(message) == 22 and message[8] == 0x0F and message[10] == 3 and message[12] == 2
+    assert gs.parse_gip(message) == (7, 0x0F, b"\xf2\x00") and gs.parse_gip(b"123") is None
+
+
+def test_gamesir_reading_joins_the_xinput_state():
+    from syntra_studio import gamesir_link as gs
+
+    service = GamepadService(lambda _id: {})
+    pad = Pad("xbox:0", "GameSir-G7 Pro", "xbox", "XInput")
+    service.gamesir.reading = gs.Reading(frozenset({"l4"}), 93, False, time.monotonic())
+    state = gp.PadState(buttons={"south"})
+    service._gamesir(pad, state)
+    assert state.buttons == {"south", "l4"} and state.battery == 93
+    service.gamesir.reading = gs.Reading(frozenset({"l4"}), 93, False, time.monotonic() - 5)
+    state = gp.PadState()
+    service._gamesir(pad, state)
+    assert not state.buttons and state.battery == 93                         # botão velho cai, bateria fica
+    other = gp.PadState()
+    service._gamesir(Pad("xbox:1", "Controle Xbox", "xbox", "XInput"), other)
+    assert other.battery is None

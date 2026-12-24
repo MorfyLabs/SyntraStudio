@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import gamepad as gp
+from .gamesir_link import GamesirLink
 from .pad_vibe import VibeMixer
 from .trigger_rumble import TriggerRumble
 
@@ -180,6 +181,7 @@ class GamepadService:
         self._vibe_sent: dict[str, tuple[int, int, int, int]] = {}
         self._triggers = TriggerRumble()
         self._trigger_primed = False
+        self.gamesir = GamesirLink()               # ligado só com a página do controle aberta
         self._vibe_retry: dict[str, float] = {}
         self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
@@ -221,6 +223,7 @@ class GamepadService:
             self._thread.join(timeout=1.5)
             self._thread = None
         self._stop_vibration()
+        self.gamesir.stop()
         if self.vpads is not None:
             try:
                 self.vpads.close()
@@ -497,9 +500,21 @@ class GamepadService:
             else:
                 s.battery, s.charging = pad.state.battery, pad.state.charging
             pad.state = s
+            self._gamesir(pad, pad.state)
             pad.updated = time.monotonic()
             self._feed_virtual(pad)
             self._vibe(pad, slot)
+
+    def _gamesir(self, pad: Pad, state) -> None:
+        """Junta à leitura do XInput o que só o canal da GameSir traz (pás, M, Share, bateria em %)."""
+        if not (pad.vid == 0x3537 or "gamesir" in pad.name.lower()):
+            return
+        found = self.gamesir.current(time.monotonic())
+        if found is None:
+            return
+        state.buttons |= found.buttons
+        if found.battery is not None:
+            state.battery, state.charging = found.battery, found.charging
 
     def _vibe(self, pad: Pad, slot: int) -> None:
         """Vibração marcada na página (LT/RT e efeitos por botão). Só escreve quando o valor muda."""

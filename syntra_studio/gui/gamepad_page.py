@@ -10,7 +10,6 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWid
 
 from .. import gamepad as gp
 from .. import pad_vibe
-from ..pad_probe import PadProbe
 from .battery import BatteryGauge
 from .vibe_card import MotorIcon, VibeCard, Wave
 from .pad_view import MotionView, PadView, photo_model
@@ -131,8 +130,8 @@ class GamepadPage(QWidget):
 
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
         real = pad is not None and photo_model(pad) is not None
-        hint = ("Os botões acendem na foto de frente, inclusive LB e RB; LT e RT na de costas. L4, R4, L5, R5, o M "
-                "e o Share ainda não são identificados." if real else
+        hint = ("Os botões acendem na foto de frente, inclusive LB e RB; LT e RT na de costas. L4, R4, L5, R5, M, "
+                "Share e a porcentagem da bateria vêm do canal próprio da GameSir, com esta página em foco." if real else
                 "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram quanto estão "
                 "apertados/inclinados.")
         stage, sl = section("Ao vivo", hint)
@@ -142,7 +141,7 @@ class GamepadPage(QWidget):
         self.view = PadView()
         self.view.setMinimumHeight(350 if real else 430)
         sl.addWidget(self.view, 1)
-        self.probe = PadProbe() if real else None
+        self.link = win.gamepads.gamesir if real else None
         self.pressed = label("Nenhum botão apertado", "muted")
         self.pressed.setAlignment(Qt.AlignHCenter)
         sl.addWidget(self.pressed)
@@ -849,13 +848,13 @@ class GamepadPage(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        if self.probe is not None:
-            self.probe.start()
+        if self.link is not None:
+            self.link.start()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
-        if self.probe is not None:
-            self.probe.stop()
+        if self.link is not None:
+            self.link.stop()
 
     def set_theme(self, p) -> None:
         self.view.set_theme(p)

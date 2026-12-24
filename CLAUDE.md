@@ -55,6 +55,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **Controle Xbox/GameSir, vibração marcável** (24/12/2026, pedido do usuário; **não testada no controle**): cartões (`gui/vibe_card.py`) na aba Vibração: gatilhos conforme LT/RT, lados conforme LT/RT (**cruzado de propósito**: LT vibra o lado direito, RT o esquerdo, como ele pediu) e um efeito por botão (`pad_vibe.VibeMixer`, rodando na leitura do XInput, `devices[id].pad.vibe`; só escreve quando muda). Os motores dos gatilhos só pelo Windows.Gaming.Input (`trigger_rumble.py`, vtables por ctypes conferidas no IDL do Wine); o XInput não os alcança. Não se sabe se o Windows lista o G7 Pro ali nem se funciona com o Syntra em segundo plano (o registro anota "vibração dos gatilhos: N controle(s) aceitaram"). No G7 Pro a bateria é desenhada em cima das duas fotos, centralizada, porcentagem embaixo do símbolo.
 
+- **GameSir, pás/M/Share/bateria** (24/12/2026; **não testado no controle**): o XInput não traz (no teste do usuário: sem L4/R4/L5/R5 e "Sem leitura"). `gamesir_link.py` lê o canal próprio enquanto a página do controle está aberta: modo Xbox pela interface `\\.\XboxGIP` (comando 0x10, quadro `E0`; só com a janela em foco) e modo PC pelo HID `FFF0`, relatório 0x12; manda só o "estou aqui" `0F F2 00`. Formatos de `broroeror/gamesir-linux-tools` e `battery-hub` (MIT). A bateria lida fica guardada ao sair da página. O registro anota coleções, aparelhos GIP e quadros crus.
+
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).
