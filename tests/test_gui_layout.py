@@ -57,9 +57,10 @@ def test_toast_breaks_long_text(qapp, window):  # noqa: F811
     window.show()
     window.resize(900, 600)
     toast: Toast = window.toast_box
-    window.toast("C:\\" + "x" * 300)
-    _wait(qapp, lambda: False, 50)
-    assert toast.minimumSizeHint().width() <= toast.width()
+    for letter in "xW":  # W: a letra mais larga, para não depender da fonte do PC
+        window.toast("C:\\" + letter * 300)
+        _wait(qapp, lambda: False, 50)
+        assert toast.minimumSizeHint().width() <= toast.width()
 
 
 def test_pages_fit_the_default_window_width(qapp, window, monkeypatch):  # noqa: F811

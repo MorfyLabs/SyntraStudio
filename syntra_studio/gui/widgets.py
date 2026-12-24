@@ -1053,7 +1053,7 @@ class SegmentedTabs(QWidget, ThemedWidget):
         g.end()
 
 
-def _breakable(text: str, size: int = 28) -> str:
+def _breakable(text: str, size: int = 22) -> str:
     """Caminhos e outros textos sem espaço ganham pontos de quebra invisíveis (o QLabel não quebra palavra)."""
     def split(m) -> str:
         parts = re.split(r"(?<=[\\/_.\-])", m.group(0))
