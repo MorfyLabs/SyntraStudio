@@ -142,7 +142,8 @@ def dump(t: Transport, ranges=DEFAULT_RANGES, timeout_ms: int = 300, progress: C
             if rep.cmd != mp.CMD_READ:
                 continue
             p = rep.payload
-            if len(p) < 5 or p[2] << 8 | p[3] != addr or p[4] != length:   # resposta de outro bloco
+            # descarta só o que tem cara de eco de OUTRO bloco (tamanho de leitura válido e endereço baixo)
+            if len(p) > 4 and 1 <= p[4] <= mp.READ_CHUNK and p[2] == 0 and (p[3], p[4]) != (addr, length):
                 continue
             out.raw[addr] = rep.payload
             data = mp.parse_read_reply(rep, length)
