@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import functools
 import json
 import re
 import logging
@@ -123,15 +124,49 @@ class _ProcessEntry(ctypes.Structure):
                 ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
 
 
-def scan_processes() -> set[str]:
-    """Lê a lista de processos do Windows agora. Pode levar vários segundos com o sistema ocupado: só em thread de fundo."""
-    if sys.platform != "win32":
-        return set()
+@functools.lru_cache(maxsize=1)
+def _kernel():
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k.Process32First.argtypes = k.Process32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.K32EnumProcesses.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    k.K32EnumProcesses.restype = wintypes.BOOL
+    return k
+
+
+FULL_SCAN_S = 30.0  # releitura completa mesmo sem mudança (número de processo reaproveitado)
+_last_scan: tuple[bytes, float, set[str]] = (b"", 0.0, set())
+
+
+def _process_ids() -> bytes:
+    """Os números dos processos abertos: 0,03 ms, contra 5 ms da lista com os nomes."""
+    ids, used = (wintypes.DWORD * 8192)(), wintypes.DWORD()
+    if not _kernel().K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used)):
+        return b""
+    return ctypes.string_at(ids, used.value)
+
+
+def scan_processes() -> set[str]:
+    """Nomes dos processos abertos agora. Pode levar vários segundos com o sistema ocupado: só em thread de fundo.
+
+    A lista completa só é lida quando algum programa abriu ou fechou desde a última vez.
+    """
+    global _last_scan
+    if sys.platform != "win32":
+        return set()
+    ids, now = _process_ids(), time.monotonic()
+    before, at, names = _last_scan
+    if ids and ids == before and names and now - at < FULL_SCAN_S:
+        return set(names)
+    names = _scan_names()
+    _last_scan = (ids, now, names)
+    return set(names)
+
+
+def _scan_names() -> set[str]:
+    k = _kernel()
     snap = k.CreateToolhelp32Snapshot(0x2, 0)
     if not snap or snap == wintypes.HANDLE(-1).value:
         return set()
@@ -151,6 +186,17 @@ def scan_processes() -> set[str]:
 _proc_lock = threading.Lock()
 _proc_cache: dict = {"procs": set(), "at": 0.0, "busy": False}
 _proc_first = threading.Event()
+
+
+_proc_wake = threading.Event()
+_proc_thread: threading.Thread | None = None
+
+
+def _process_loop() -> None:
+    while True:
+        _proc_wake.wait()
+        _proc_wake.clear()
+        _refresh_processes()
 
 
 def _refresh_processes() -> None:
@@ -175,6 +221,7 @@ def running_processes(max_age: float = 2.0) -> set[str]:
     """
     if sys.platform != "win32":
         return set()
+    global _proc_thread
     with _proc_lock:
         stale = time.monotonic() - _proc_cache["at"] > max_age
         start = stale and not _proc_cache["busy"]
@@ -182,7 +229,10 @@ def running_processes(max_age: float = 2.0) -> set[str]:
             _proc_cache["busy"] = True
         procs = set(_proc_cache["procs"])
     if start:
-        threading.Thread(target=_refresh_processes, name="processos", daemon=True).start()
+        if _proc_thread is None or not _proc_thread.is_alive():
+            _proc_thread = threading.Thread(target=_process_loop, name="processos", daemon=True)
+            _proc_thread.start()
+        _proc_wake.set()
     if not _proc_first.is_set() and not _proc_cache.get("waited"):
         _proc_cache["waited"] = True  # só a primeira chamada espera (um instante); depois, nunca
         _proc_first.wait(0.25)

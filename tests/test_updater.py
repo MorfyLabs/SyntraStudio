@@ -55,13 +55,13 @@ def test_rate_limited_api_falls_back_to_the_release_redirect(monkeypatch):
     class FakeOpener:
         def open(self, req, timeout=0):
             assert req.full_url == updater.RELEASES_PAGE
-            raise _http_error(req.full_url, 302, {"Location": "https://github.com/Morfy3D/SyntraStudio/releases/tag/v9.9.9"})
+            raise _http_error(req.full_url, 302, {"Location": "https://github.com/MorfyLabs/SyntraStudio/releases/tag/v9.9.9"})
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *a: FakeOpener())
     rel = updater.fetch_latest()
     assert rel.version == "9.9.9" and rel.asset_name == "SyntraStudio-Setup-9.9.9.exe"
-    assert rel.asset_url == "https://github.com/Morfy3D/SyntraStudio/releases/download/v9.9.9/SyntraStudio-Setup-9.9.9.exe"
+    assert rel.asset_url == "https://github.com/MorfyLabs/SyntraStudio/releases/download/v9.9.9/SyntraStudio-Setup-9.9.9.exe"
     assert updater.check_for_update() is not None                      # 9.9.9 é mais nova que a instalada
 
 

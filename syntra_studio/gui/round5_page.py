@@ -24,13 +24,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QMovie, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QImageReader, QMovie, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
     QFontComboBox, QFrame, QGridLayout, QHBoxLayout, QListView, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QRadioButton, QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTabWidget, QToolButton,
-    QLineEdit, QColorDialog, QVBoxLayout, QWidget,
+    QLineEdit, QVBoxLayout, QWidget,
 )
 
 from . import dialogs
@@ -48,7 +48,8 @@ from .lcd.library_grid import (
 )
 from .lcd.stage import AspectStage, FlowLayout
 from .pages import page_base, section
-from .widgets import ToggleSwitch, button, label, repolish
+from .smooth_buttons import SoftToolButton
+from .widgets import SegmentedTabs, pick_color, ToggleSwitch, button, label, repolish
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -82,7 +83,7 @@ class Round5Page(QWidget):
         self._video_problem = ""
 
         page, lay = page_base(
-            label("ROUND5 Zephyro", "h1"),
+            label("ROUND5 Zephyro", "devTitle"),
             "Painel LCD · mídia, monitoramento e personalização",
         )
         outer = QVBoxLayout(self)
@@ -98,9 +99,7 @@ class Round5Page(QWidget):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("r5Tabs")
         self.tabs.setDocumentMode(True)
-        self.tabs.tabBar().setExpanding(False)
-        self.tabs.tabBar().setDrawBase(False)
-        self.tabs.tabBar().setCursor(Qt.PointingHandCursor)
+        self.tabs.tabBar().hide()  # quem aparece são as abas do app (``tab_bar``)
         self.display_tab = QWidget()
         self.library_tab = QWidget()
         self.monitor_tab = QWidget()
@@ -111,11 +110,15 @@ class Round5Page(QWidget):
         self._build_monitor_tab()
         self._build_layout_tab()
         self._build_themes_tab()
-        self.tabs.addTab(self.display_tab, "Tela")
-        self.tabs.addTab(self.themes_tab, "Perfis")
-        self.tabs.addTab(self.layout_tab, "Editor")
-        self.tabs.addTab(self.library_tab, "Biblioteca")
-        self.tabs.addTab(self.monitor_tab, "Monitoramento")
+        named = ((self.display_tab, "Tela", "monitor"), (self.themes_tab, "Perfis", "profiles"),
+                 (self.layout_tab, "Editor", "palette"), (self.library_tab, "Biblioteca", "image"),
+                 (self.monitor_tab, "Monitoramento", "pulse"))
+        for tab, name, _icon in named:
+            self.tabs.addTab(tab, name)
+        self.tab_bar = SegmentedTabs([(str(i), name, icon) for i, (_t, name, icon) in enumerate(named)], "0")
+        self.tab_bar.changed.connect(lambda key: self.tabs.setCurrentIndex(int(key)))
+        self.tabs.currentChanged.connect(lambda i: self.tab_bar.set_value(str(i)))
+        lay.addWidget(self.tab_bar, 0, Qt.AlignLeft)
         lay.addWidget(self.tabs, 1)
         lay.addStretch(0)
 
@@ -703,7 +706,7 @@ class Round5Page(QWidget):
         grid.setSpacing(8)
         self.element_btns: dict[str, QToolButton] = {}
         for i, (key, name, glyph) in enumerate(model.ELEMENTS):
-            b = QToolButton()
+            b = SoftToolButton()
             b.setObjectName("r5Tool")
             b.setText(f"{glyph}  {name}")
             b.setToolButtonStyle(Qt.ToolButtonTextOnly)
@@ -1250,13 +1253,15 @@ class Round5Page(QWidget):
         selected = self._editing_item()
         if selected is None:
             return
-        current = QColor(str(selected.spec.get(key) or "#FFFFFF"))
-        color = QColorDialog.getColor(current, self, title)
-        if not color.isValid():
-            return
-        selected.spec[key] = color.name()
-        self.canvas.restyle(selected)
-        self._load_layout_props(selected)
+
+        def picked(color: str) -> None:
+            if self._editing_item() is not selected:
+                return  # o elemento foi trocado ou apagado
+            selected.spec[key] = color
+            self.canvas.restyle(selected)
+            self._load_layout_props(selected)
+
+        pick_color(self.win, self, QColor(str(selected.spec.get(key) or "#FFFFFF")).name(), picked, at=QCursor.pos())
 
     # -- mídia do elemento e plano de fundo ------------------------------------------------
     def _pick_library_media(self, title: str, kinds: tuple = ("image", "gif"), multi: bool = False):
@@ -1268,7 +1273,7 @@ class Round5Page(QWidget):
             dialogs.information(self, title, "A Biblioteca não tem mídias desse tipo. Adicione na aba Biblioteca.")
             return None
         dialog = _PickDialog(self, paths)
-        dialog.setWindowTitle(title)
+        dialog.title.setText(title)
         if not multi:
             dialog.list.setSelectionMode(QAbstractItemView.SingleSelection)
         if not dialog.exec():
@@ -1382,9 +1387,7 @@ class Round5Page(QWidget):
             self.bg_list.item(row).setText(self._bg_caption(self._editor_bgs[row]))
 
     def _choose_bg_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self.canvas.bg_color), self, "Cor da tela")
-        if color.isValid():
-            self._set_bg_color(color.name())
+        pick_color(self.win, self.bg_color_btn, QColor(self.canvas.bg_color).name(), self._set_bg_color)
 
     def _set_bg_color(self, color: str) -> None:
         self.canvas.bg_color = color

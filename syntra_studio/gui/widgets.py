@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QBoxLayout, 
     QAbstractButton, QButtonGroup, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLayout, QLineEdit,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QBoxLayout,
 from ..color import RGB
 from ..devices.base import Zone
 from . import art, glass
+from .smooth_buttons import SoftButton
 from .theme import SYNTRA, Palette
 
 # ===================================================================== ícones
@@ -532,7 +533,7 @@ def label(text: str = "", role: str | None = None, wrap: bool = False) -> QLabel
 
 def button(text: str = "", role: str | None = None, tip: str | None = None, icon: QIcon | None = None,
            size: int = 32) -> QPushButton:
-    b = QPushButton(text)
+    b = SoftButton(text)
     if role:
         b.setObjectName(role)
     if not text and role in (None, "icon"):
@@ -936,21 +937,21 @@ class _Segment(QAbstractButton, ThemedWidget):
         super().__init__()
         self.setText(text)
         self.icon_name = icon
+        self.show_icon = True
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text)
         self.setFixedHeight(height)
 
-    def sizeHint(self) -> QSize:
+    def natural_width(self, icon: bool) -> int:
         f = QFont(self.font())
         f.setPixelSize(14)
         f.setWeight(QFont.DemiBold)
-        w = QFontMetrics(f).horizontalAdvance(self.text()) + (30 if self.icon_name else 0) + 40
-        return QSize(w, self.height())
+        return QFontMetrics(f).horizontalAdvance(self.text()) + (28 + 34 if icon and self.icon_name else 28)
 
-    def minimumSizeHint(self) -> QSize:
-        return QSize(self.sizeHint().width() - 22, self.height())
+    def sizeHint(self) -> QSize:
+        return QSize(self.natural_width(True), self.height())
 
     def paintEvent(self, _ev) -> None:
         p = self.palette_
@@ -973,9 +974,10 @@ class _Segment(QAbstractButton, ThemedWidget):
         g.setFont(f)
         color = "#FFFFFF" if on else p.text
         text_w = g.fontMetrics().horizontalAdvance(self.text())
-        total = text_w + (28 if self.icon_name else 0)
+        icon = self.icon_name if self.show_icon else ""
+        total = text_w + (28 if icon else 0)
         x = r.center().x() - total / 2
-        if self.icon_name:
+        if icon:
             g.drawPixmap(QPointF(x, r.center().y() - 9), icon_pixmap(self.icon_name, color, 18))
             x += 28
         g.setPen(QColor(color))
@@ -984,26 +986,29 @@ class _Segment(QAbstractButton, ThemedWidget):
 
 
 class SegmentedTabs(QWidget, ThemedWidget):
-    """Abas em pílula dentro de uma barra de vidro; a escolhida fica roxa e acesa."""
+    """As abas do app: segmentos numa barra; o escolhido fica preenchido. Um estilo só, em todas as telas.
+
+    Quando falta largura, primeiro somem os ícones; se ainda não couber, as abas descem para outra linha.
+    """
 
     changed = Signal(str)
+    EDGE = 4
 
     def __init__(self, options: list[tuple[str, str, str]], value: str, height: int = 46) -> None:
         super().__init__()
         self.setObjectName("clear")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 0, 4, 0)
-        lay.setSpacing(0)
+        self.row_height = height
         self.group = QButtonGroup(self)
         self.buttons: dict[str, _Segment] = {}
         for key, text, icon in options:
             b = _Segment(text, icon, height)
+            b.setParent(self)
             b.clicked.connect(lambda _=False, k=key: self._pick(k))
             self.group.addButton(b)
-            lay.addWidget(b, 1)
             self.buttons[key] = b
         self.setFixedHeight(height)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self._used = 0
         self.value = ""
         self.set_value(value)
 
@@ -1016,15 +1021,39 @@ class SegmentedTabs(QWidget, ThemedWidget):
         if value in self.buttons:
             self.buttons[value].setChecked(True)
 
+    def _row(self, icons: bool) -> int:
+        return sum(b.natural_width(icons) for b in self.buttons.values()) + 2 * self.EDGE
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self._row(True), self.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        widest = max((b.natural_width(False) for b in self.buttons.values()), default=0)
+        return QSize(widest + 2 * self.EDGE, self.row_height)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        icons = self._row(True) <= self.width()
+        x, row, step = self.EDGE, 0, self.row_height - 2 * self.EDGE
+        for b in self.buttons.values():
+            w = b.natural_width(icons)
+            if x > self.EDGE and x + w > self.width() - self.EDGE:
+                x, row = self.EDGE, row + 1
+            b.show_icon = icons
+            b.setGeometry(x, row * step, w, self.row_height)
+            x += w
+        self._used = self.width() if row else x + self.EDGE
+        self.setFixedHeight(row * step + self.row_height)
+
     def paintEvent(self, _ev) -> None:
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        r = QRectF(0, 0, min(self.width(), self._used), self.height()).adjusted(1, 1, -1, -1)
         glass.panel(g, r, self.palette_, 14, strength=.75)
         g.end()
 
 
-def _breakable(text: str, size: int = 28) -> str:
+def _breakable(text: str, size: int = 22) -> str:
     """Caminhos e outros textos sem espaço ganham pontos de quebra invisíveis (o QLabel não quebra palavra)."""
     def split(m) -> str:
         parts = re.split(r"(?<=[\\/_.\-])", m.group(0))
@@ -1039,7 +1068,7 @@ class Toast(QLabel):
         super().__init__(parent)
         self.setObjectName("toast")
         self.setWordWrap(True)
-        self.setAlignment(Qt.AlignCenter)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAccessibleName("Notificação")
         self.hide()
@@ -1058,8 +1087,9 @@ class Toast(QLabel):
         repolish(self)
         text = _breakable(text)
         self.setText(text)
-        limit = min(560, self.parentWidget().width() - 48)
-        self.setFixedWidth(max(120, min(limit, self.fontMetrics().horizontalAdvance(text) + 64)))  # uma linha, se couber
+        limit = min(420, self.parentWidget().width() - 48)
+        longest = max(self.fontMetrics().horizontalAdvance(line) for line in text.split("\n"))
+        self.setFixedWidth(max(140, min(limit, longest + 70)))  # uma linha, se couber
         self.adjustSize()
         self.place()
         self.raise_()
@@ -1075,7 +1105,22 @@ class Toast(QLabel):
 
     def place(self) -> None:
         pw = self.parentWidget()
-        self.move((pw.width() - self.width()) // 2, pw.height() - self.height() - 150)
+        self.move(pw.width() - self.width() - 24, pw.height() - self.height() - 24)
+
+    def paintEvent(self, ev) -> None:  # noqa: N802
+        super().paintEvent(ev)
+        p, kind = glass.current, self.property("kind")
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        mid = self.height() / 2
+        if kind in ("error", "ok"):
+            color = p.error if kind == "error" else p.ok
+            g.drawPixmap(QPointF(15, mid - 9), icon_pixmap("alert" if kind == "error" else "check", color, 18))
+        else:
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(p.accent))
+            g.drawEllipse(QPointF(24, mid), 4.5, 4.5)
+        g.end()
 
     def _fade_out(self) -> None:
         if not self.animate:
@@ -1328,7 +1373,32 @@ class ColorPopup(QFrame, ThemedWidget):
             self.hex.setToolTip("Use seis dígitos hexadecimais, por exemplo #A98BFF")
 
 
-class ColorButton(QPushButton):
+def open_color_popup(anchor: QWidget, color: str, recent: list[str], palette: Palette,
+                     at: QPoint | None = None) -> ColorPopup:
+    """Abre a janelinha de cor logo abaixo de ``anchor`` (ou em ``at``, na tela), sem sair do monitor."""
+    pop = ColorPopup(anchor.window(), color, recent, palette)
+    pop.setAttribute(Qt.WA_DeleteOnClose, True)
+    pop.adjustSize()
+    pos = at or anchor.mapToGlobal(QPoint(0, anchor.height() + 6))
+    screen = anchor.screen().availableGeometry()
+    if pos.y() + pop.height() > screen.bottom():
+        pos = QPoint(pos.x(), pos.y() - pop.height() - 6) if at else anchor.mapToGlobal(QPoint(0, -pop.height() - 6))
+    pos.setX(max(screen.left() + 8, min(pos.x(), screen.right() - pop.width() - 8)))
+    pos.setY(max(screen.top() + 8, pos.y()))
+    pop.move(pos)
+    pop.show()
+    pop.sv.setFocus()
+    return pop
+
+
+def pick_color(win, anchor: QWidget, color: str, picked: Callable[[str], None], at: QPoint | None = None) -> ColorPopup:
+    """Escolha de cor com o seletor do app: ``picked`` recebe cada cor confirmada (soltar o mouse, predefinida, HEX)."""
+    pop = open_color_popup(anchor, color, win.prefs.recent_colors, win.palette, at)
+    pop.committed.connect(lambda c: (win.remember_color(c), picked(c)))
+    return pop
+
+
+class ColorButton(SoftButton):
     """Amostra de cor; abre a janelinha de cor ao clicar."""
 
     changing = Signal(str)
@@ -1370,18 +1440,9 @@ class ColorButton(QPushButton):
         self.setIconSize(QSize(18, 18))
 
     def _open(self) -> None:
-        pop = ColorPopup(self.window(), self.color, self.recent(), self.pal())
+        pop = open_color_popup(self, self.color, self.recent(), self.pal())
         pop.changing.connect(lambda c: (self.set_color(c), self.changing.emit(c)))
         pop.committed.connect(lambda c: (self.set_color(c), self.committed.emit(c)))
-        pop.adjustSize()
-        pos = self.mapToGlobal(QPoint(0, self.height() + 6))
-        screen = self.screen().availableGeometry()
-        if pos.y() + pop.height() > screen.bottom():
-            pos = self.mapToGlobal(QPoint(0, -pop.height() - 6))
-        pos.setX(min(pos.x(), screen.right() - pop.width() - 8))
-        pop.move(pos)
-        pop.show()
-        pop.sv.setFocus()
 
 
 # ============================================================ teclas (pintar)
@@ -1843,9 +1904,10 @@ class Section(QFrame, ThemedWidget):
 
 
 class DeviceTile(QAbstractButton, ThemedWidget):
-    """Aparelho na faixa de Dispositivos: o mesmo card do Início (foto ou desenho, nome, luz ao vivo) e o ponto de conectado."""
+    """Aparelho na faixa de Dispositivos: miniatura e nome, numa linha baixa."""
 
-    HEIGHT = 168
+    HEIGHT = 50
+    THUMB = QSize(42, 34)
 
     def __init__(self, key: str, text: str, icon: str) -> None:
         super().__init__()
@@ -1854,53 +1916,92 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.photo = None  # função que devolve a foto do aparelho, quando houver
         self.colors: list[RGB] = []
         self.subtitle = ""
+        self._thumb: tuple[tuple, QPixmap] | None = None
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setFixedHeight(self.HEIGHT)
-        self.setMinimumWidth(168)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setText(text)
         self.setAccessibleName(text)
-        self.err = QLabel(self)
-        self.err.setObjectName("error")
-        self.err.move(8, 8)
-        self.err.resize(16, 16)
-        self.err.raise_()
+        self.err = QLabel(self)  # guarda o erro do aparelho; na faixa ele vira o ponto vermelho
+        self.err.hide()
 
-    def set_theme(self, p) -> None:
-        super().set_theme(p)
+    def _font(self) -> QFont:
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setWeight(QFont.DemiBold)  # peso fixo: o chip não muda de largura ao ser escolhido
+        return f
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        fm = QFontMetrics(self._font())
+        extra = fm.horizontalAdvance(self.subtitle) + 10 if self.subtitle else 0
+        return QSize(self.THUMB.width() + 36 + extra + min(230, fm.horizontalAdvance(self.text()) + 4), self.HEIGHT)
 
     def set_text(self, text: str) -> None:
         self.setText(text)
         self.setAccessibleName(text)
         self.setToolTip(text)
+        self.updateGeometry()
         self.update()
 
     def set_colors(self, colors: list[RGB]) -> None:
         if colors != self.colors:
             self.colors = colors
-            update_card_light(self)
+            if self.photo is None or self.photo() is None:  # a foto não muda com a luz; o desenho aceso, sim
+                self.update(0, 0, self.THUMB.width() + 16, self.height())
 
     def set_subtitle(self, text: str) -> None:
         if text != self.subtitle:
             self.subtitle = text
+            self.updateGeometry()
             self.update()
 
+    def _paint_thumb(self, g: QPainter, area: QRectF) -> None:
+        img = self.photo() if self.photo else None
+        if img is None:
+            if self.icon_name == "all":
+                art.draw_ring(g, area, self.colors)
+            else:
+                art.draw_device(g, area, self.icon_name, self.colors)
+            return
+        dpr = self.devicePixelRatioF()
+        key = (img.cacheKey(), dpr)
+        if self._thumb is None or self._thumb[0] != key:
+            pm = QPixmap.fromImage(img.scaled(self.THUMB * dpr, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            pm.setDevicePixelRatio(dpr)
+            self._thumb = (key, pm)
+        pm = self._thumb[1]
+        size = pm.deviceIndependentSize()
+        g.drawPixmap(QPointF(area.center().x() - size.width() / 2, area.center().y() - size.height() / 2), pm)
+
     def paintEvent(self, _ev) -> None:
-        p = self.palette_
+        p, on = self.palette_, self.isChecked()
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(3, 3, -3, -3)
-        paint_device_card(self, g, r, p, self.text(), self.icon_name, self.photo() if self.photo else None,
-                          self.colors, self.isChecked() or self.underMouse(), self.subtitle)
-        if self.key.startswith(("dev:", "pad:")) or self.key in ("isengard", "round5"):
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g.setPen(QPen(QColor(p.accent if on or self.underMouse() else p.line), 1.4 if on else 1))
+        g.setBrush(QColor(p.raised if on else p.surface))
+        g.drawRoundedRect(r, 11, 11)
+        self._paint_thumb(g, QRectF(QPointF(8, (self.height() - self.THUMB.height()) / 2), QSizeF(self.THUMB)))
+        g.setFont(self._font())
+        fm = g.fontMetrics()
+        x = self.THUMB.width() + 18
+        note = fm.horizontalAdvance(self.subtitle) + 10 if self.subtitle else 0
+        text = fm.elidedText(self.text(), Qt.ElideRight, int(r.right() - x - 14 - note))
+        g.setPen(QColor(p.text))
+        g.drawText(QRectF(x, 0, r.right() - x, self.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+        if note:
+            g.setPen(QColor(p.muted))
+            g.drawText(QRectF(r.right() - note - 4, 0, note, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+        if self.err.text():
             g.setPen(Qt.NoPen)
-            g.setBrush(QColor(p.error if self.err.text() else p.ok))
-            g.drawEllipse(QPointF(r.right() - 12, r.top() + 12), 4, 4)
+            g.setBrush(QColor(p.error))
+            g.drawEllipse(QPointF(r.right() - 9, r.top() + 9), 4, 4)
         if self.hasFocus():
             g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
             g.setBrush(Qt.NoBrush)
-            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
+            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 8, 8)
         g.end()
 
     def enterEvent(self, ev) -> None:
@@ -1910,6 +2011,39 @@ class DeviceTile(QAbstractButton, ThemedWidget):
     def leaveEvent(self, ev) -> None:
         self.update()
         super().leaveEvent(ev)
+
+
+class DeviceHead(QWidget):
+    """A linha de identificação de um aparelho: nome, estado e as ações à direita."""
+
+    def __init__(self, name: QWidget, pill: QWidget | None = None, actions: list[QWidget] = ()) -> None:
+        super().__init__()
+        self.setObjectName("clear")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        left = QWidget()
+        left.setObjectName("clear")
+        flow = FlowLayout(10)  # em janela estreita o estado desce para baixo do nome
+        left.setLayout(flow)
+        flow.addWidget(name)
+        if pill is not None:
+            holder = QWidget()  # a folga de cima centraliza o estado na altura do nome
+            holder.setObjectName("clear")
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(0, 6, 0, 2)
+            hl.addWidget(pill)
+            flow.addWidget(holder)
+        name.setMinimumHeight(34)
+        row.addWidget(left, 1)
+        for w in actions:
+            row.addWidget(w, 0, Qt.AlignTop)
+
+
+def state_pill(text: str, tone: str = "warn") -> QLabel:
+    pill = label(text, "syncPill")
+    pill.setProperty("tone", tone)
+    return pill
 
 
 def paint_device_card(widget, g: QPainter, r: QRectF, p: Palette, name: str, icon: str, img, colors: list,

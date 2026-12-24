@@ -189,7 +189,7 @@ def enumerate_serial_ports() -> list[PortCandidate]:
     """Lista portas seriais USB no Windows sem abrir nenhuma delas."""
     if sys.platform != "win32":
         return []
-    from serial.tools import list_ports
+    from . import hotplug
 
     return [
         PortCandidate(
@@ -199,7 +199,7 @@ def enumerate_serial_ports() -> list[PortCandidate]:
             pid=port.pid,
             hwid=str(port.hwid or ""),
         )
-        for port in list_ports.comports()
+        for port in hotplug.serial_ports()
     ]
 
 

@@ -6,7 +6,7 @@ O giro é entregue à área de rolagem mais próxima, como se o controle não ex
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QWheelEvent, QWindow
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox,
                                QScrollBar, QWidget)
 
@@ -35,7 +35,11 @@ def scroll_target(w: QWidget) -> QAbstractScrollArea | None:
 
 class WheelGuard(QObject):
     def eventFilter(self, obj, event):  # noqa: N802
-        if event.type() != QEvent.Wheel or not isinstance(obj, QWidget):
+        if event.type() != QEvent.Wheel:
+            return False
+        if isinstance(obj, QWindow):  # o giro chega primeiro à janela: daqui se acha o componente embaixo do mouse
+            obj = QApplication.widgetAt(event.globalPosition().toPoint())
+        if not isinstance(obj, QWidget):
             return False
         owner = guarded_owner(obj)
         if owner is None:
@@ -50,7 +54,8 @@ class WheelGuard(QObject):
         return True  # o controle nunca recebe o giro
 
 
-def install(app) -> WheelGuard:
-    guard = WheelGuard(app)
-    app.installEventFilter(guard)
+def install(target) -> WheelGuard:
+    """``target``: a janela nativa (``windowHandle()``). No aplicativo inteiro, o Python acordaria a cada evento."""
+    guard = WheelGuard(target)
+    target.installEventFilter(guard)
     return guard

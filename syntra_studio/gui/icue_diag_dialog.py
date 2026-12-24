@@ -7,9 +7,10 @@ import os
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QPlainTextEdit, QVBoxLayout
 
 from .. import icue_diag
+from .dialogs import Dialog
 from .widgets import button, label
 
 if TYPE_CHECKING:
@@ -18,16 +19,16 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class IcueDiagDialog(QDialog):
+class IcueDiagDialog(Dialog):
     def __init__(self, win: "MainWindow", device) -> None:
         super().__init__(win)
         self.win, self.d = win, device
-        self.setWindowTitle(f"Diagnóstico Corsair: {win.device_name(device)}")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(760)
         self.steps = icue_diag.plan(device)
         self.i = -1
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 22)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(label(f"Diagnóstico Corsair: {win.device_name(device)}", "small"))
         lay.setSpacing(12)
         self.head = label("", "h2")
         lay.addWidget(self.head)
@@ -118,7 +119,6 @@ class IcueDiagDialog(QDialog):
         self.out.setVisible(True)
         self._buttons("done")
 
-    def closeEvent(self, ev) -> None:  # noqa: N802
+    def on_done(self, ok: bool) -> None:
         self.timer.stop()
         self.win.request_apply([self.d], f"dev:{self.d.id}", True, quiet=True)  # volta o efeito de antes
-        super().closeEvent(ev)

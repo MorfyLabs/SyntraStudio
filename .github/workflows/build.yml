@@ -90,7 +90,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: native/out
-          key: orgb-win64-rwdi-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/fetch_openrgb.py') }}
+          key: orgb-win64-rwdi-chroma-${{ hashFiles('native/CMakeLists.txt', 'native/bridge/**', 'native/chroma_wrapper/**', 'native/fetch_openrgb.py') }}
 
       - name: Compilar núcleo do OpenRGB
         if: steps.orgb-cache.outputs.cache-hit != 'true'
@@ -110,6 +110,8 @@ jobs:
           Copy-Item "$dep/PawnIO/PawnIOLib.dll" native/out/
           Copy-Item "$dep/PawnIO/modules/*.bin" native/out/modules/
           Copy-Item native/third_party/OpenRGB/LICENSE native/out/OpenRGB-LICENSE.txt
+          New-Item -ItemType Directory -Force native/out/chroma | Out-Null
+          Copy-Item native/build/RelWithDebInfo/RzChromaSDK64.dll native/out/chroma/
           Get-ChildItem -Recurse native/out
 
       - name: Salvar cache do núcleo do OpenRGB
@@ -155,6 +157,7 @@ jobs:
           pyinstaller --noconfirm --log-level WARN packaging/windows/syntra-studio.spec
           if (!(Test-Path dist/SyntraStudio/SyntraStudio.exe)) { throw "SyntraStudio.exe não foi gerado" }
           if (!(Test-Path dist/SyntraStudio/_internal/prisma_openrgb.dll)) { throw "núcleo do OpenRGB não foi empacotado" }
+          if (!(Test-Path dist/SyntraStudio/_internal/chroma/RzChromaSDK64.dll)) { throw "a DLL do Chroma (RGB ON GAME) não foi empacotada" }
           # o OpenRGB procura os módulos do PawnIO ao lado do executável
           Copy-Item native/out/modules/*.bin dist/SyntraStudio/
           Copy-Item native/out/OpenRGB-LICENSE.txt dist/SyntraStudio/

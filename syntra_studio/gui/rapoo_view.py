@@ -72,7 +72,7 @@ class MouseView(QWidget, ThemedWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(540, 460)
+        self.setMinimumSize(256, 400)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -362,6 +362,8 @@ class MouseView(QWidget, ThemedWidget):
         g.setFont(f)
         g.setPen(alpha(p.muted, 1))
         g.drawText(QRectF(r.x(), r.y() + r.height() * 0.70, r.width(), 20), Qt.AlignHCenter, "sensor")
+        if r.width() < 170:  # não cabe no desenho pequeno; "COSTAS (esquema)" já avisa embaixo
+            return
         g.setPen(alpha(p.faint, 1))
         g.drawText(QRectF(r.x(), r.y() + r.height() * 0.76, r.width(), 36), Qt.AlignHCenter | Qt.TextWordWrap,
                    "ilustrativo\n(sem foto do fabricante)")
@@ -424,6 +426,8 @@ class MouseView(QWidget, ThemedWidget):
                 g.setPen(QPen(alpha(p.faint, 1), 1.2))
                 g.setBrush(alpha(p.muted, 0.9) if en else Qt.NoBrush)
                 g.drawEllipse(c, 3.2, 3.2)
+        if self.width() < 320:
+            return
         # polling: ponto que pulsa (decoração: o Syntra não lê a taxa real do mouse)
         text = f"{self.polling} Hz"
         g.setFont(small)
@@ -452,13 +456,13 @@ class MouseView(QWidget, ThemedWidget):
         g.setFont(f)
         if self.testing:
             n, total = len(self.seen), 7
-            txt = f"Teste: aperte os botões e gire a roda ({n}/{total} acenderam)"
+            txt = f"Aperte os botões e gire a roda ({n}/{total})"
             g.setPen(alpha(p.text, 1))
             g.drawText(bar.adjusted(14, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, txt)
             return
         if key is None:
             g.setPen(alpha(p.muted, 1))
-            g.drawText(bar.adjusted(14, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, "Clique num botão do desenho para escolher a função")
+            g.drawText(bar.adjusted(14, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, "Clique num botão do desenho")
             return
         name = NAMES.get(key, "")
         f.setBold(True)

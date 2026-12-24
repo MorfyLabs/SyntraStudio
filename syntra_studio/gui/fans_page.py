@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QVariantAnimation, QEasingCurve, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QLinearGradient, QPainter, QCursor, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QColorDialog, QGraphicsOpacityEffect, QComboBox, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import elevation
@@ -17,8 +17,8 @@ from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSens
 from .. import sensor_layout
 from . import glass
 from .fan_icons import ICON_CHOICES, default_icon, draw_fan_icon
-from .pages import page_base, section
-from .widgets import ChipGroup, SegmentedTabs, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
+from .pages import EmptyArt, empty_state, page_base, section
+from .widgets import pick_color, ChipGroup, SegmentedTabs, Stepper, ThemedWidget, ToggleSwitch, button, clear_layout, icon_pixmap, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -875,9 +875,7 @@ class FansPage(QWidget):
         self._sensor_ids: tuple = ()
         self._cols = 0
         self._last = 0.0
-        page, lay = page_base(label("Fans", "h1"), "Velocidade e temperatura ao vivo. Clique numa fan para deixá-la com o "
-                                                     "próprio dispositivo, numa velocidade fixa ou seguindo uma curva.",
-                              icon="fan")
+        page, lay = page_base(label("Fans", "h1"), "Velocidade e temperatura ao vivo.")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
@@ -898,6 +896,15 @@ class FansPage(QWidget):
         el.addWidget(self.error_text)
         lay.addWidget(self.error)
 
+        look = button("Procurar de novo", "primary")
+        look.clicked.connect(self._look_again)
+        self.nothing = empty_state(EmptyArt("fan"), "Nenhuma fan apareceu",
+                                   "O Syntra não encontrou fans que possa ler neste PC. Vale conferir:", [look],
+                                   ["O programa da placa-mãe está fechado",
+                                    "As fans estão ligadas na placa-mãe, não direto na fonte"], 380)
+        self.searching = label("Procurando fans e sensores…", "muted")
+        lay.addWidget(self.searching)
+
         self.kpis = [KpiCard(self, "CPU", "#38c8ff"), KpiCard(self, "GPU", "#b46bff"),
                      KpiCard(self, "Bomba", "#ff3fae"), KpiCard(self, "Fans (média)", "#3df0a8")]
         krow = QHBoxLayout()
@@ -907,20 +914,20 @@ class FansPage(QWidget):
         lay.addLayout(krow)
 
         self._tab = "fans"
-        self.tabs = SegmentedTabs([("fans", "Ventoinhas", "fan"), ("sens", "Sensores", "thermo")], "fans", 50)
-        self.tabs.setMaximumWidth(420)
+        self.tabs = SegmentedTabs([("fans", "Ventoinhas", "fan"), ("sens", "Sensores", "thermo")], "fans")
         self.tabs.changed.connect(self._set_tab)
         win.theme_widget(self.tabs)
         trow = QHBoxLayout()
         trow.addWidget(self.tabs)
         trow.addStretch(1)
         self.profiles = SegmentedTabs([("auto", "Automático", "settings"), ("silent", "Silencioso", "moon"),
-                                       ("balanced", "Equilibrado", "profiles"), ("turbo", "Turbo", "bolt")], "auto", 50)
+                                       ("balanced", "Equilibrado", "profiles"), ("turbo", "Turbo", "bolt")], "auto")
         self.profiles.setToolTip("Aplica o mesmo perfil a todas as fans (a bomba não muda)")
         self.profiles.changed.connect(self._apply_profile)
         win.theme_widget(self.profiles)
         trow.addWidget(self.profiles)
         lay.addLayout(trow)
+        lay.addWidget(self.nothing)
 
         self.fans_box, fl = section(
             "Fans",
@@ -1001,8 +1008,20 @@ class FansPage(QWidget):
         snap = self.win.fans.snapshot()
         self.fans_area.setVisible(self._tab == "fans" and bool(snap.fans))
         self.safety.setVisible(self._tab == "fans" and bool(snap.fans))
-        self.temps_box.setVisible(self._tab == "sens" and (bool(self.temps) or any((f.rpm or 0) > 0 for f in snap.fans)))
+        sensors = bool(self.temps) or any((f.rpm or 0) > 0 for f in snap.fans)
+        self.temps_box.setVisible(self._tab == "sens" and sensors)
+        # sem nada lido não há o que resumir: nada de cartões só com traços
+        for k in self.kpis:
+            k.setVisible(sensors)
+        self.tabs.setVisible(bool(snap.fans) or sensors)
+        self.profiles.setVisible(self._tab == "fans" and bool(snap.fans))
+        self.nothing.setVisible(snap.available and not snap.fans and (self._tab == "fans" or not sensors))
+        self.searching.setVisible(not snap.available and not snap.error)
         self._sync_spin()
+
+    def _look_again(self) -> None:
+        self.win.fans.rescan()
+        self.refresh()
 
     # -- perfis para todas as fans -----------------------------------------------
     def _apply_profile(self, key: str) -> None:
@@ -1029,7 +1048,10 @@ class FansPage(QWidget):
         for c in self.cards.values():
             c.update()
         names = {"auto": "Automático", "silent": "Silencioso", "balanced": "Equilibrado", "turbo": "Turbo"}
-        self.win.toast(f"Perfil {names[key]} aplicado em {count} fan{'s' if count != 1 else ''}")
+        if count:
+            self.win.toast(f"Perfil {names[key]} aplicado em {count} fan{'s' if count != 1 else ''}", "ok")
+        else:
+            self.win.toast(f"Nenhuma fan para controlar\nO perfil {names[key]} entra quando uma fan aparecer.")
 
     def _update_kpis(self, snap) -> None:
         def temp(*words):
@@ -1166,13 +1188,14 @@ class FansPage(QWidget):
         layout = cfg.setdefault("fan_dashboard", self._fan_dashboard_layout())
         if reset:
             sensor_layout.set_component_color(layout, fan_id, None)
-        else:
-            current = QColor(self._fan_color(fan_id))
-            color = QColorDialog.getColor(current, self, f"Cor de {fan_settings(cfg, self.cards[fan_id].fan).get('name') or self.cards[fan_id].fan.name}")
-            if not color.isValid():
-                return
-            sensor_layout.set_component_color(layout, fan_id, color.name())
-        self._save_fan_dashboard()
+            self._save_fan_dashboard()
+            return
+
+        def picked(color: str) -> None:
+            sensor_layout.set_component_color(cfg.setdefault("fan_dashboard", layout), fan_id, color)
+            self._save_fan_dashboard()
+
+        pick_color(self.win, self, QColor(self._fan_color(fan_id)).name(), picked, at=QCursor.pos())
 
     def _set_fan_panel_collapsed(self, entry_id: str, collapsed: bool) -> None:
         layout = self.win.manager.config.fans.setdefault("fan_dashboard", self._fan_dashboard_layout())
@@ -1458,13 +1481,14 @@ class FansPage(QWidget):
         ))))
         if reset:
             sensor_layout.set_component_color(layout, hardware, None)
-        else:
-            current = self._component_color(hardware)
-            color = QColorDialog.getColor(QColor(current), self, f"Cor de {component_display_name(cfg, hardware)}")
-            if not color.isValid():
-                return
-            sensor_layout.set_component_color(layout, hardware, color.name())
-        self._save_dashboard()
+            self._save_dashboard()
+            return
+
+        def picked(color: str) -> None:
+            sensor_layout.set_component_color(cfg.setdefault("sensor_dashboard", layout), hardware, color)
+            self._save_dashboard()
+
+        pick_color(self.win, self, QColor(self._component_color(hardware)).name(), picked, at=QCursor.pos())
 
     def _set_card_collapsed(self, entry_id: str, collapsed: bool) -> None:
         cfg = self.win.manager.config.fans

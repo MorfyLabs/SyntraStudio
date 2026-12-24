@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -27,6 +28,8 @@ from .razer_images import IMAGES
 log = logging.getLogger(__name__)
 
 MAX_BYTES = 8 * 1024 * 1024
+INDEX_AGE = 24 * 3600.0  # a lista de fotos do GitHub é consultada no máximo uma vez por dia (limite de 60 por hora por IP)
+RETRY_AGE = 3600.0       # a consulta falhou: tenta de novo só depois de uma hora
 MAX_SIDE = 480  # o card mostra no máximo isso, mesmo em tela com zoom
 # "HID: \\?\hid#vid_1532&pid_024e&..." (USB) e "...VID&00021532_PID&..." (Bluetooth)
 _RAZER = re.compile(r"vid(?:_|&[0-9a-f]{4})1532[&_]pid[_&]([0-9a-f]{4})", re.I)
@@ -49,8 +52,8 @@ def name_key(name: str) -> str:
 
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".webp")
 # A mesma pasta, direto do GitHub: foto enviada lá aparece na próxima busca de aparelhos, sem versão nova.
-ONLINE = "https://api.github.com/repos/Morfy3D/SyntraStudio/contents/syntra_studio/assets/devices"
-ONLINE_FILES = "https://raw.githubusercontent.com/Morfy3D/SyntraStudio/"
+ONLINE = "https://api.github.com/repos/MorfyLabs/SyntraStudio/contents/syntra_studio/assets/devices"
+ONLINE_FILES = "https://raw.githubusercontent.com/MorfyLabs/SyntraStudio/"
 
 
 _board: str | None = None
@@ -260,7 +263,7 @@ class DevicePhotos(QObject):
         return True
 
     def refresh(self) -> None:
-        """Consulta a pasta do GitHub em segundo plano (na abertura e a cada busca de aparelhos)."""
+        """Consulta a pasta do GitHub em segundo plano (no máximo uma vez por dia; ver ``_index_due``)."""
         if not self.online or self._closed:
             return
         with self._lock:
@@ -293,12 +296,36 @@ class DevicePhotos(QObject):
                     return
                 self._again = False
 
+    def _index_due(self, now: float) -> bool:
+        """Já passou um dia da última consulta (ou uma hora da última falha)? Data no futuro = relógio mudou."""
+        def fresh(key: str, limit: float) -> bool:
+            at = self._index.get(key)
+            return isinstance(at, (int, float)) and 0 <= now - at < limit
+
+        return not fresh("checked", INDEX_AGE) and not fresh("failed", RETRY_AGE)
+
+    def _write_index(self) -> None:
+        (cache_dir() / "biblioteca.json").write_text(json.dumps(self._index), encoding="utf-8")
+
     def _update_index(self) -> None:
+        now = time.time()
+        if not self._index_due(now):
+            return
+        try:
+            self._fetch_index(now)
+        except Exception:
+            self._index = {**self._index, "failed": now}
+            self._write_index()
+            raise
+
+    def _fetch_index(self, now: float) -> None:
         old = self._index
         try:
             data, etag = _fetch(ONLINE, {"If-None-Match": old["etag"]} if old.get("etag") else None)
         except urllib.error.HTTPError as exc:
             if exc.code == 304:  # nada mudou
+                self._index = {**old, "checked": now, "failed": None}
+                self._write_index()
                 return
             raise
         files = _listing(data)
@@ -308,8 +335,8 @@ class DevicePhotos(QObject):
                 links = old.get("links", {})
             else:
                 links = json.loads(_fetch_file(entry).decode("utf-8-sig"))
-        self._index = {"etag": etag, "files": files, "links": links}
-        (cache_dir() / "biblioteca.json").write_text(json.dumps(self._index), encoding="utf-8")
+        self._index = {"etag": etag, "files": files, "links": links, "checked": now}
+        self._write_index()
 
     def _save_photo(self, file: str, entry: dict) -> None:
         data = _fetch_file(entry)

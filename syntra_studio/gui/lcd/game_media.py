@@ -17,11 +17,12 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QListWidget, QListWidgetItem,
+    QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem,
     QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ... import round5_model as model
+from ..dialogs import Dialog
 from ..widgets import ToggleSwitch, button, label
 
 if TYPE_CHECKING:
@@ -243,7 +244,7 @@ class GameMediaController:
 
 
 # ============================================================ perfil do WC para um jogo
-class ProfilePickDialog(QDialog):
+class ProfilePickDialog(Dialog):
     """Escolhe qual perfil do editor do WC aparece enquanto um jogo está aberto (ou nenhum)."""
 
     def __init__(self, parent: QWidget, page, game_id: str, game_name: str) -> None:
@@ -252,13 +253,15 @@ class ProfilePickDialog(QDialog):
         from PySide6.QtWidgets import QListView
 
         super().__init__(parent)
-        self.setWindowTitle(f"Perfil do WC para {game_name}")
         self.setMinimumSize(620, 420)
         cfg = page._round5_config()
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(label(f"Perfil do WC para {game_name}", "h2", wrap=True))
         lay.addWidget(label(f"Escolha o perfil que o WC mostra enquanto {game_name} estiver aberto. "
                             "Os perfis são criados na aba Editor do ROUND5.", "muted", wrap=True))
         self.list = QListWidget()
+        self.list.setObjectName("pickList")
         self.list.setViewMode(QListView.IconMode)
         self.list.setResizeMode(QListView.Adjust)
         self.list.setMovement(QListView.Static)
@@ -283,12 +286,11 @@ class ProfilePickDialog(QDialog):
         lay.addWidget(self.list, 1)
         if not model.themes(cfg):
             lay.addWidget(label("Nenhum perfil criado ainda.", "small"))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Usar este perfil")
-        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
+        self.primary = button("Usar este perfil", "primary")
+        self.primary.clicked.connect(self.accept)
+        cancel = button("Cancelar")
+        cancel.clicked.connect(self.reject)
+        lay.addLayout(self.buttons_row(cancel, self.primary))
 
     def chosen(self) -> str:
         item = self.list.currentItem()
@@ -296,16 +298,19 @@ class ProfilePickDialog(QDialog):
 
 
 # ======================================================================= editor
-class _PickDialog(QDialog):
+class _PickDialog(Dialog):
     """Escolhe itens da biblioteca para somar à playlist do jogo."""
 
     def __init__(self, parent: QWidget, paths: list[str]) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Adicionar mídia da biblioteca")
         self.setMinimumSize(420, 340)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.title = label("Adicionar mídia da biblioteca", "h2", wrap=True)
+        lay.addWidget(self.title)
         lay.addWidget(label("Selecione uma ou mais mídias (Ctrl/Shift para várias).", "muted", wrap=True))
         self.list = QListWidget()
+        self.list.setObjectName("pickList")
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         for path in paths:
             kind = KIND_NAMES.get(model.media_kind(path), "")
@@ -314,12 +319,11 @@ class _PickDialog(QDialog):
             self.list.addItem(item)
         self.list.itemDoubleClicked.connect(lambda *_: self.accept())
         lay.addWidget(self.list, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Adicionar")
-        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
+        self.primary = button("Adicionar", "primary")
+        self.primary.clicked.connect(self.accept)
+        cancel = button("Cancelar")
+        cancel.clicked.connect(self.reject)
+        lay.addLayout(self.buttons_row(cancel, self.primary))
 
     def chosen(self) -> list[str]:
         return [str(i.data(Qt.UserRole)) for i in self.list.selectedItems()]

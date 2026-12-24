@@ -22,7 +22,7 @@ from .config import read_json, write_json
 log = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------------------ limpeza de arquivos
-TEMP_AGE = 600.0  # só apaga temporários parados há mais de 10 min (instaladores abertos usam arquivos novos)
+TEMP_AGE = 24 * 3600.0  # só apaga temporários parados há mais de um dia (programas abertos usam arquivos novos)
 
 
 @dataclass(frozen=True)
@@ -148,6 +148,61 @@ def _walk_files(root: Path, pattern: str, dirs: list[str] | None = None):
                 continue
 
 
+def _held(path: str) -> bool:
+    """Algum programa está com o arquivo aberto? (pede o arquivo só para si e solta na hora; não muda nada)."""
+    if sys.platform != "win32":
+        return False
+    kernel = _win()[0]
+    handle = kernel.CreateFileW(path, 0x10000, 0, None, 3, 0x02200000, None)  # DELETE, sem compartilhar
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return ctypes.get_last_error() not in (2, 3)  # sumiu nesse meio-tempo: não está em uso
+    kernel.CloseHandle(handle)
+    return False
+
+
+def _old_files(root: Path, cat: Category, now: float, dirs: list[str] | None = None):
+    """Arquivos que podem ser apagados. Rende (caminho, tamanho).
+
+    Categoria com idade mínima (temporários): cada subpasta da raiz vale como um todo. Se um arquivo dela é novo ou
+    está aberto, um programa ainda trabalha ali e a pasta inteira fica (ex.: ``_MEI…`` dos programas em Python).
+    """
+    def old(at: float) -> bool:
+        return max(0.0, now - at) >= cat.min_age  # data um pouco à frente do relógio = idade 0
+
+    if not cat.min_age:
+        yield from ((p, size) for p, size, at in _walk_files(root, cat.pattern, dirs) if old(at))
+        return
+    if _is_link(root):
+        return
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return
+    for e in entries:
+        try:
+            if e.is_dir(follow_symlinks=False):
+                if _is_link(e.path):
+                    continue
+                inner: list[str] = []
+                files = list(_walk_files(Path(e.path), cat.pattern, inner))
+                st = e.stat(follow_symlinks=False)
+                if not files and not old(max(st.st_mtime, st.st_ctime)):
+                    continue  # pasta vazia recém-criada
+                if not all(old(at) for _p, _s, at in files):
+                    continue
+                if any(_held(str(p)) for p, _s, _at in files):
+                    continue
+                if dirs is not None:
+                    dirs += [e.path, *inner]
+                yield from ((p, size) for p, size, _at in files)
+            elif not e.is_symlink() and (cat.pattern == "*" or Path(e.name).match(cat.pattern)):
+                st = e.stat(follow_symlinks=False)
+                if old(max(st.st_mtime, st.st_ctime)):
+                    yield Path(e.path), st.st_size
+        except OSError:
+            continue
+
+
 def recycle_bin_info() -> tuple[int, int]:
     """(bytes, itens) da lixeira."""
     if sys.platform != "win32":
@@ -189,10 +244,9 @@ def scan(cat_ids=CATEGORY_IDS, roots_of: Callable[[str], list[Path]] = category_
             item.bytes, item.files = recycle_bin_info()
             continue
         for root in roots_of(cid):
-            for _path, size, mtime in _walk_files(root, cat.pattern):
-                if max(0.0, now - mtime) >= cat.min_age:  # mtime um pouco à frente do relógio = idade 0
-                    item.files += 1
-                    item.bytes += size
+            for _path, size in _old_files(root, cat, now):
+                item.files += 1
+                item.bytes += size
     return rep
 
 
@@ -215,9 +269,7 @@ def clean(cat_ids, roots_of: Callable[[str], list[Path]] = category_roots, now: 
             if not root.is_dir():
                 continue
             folders: list[str] = []
-            for path, size, mtime in _walk_files(root, cat.pattern, folders):
-                if max(0.0, now - mtime) < cat.min_age:
-                    continue
+            for path, size in _old_files(root, cat, now, folders):
                 try:
                     path.unlink()
                     item.files += 1
@@ -277,6 +329,8 @@ def _win():
         k.GetCurrentProcess.restype = H
         k.OpenProcess.argtypes, k.OpenProcess.restype = [D, B, D], H
         k.CloseHandle.argtypes = [H]
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, D, D, ctypes.c_void_p, D, D, H]
+        k.CreateFileW.restype = H
         k.QueryFullProcessImageNameW.argtypes = [H, D, wintypes.LPWSTR, ctypes.POINTER(D)]
         k.K32EmptyWorkingSet.argtypes = [H]
         k.K32EnumProcesses.argtypes = [ctypes.POINTER(D), D, ctypes.POINTER(D)]
