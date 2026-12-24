@@ -201,3 +201,11 @@ Cruzamento do que saiu do `OemDrv.exe` com o projeto aberto
   níveis 1-10 (tabela própria do Fluxo), brilho `19 32 … ff`.
 - Botões (`0x60 + 4i`) na leitura real: 0 esquerdo, 1 direito, 2 meio, 3 combinação/multimídia, 4 voltar, 6 trocar perfil,
   7 alternar DPI, 8 avançar, 10 DPI+, 11 DPI−. Qual lateral é qual não foi conferido: nada é gravado aqui.
+
+## Botões (24/12/2026, gravação ainda não testada no mouse)
+
+- 8 botões físicos nas vagas `0, 1, 2, 8, 4, 3, 10, 11` (último byte de `K1..K8` no `Cfg.ini`, conferido com a leitura real).
+  Vaga = `0x60 + 4·vaga`, registro `[tipo, p1, p2, chk]`. Isto substitui a frase acima de que nada é gravado nos botões.
+- Tipos (projeto OpenMouse, Redragon CompX): 0 desativado, 1 clique (01/02/04/08/10), 2 DPI (1 alterna, 2 +, 3 −),
+  4 `32 03` três cliques, 5 combinação/multimídia, 6 macro, 7 polling, 8 luz, 9 perfil.
+- Combinação/multimídia: conteúdo em `0x100 + 0x20·vaga`. O Syntra só lê; não cria nem apaga.

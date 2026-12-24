@@ -2643,3 +2643,25 @@ def test_late_game_cover_after_the_page_is_gone(qapp, window, monkeypatch):
     art.loaded.emit(game)
     qapp.processEvents()
     assert not errors
+
+
+def test_controller_with_empty_ports_still_shows_as_a_light(qapp, window):
+    """Commander Core XT começa com 0 LEDs em todas as saídas: aparece mesmo assim, com o aviso para informar os LEDs."""
+    from syntra_studio.devices import openrgb as o
+    from tests.test_openrgb import FakeBackend as Backend, mode
+
+    zones = [o.ORGBZone(f"Port {i + 1}", o.ZONE_LINEAR, 0, 204, 0, None) for i in range(6)]
+    ctrl = o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
+                            [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
+    backend = Backend(controllers_data=[ctrl])
+    backend.start()
+    dev = o.OpenRGBDevice(backend, backend.controller(0))
+    window.manager.devices = [*window.manager.devices, dev]
+    window.devices = window.manager.devices
+    assert any(entry[3] == dev.id for entry in window.home_page._entries())
+    window.home_page.rebuild()
+    window.go(f"dev:{dev.id}")
+    qapp.processEvents()
+    from PySide6.QtWidgets import QLabel
+    texts = " ".join(w.text() for w in window.device_page.findChildren(QLabel))
+    assert "0 LEDs" in texts

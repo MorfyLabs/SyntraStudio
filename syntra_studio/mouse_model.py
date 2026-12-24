@@ -1,7 +1,8 @@
 """Rascunho de configuração do Redragon Vampire Elite M686 (sem Qt).
 
 Reproduz o que o software oficial v3.1 mostra (luz, DPI, polling, botões, macros, 5 perfis; telas e ``text.xml`` enviados
-pelo usuário). **Nada daqui é enviado ao mouse**: o protocolo ainda está em estudo (``docs/hardware/redragon-m686-mouse.md``).
+pelo usuário). O que vai ao mouse (DPI, luz, polling e botões) é decidido em ``mouse_mem``; o resto (macros, logo) fica só aqui
+(``docs/hardware/redragon-m686-mouse.md``).
 O rascunho fica no ``ui.json`` do Syntra (``devices["periph:..."]["mouse"]``) e pode ser exportado/importado como arquivo.
 
 Brilho e velocidade são guardados em 0-100 (escala da tela); a conversão para os valores do mouse (o software oficial

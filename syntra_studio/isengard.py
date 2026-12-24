@@ -307,6 +307,9 @@ class IsengardService:
         self._command = ""
         self._held: dict[str, tuple[float, float]] = {}
         self._acked, self._missed = False, 0
+        self._unanswered = 0
+        self._lost: set[str] = set()
+        self._keepalive_ack: bool | None = None
         self._usb_restart = usb_restart or restart_usb_adapter
         self._thread: threading.Thread | None = None
         self._tx_thread: threading.Thread | None = None
@@ -393,6 +396,10 @@ class IsengardService:
         """Uma leitura que falha por um instante não pode deixar a tela sem dados: repete o último valor recente."""
         current = time.monotonic() if now is None else float(now)
         out = {}
+        gone = {key for key, value in values.items() if value is None}
+        if gone != self._lost:      # só na virada: serve para achar no registro o momento em que a tela apagou
+            log.info("Isengard: leituras sem valor agora: %s", ", ".join(sorted(gone)) or "nenhuma")
+            self._lost = gone
         for key, value in values.items():
             if value is not None:
                 self._held[key] = (value, current)
@@ -404,11 +411,14 @@ class IsengardService:
     def note_ack(self, ack: bool) -> None:
         """Se a tela respondia e parou de responder, fecha a porta; o ciclo reabre e manda ligar."""
         if ack:
-            if self._missed:
-                log.info("Isengard: a tela voltou a responder")
-            self._acked, self._missed = True, 0
+            if self._missed or not self._acked:
+                log.info("Isengard: a tela respondeu")
+            self._acked, self._missed, self._unanswered = True, 0, 0
             return
         if not self._acked:
+            self._unanswered += 1
+            if self._unanswered == MAX_MISSED_ACKS:
+                log.warning("Isengard: %s envios e a tela nunca respondeu", self._unanswered)
             return
         self._missed += 1
         if self._missed >= MAX_MISSED_ACKS:
@@ -544,6 +554,7 @@ class IsengardService:
                 if not self._transport.is_open:
                     # liga a tela assim que a porta abre, sem esperar os sensores (a CPU pode levar 30 s)
                     self._transport.open(status.port)
+                    log.info("Isengard: porta %s aberta", status.port)
                     self._transport.exchange(CMD_SCREEN_ON)
                     last_keepalive = time.monotonic()
                 values = self.hold_values(selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {}))
@@ -565,6 +576,9 @@ class IsengardService:
                 # Keepalive continua mesmo quando uma leitura selecionada fica temporariamente indisponível.
                 if self._transport.is_open and time.monotonic() - last_keepalive >= KEEPALIVE_INTERVAL:
                     response = self._transport.exchange(CMD_KEEPALIVE)
+                    if (ACK_WRITE in response) != self._keepalive_ack:
+                        self._keepalive_ack = ACK_WRITE in response
+                        log.info("Isengard: keepalive %s", "com resposta" if self._keepalive_ack else "sem resposta")
                     self._set_transmission_state(
                         "Display conectado · keepalive " +
                         ("com ACK." if ACK_WRITE in response else "enviado sem ACK.")

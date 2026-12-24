@@ -67,6 +67,7 @@ class MousePanel(QWidget):
         self._listening: threading.Event | None = None
         self._diag_busy = False
         self._base_img: bytes | None = None      # última memória lida e conferida do mouse
+        self._combo_blocks: dict = {}
         self._base_profile = 0                   # perfil do rascunho que recebeu a leitura (só ele pode gravar)
         self._backup_img: bytes | None = None    # a primeira leitura da sessão: o que o mouse tinha antes de tudo
         self._result = None                      # resultado do trabalho em segundo plano (lido na thread da janela)
@@ -825,8 +826,8 @@ class MousePanel(QWidget):
         if self._backup_img is None:
             self._backup_img = img
             msg.append(self._save_backup(img))
+        self._combo_blocks = dict(dump.blocks)     # o conteúdo das combinações só vem na leitura (o Syntra nunca o escreve)
         self._adopt_dpi(img)
-        self._show_combos(img, dump.blocks)
         return " ".join(msg)
 
     def _adopt_dpi(self, img: bytes) -> None:
@@ -855,6 +856,7 @@ class MousePanel(QWidget):
         for i, b in enumerate(self.prof.buttons):
             found = mouse_mem.button_at(img, i)
             b.action, b.macro = ("keep" if found == "combo" else found), -1
+        self._show_combos(img, self._combo_blocks)
 
     def _show_combos(self, img: bytes, blocks: dict) -> None:
         for i, row in enumerate(getattr(self, "button_rows", [])):
@@ -888,6 +890,12 @@ class MousePanel(QWidget):
                 tone, text, can = "info", f"{len(ops)} alteração(ões) para gravar", True
             else:
                 tone, text = "ok", "Tudo igual ao que está no mouse"
+        left_out = [f"{BUTTON_NAMES[i]}: {dict(mm.BUTTON_ACTIONS)[b.action]}" for i, b in enumerate(self.prof.buttons)
+                    if b.action != "keep" and b.action not in mouse_mem.BUTTON_CODES]
+        if self.prof.light.effect == "neon":
+            left_out.append("luz Neon")
+        if left_out and self._base_img is not None:
+            text += " · ainda não vai para o mouse: " + ", ".join(left_out)
         if self._fail:
             tone, text = "error", "Falha: " + self._fail
         self.state_pill.setText(text)
