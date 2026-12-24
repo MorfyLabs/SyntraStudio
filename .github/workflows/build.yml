@@ -15,6 +15,8 @@ permissions:
 
 jobs:
   android:
+    # o APK só é montado na hora de publicar (main ou tag): builds de teste saem mais rápido, só com o PC
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +44,7 @@ jobs:
 
   windows:
     needs: android
+    if: ${{ !failure() && !cancelled() }}   # segue mesmo quando o APK foi pulado
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

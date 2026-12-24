@@ -66,6 +66,7 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 - Tudo pelo OpenRGB embutido, sem servidor nem porta. `write_openrgb_settings` religa os detectores de Razer/Nollie que versões antigas desligavam, e o manager migra `zone_sizes["nollie:<serial>"]` para o id novo.
 - Pedido só de interface: mexer apenas em `syntra_studio/gui/`.
 - Publicar versão = mudar `__version__` em `syntra_studio/__init__.py` e enviar para a `main`; o workflow cria a tag `vX.Y.Z` e a Release com `SyntraStudio-Setup-X.Y.Z.exe`. Os apps instalados se atualizam a partir disso. Confirme com o usuário antes de publicar.
+- Builds de teste (branch) compilam só o programa do PC; o APK do celular só é montado na `main`/tags, ao publicar (pedido do usuário, 24/12/2026).
 
 ## Build local (Windows)
 
