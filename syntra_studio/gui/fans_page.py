@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEvent, QVariantAnimation, QEasingCurve, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QLinearGradient, QPainter, QCursor, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QColorDialog, QGraphicsOpacityEffect, QComboBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import elevation
 from ..fans import (DEFAULT_FAILSAFE, PRESET_NAMES, PRESETS, FanChannel, RpmSensor, component_display_name,
@@ -338,14 +338,53 @@ class FanRow(QFrame):
             self.curve.update()
 
 
-class SensorTile(QWidget):
-    """Um sensor: nome, valor grande, mínimo/máximo e um gráfico pequeno dos últimos minutos."""
+def component_icon(hardware: str) -> str:
+    """O ícone do cartão pelo nome do componente."""
+    name = hardware.lower()
+    for icon, words in (("gpu", ("nvidia", "geforce", "radeon", "gpu")), ("matrix", ("cpu", "core i", "ryzen", "intel core")),
+                        ("ram", ("memory", "dimm", "ddr", "vengeance", "dominator", "fury")),
+                        ("doc", ("ssd", "nvme", "disk", "wdc", "samsung", "kingston"))):
+        if any(w in name for w in words):
+            return icon
+    return "thermo" if hardware.startswith(sensor_layout.NEW_CARD_PREFIX) else "motherboard"
 
-    def __init__(self, page: "FansPage", sid: str, name: str, kind: str, hardware: str) -> None:
+
+class SensorTile(QWidget):
+    """Um sensor: nome, valor grande, faixa e o gráfico dos últimos minutos. Arraste para outro cartão."""
+
+    MIME = "application/x-syntra-sensor"
+
+    def __init__(self, page: "FansPage", sid: str, name: str, kind: str, hardware: str, origin: str = "") -> None:
         super().__init__()
         self.page, self.sid, self.name, self.kind, self.hardware = page, sid, name, kind, hardware
-        self.setMinimumSize(150, 92)
+        self.origin = origin   # nome do componente de onde veio, quando mudado de cartão
+        self._press = None
+        self.setMinimumSize(150, 104)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip(f"{name}{f' ({origin})' if origin else ''}\n"
+                        "Arraste para outro cartão ou clique com o botão direito")
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._press = ev.position().toPoint() if ev.button() == Qt.LeftButton else None
+        ev.accept()
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if (self._press is None or not (ev.buttons() & Qt.LeftButton)
+                or (ev.position().toPoint() - self._press).manhattanLength() < QApplication.startDragDistance()):
+            return
+        spot, self._press = self._press, None
+        md = QMimeData()
+        md.setData(self.MIME, self.sid.encode())
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        drag.setPixmap(self.grab())
+        drag.setHotSpot(spot)
+        drag.exec(Qt.MoveAction)
+
+    def contextMenuEvent(self, ev) -> None:  # noqa: N802
+        self.page._sensor_menu(self.sid, self.hardware, ev.globalPos())
+        ev.accept()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = self.page.win.palette
@@ -353,60 +392,61 @@ class SensorTile(QWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        glass.panel(g, r, p, 12, strength=.85)
+        g.setPen(QPen(QColor(p.line), 1))
+        g.setBrush(QColor(glass.alpha(p.raised, .55)))
+        g.drawRoundedRect(r, 12, 12)
         color = QColor(self.page._component_color(self.hardware, self.kind))
-        f = QFont(self.font())
-        f.setPixelSize(12)
-        f.setWeight(QFont.DemiBold)
-        g.setFont(f)
-        g.setPen(QColor(p.text))
-        g.drawText(QRectF(r.left() + 10, r.top() + 6, r.width() - 34, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   g.fontMetrics().elidedText(self.name, Qt.ElideRight, int(r.width() - 34)))
-        g.drawPixmap(int(r.right() - 22), int(r.top() + 7), icon_pixmap("fan" if self.kind == "rpm" else "light",
-                                                                        color.name(), 14))
-        val = hist[-1] if hist else None
-        unit = "°C" if self.kind == "temp" else "RPM"
-        f.setPixelSize(19)
-        f.setWeight(QFont.Bold)
-        g.setFont(f)
-        g.setPen(color)
-        txt = "—" if val is None else (f"{val:.1f}" if self.kind == "temp" else f"{val:.0f}")
-        g.drawText(QRectF(r.left() + 10, r.top() + 24, r.width() - 20, 24), Qt.AlignLeft | Qt.AlignVCenter,
-                   f"{txt} {unit}")
-        if hist:
-            f.setPixelSize(10)
-            f.setWeight(QFont.Normal)
+        inner = r.adjusted(12, 9, -12, -10)
+
+        def text(box, value: str, size: int, weight, tone, align=Qt.AlignLeft) -> float:
+            f = QFont(self.font())
+            f.setPixelSize(size)
+            f.setWeight(weight)
             g.setFont(f)
-            g.setPen(QColor(p.muted))
-            g.drawText(QRectF(r.left() + 10, r.top() + 48, r.width() - 20, 14), Qt.AlignLeft | Qt.AlignVCenter,
-                       f"↓ {min(hist):.0f}   ↑ {max(hist):.0f}")
-        if len(hist) > 1:  # gráfico: linha + área em degradê
-            top, bottom = r.top() + 64, r.bottom() - 4
+            g.setPen(QColor(tone))
+            g.drawText(box, align | Qt.AlignVCenter, g.fontMetrics().elidedText(value, Qt.ElideRight, int(box.width())))
+            return g.fontMetrics().horizontalAdvance(value)
+
+        label_ = f"{self.name} · {self.origin}" if self.origin else self.name
+        text(QRectF(inner.left(), inner.top(), inner.width(), 16), label_, 12, QFont.DemiBold, p.muted)
+        val = hist[-1] if hist else None
+        number = "—" if val is None else (f"{val:.1f}" if self.kind == "temp" else f"{val:.0f}")
+        row = QRectF(inner.left(), inner.top() + 19, inner.width(), 30)
+        width = text(row, number, 25, QFont.Bold, p.text)
+        text(QRectF(row.left() + width + 4, row.top() + 4, 40, row.height() - 4), "°C" if self.kind == "temp" else "RPM",
+             12, QFont.Bold, color)
+        if hist:
+            box = QRectF(inner.right() - 84, row.top(), 84, row.height())
+            text(box.adjusted(0, 0, 0, -15), f"máx {max(hist):.0f}", 10, QFont.Normal, p.faint, Qt.AlignRight)
+            text(box.adjusted(0, 15, 0, 0), f"mín {min(hist):.0f}", 10, QFont.Normal, p.faint, Qt.AlignRight)
+        if len(hist) > 1:  # gráfico: linha + área em degradê, com o ponto do agora
+            top, bottom = inner.top() + 54, inner.bottom()
             lo, hi = min(hist), max(hist)
-            span = (hi - lo) or 1.0
-            n = HISTORY
-            pts = [QPointF(r.left() + 6 + (r.width() - 12) * (n - len(hist) + i) / (n - 1),
-                           bottom - (v - lo) / span * (bottom - top)) for i, v in enumerate(hist)]
-            area = QPainterPath(QPointF(pts[0].x(), bottom))
-            for pt in pts:
-                area.lineTo(pt)
-            area.lineTo(QPointF(pts[-1].x(), bottom))
+            span = max(hi - lo, 4.0 if self.kind == "temp" else 100.0)   # oscilação mínima não vira montanha
+            base = (lo + hi - span) / 2
+            pts = [QPointF(inner.left() + inner.width() * (HISTORY - len(hist) + i) / (HISTORY - 1),
+                           bottom - (v - base) / span * (bottom - top)) for i, v in enumerate(hist)]
+            line = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                line.lineTo(pt)
+            area = QPainterPath(line)
+            area.lineTo(pts[-1].x(), bottom)
+            area.lineTo(pts[0].x(), bottom)
             fill = QLinearGradient(0, top, 0, bottom)
-            c1 = QColor(color)
-            c1.setAlpha(90)
-            c2 = QColor(color)
+            c1, c2 = QColor(color), QColor(color)
+            c1.setAlpha(80)
             c2.setAlpha(0)
             fill.setColorAt(0, c1)
             fill.setColorAt(1, c2)
             g.setPen(Qt.NoPen)
             g.setBrush(fill)
             g.drawPath(area)
-            line = QPainterPath(pts[0])
-            for pt in pts[1:]:
-                line.lineTo(pt)
-            g.setPen(QPen(color, 1.6))
+            g.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             g.setBrush(Qt.NoBrush)
             g.drawPath(line)
+            g.setPen(Qt.NoPen)
+            g.setBrush(color)
+            g.drawEllipse(pts[-1], 2.6, 2.6)
         g.end()
 
 
@@ -734,7 +774,8 @@ class SensorDashboardCard(DragFx, QFrame):
 
     def enable_child_drag(self) -> None:
         for child in self.findChildren(QWidget):
-            child.installEventFilter(self)
+            if not isinstance(child, SensorTile):   # o sensor tem o arraste dele
+                child.installEventFilter(self)
 
     def _start_drag(self) -> None:
         self._drag_with_fx(self.MIME, self.entry_id)
@@ -765,6 +806,11 @@ class SensorDashboardCard(DragFx, QFrame):
         self._press_pos = None
 
     def dragEnterEvent(self, ev) -> None:
+        if ev.mimeData().hasFormat(SensorTile.MIME):
+            ev.setDropAction(Qt.MoveAction)
+            ev.accept()
+            self._set_hot(True)
+            return
         if ev.mimeData().hasFormat(self.MIME):
             source = bytes(ev.mimeData().data(self.MIME)).decode("utf-8", "replace")
             if source != self.entry_id:
@@ -775,6 +821,15 @@ class SensorDashboardCard(DragFx, QFrame):
         ev.ignore()
 
     def dropEvent(self, ev) -> None:
+        if ev.mimeData().hasFormat(SensorTile.MIME):
+            sid = bytes(ev.mimeData().data(SensorTile.MIME)).decode("utf-8", "replace")
+            self._set_hot(False)
+            ev.setDropAction(Qt.MoveAction)
+            ev.accept()
+            target = sensor_layout.components_for(self.page._dashboard_layout(), self.entry_id)
+            if target:   # depois do arraste: refazer a grade agora destruiria quem está sendo arrastado
+                QTimer.singleShot(0, lambda: self.page._move_sensor(sid, target[0]))
+            return
         if not ev.mimeData().hasFormat(self.MIME):
             ev.ignore()
             return
@@ -961,8 +1016,8 @@ class FansPage(QWidget):
 
         self.temps_box, tl = section(
             "Sensores",
-            "Arraste um cartão sobre outro para agrupar componentes. Clique com o botão direito para separar, "
-            "minimizar, mudar a largura, reorganizar ou escolher uma cor para cada componente.",
+            "Arraste um sensor para levá-lo a outro cartão, ou um cartão sobre outro para agrupar. O botão direito "
+            "move, separa, minimiza, muda a largura e a cor.",
             icon="thermo", tone="accent",
         )
         self.sensor_grid = QGridLayout()
@@ -1409,15 +1464,50 @@ class FansPage(QWidget):
                 name = rpm_sensor_name(cfg, sensor.id, sensor.name)
                 add(sensor.hardware, (sensor.id + "#rpm", name, "rpm"))
 
+        groups = sensor_layout.apply_moves(groups, cfg.get("sensor_dashboard"))
         return {
-            hardware: (component_display_name(cfg, hardware), items)
+            hardware: (self._component_title(hardware), items)
             for hardware, items in groups.items()
         }
+
+    def _component_title(self, hardware: str) -> str:
+        cfg = self.win.manager.config.fans
+        if hardware.startswith(sensor_layout.NEW_CARD_PREFIX):
+            return (cfg.get("components") or {}).get(hardware) or "Meu cartão"
+        return component_display_name(cfg, hardware)
+
+    def _home_of(self, sensor_id: str) -> str:
+        """O componente a que o sensor pertence de verdade."""
+        snap = self.win.fans.snapshot()
+        for sensor in self.temps:
+            if sensor.id == sensor_id:
+                return sensor.hardware or "Outros"
+        for sensor in [*snap.rpm_sensors, *snap.fans]:
+            if sensor_id.startswith((sensor.id + "#", sensor.id.replace("/control/", "/fan/") + "#")):
+                return sensor.hardware or "Outros"
+        return ""
+
+    def _move_sensor(self, sensor_id: str, target: str | None) -> None:
+        layout = self.win.manager.config.fans.setdefault("sensor_dashboard", self._dashboard_layout())
+        sensor_layout.set_sensor_home(layout, sensor_id, None if target == self._home_of(sensor_id) else target)
+        self._save_dashboard()
+
+    def _sensor_menu(self, sensor_id: str, hardware: str, global_pos) -> None:
+        menu = QMenu(self)
+        move = menu.addMenu("Mover para...")
+        for other, (title, _items) in self._sensors(self.win.fans.snapshot()).items():
+            if other != hardware:
+                move.addAction(title, lambda o=other: self._move_sensor(sensor_id, o))
+        move.addSeparator()
+        move.addAction("Um cartão novo", lambda: self._move_sensor(sensor_id, sensor_layout.new_card_id()))
+        if sensor_id in sensor_layout.moved_sensors(self.win.manager.config.fans.get("sensor_dashboard")):
+            menu.addAction("Voltar ao cartão original", lambda: self._move_sensor(sensor_id, None))
+        menu.exec(global_pos)
 
     def _save_component_name(self, hardware: str, editor: QLineEdit) -> None:
         aliases = self.win.manager.config.fans.setdefault("components", {})
         custom = editor.text().strip()
-        if custom and custom.casefold() != hardware.casefold():
+        if custom and custom.casefold() != hardware.casefold() and custom != "Meu cartão":
             aliases[hardware] = custom
         else:
             aliases.pop(hardware, None)
@@ -1545,6 +1635,30 @@ class FansPage(QWidget):
         sensor_layout.move_entry(layout, entry_id, delta)
         self._save_dashboard()
 
+    def _component_head(self, hardware: str, display: str) -> QHBoxLayout:
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        color = self._component_color(hardware)
+        icon = QLabel()
+        icon.setFixedSize(32, 32)
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setPixmap(icon_pixmap(component_icon(display + " " + hardware), color, 19))
+        tint = QColor(color)
+        icon.setStyleSheet(f"background: rgba({tint.red()}, {tint.green()}, {tint.blue()}, 36); border-radius: 9px;")
+        head.addWidget(icon)
+        editor = QLineEdit(display)
+        editor.setObjectName("inline")
+        editor.setAccessibleName(f"Nome do componente {hardware}")
+        editor.setToolTip("Nome deste cartão (vale em todas as abas)")
+        editor.setCursorPosition(0)
+        editor.editingFinished.connect(lambda h=hardware, e=editor: self._save_component_name(h, e))
+        head.addWidget(editor, 1)
+        dot = button("●", "icon", tip=f"Escolher cor de {display}")
+        dot.setStyleSheet(f"color: {color};")
+        dot.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
+        head.addWidget(dot)
+        return head
+
     def _component_widget(self, hardware: str, display: str, items: list[tuple[str, str, str]],
                           show_heading: bool = True) -> QWidget:
         body = QWidget()
@@ -1553,25 +1667,14 @@ class FansPage(QWidget):
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(8)
         if show_heading:
-            head = QHBoxLayout()
-            head.addWidget(label("Componente", "field"))
-            component_editor = QLineEdit(display)
-            component_editor.setObjectName("inline")
-            component_editor.setAccessibleName(f"Nome do componente {hardware}")
-            component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
-            component_editor.editingFinished.connect(
-                lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
-            )
-            head.addWidget(component_editor, 1)
-            color_button = button("●", "icon", tip=f"Escolher cor de {display}")
-            color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
-            color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
-            head.addWidget(color_button)
+            head = self._component_head(hardware, display)
             bl.addLayout(head)
         grid = QGridLayout()
         grid.setSpacing(10)
         for i, (sid, name, kind) in enumerate(items):
-            tile = SensorTile(self, sid, name, kind, hardware)
+            home = self._home_of(sid)
+            tile = SensorTile(self, sid, name, kind, hardware,
+                              self._component_title(home) if home and home != hardware else "")
             self.tiles.append(tile)
             grid.addWidget(tile, i // 2, i % 2)
         bl.addLayout(grid)
@@ -1641,20 +1744,7 @@ class FansPage(QWidget):
             else:
                 hardware = hardware_ids[0]
                 display, items = groups[hardware]
-                head = QHBoxLayout()
-                head.addWidget(label("Componente", "field"))
-                component_editor = QLineEdit(display)
-                component_editor.setObjectName("inline")
-                component_editor.setAccessibleName(f"Nome do componente {hardware}")
-                component_editor.setToolTip(f"Nome compartilhado do componente {hardware} em todas as abas")
-                component_editor.editingFinished.connect(
-                    lambda h=hardware, editor=component_editor: self._save_component_name(h, editor)
-                )
-                head.addWidget(component_editor, 1)
-                color_button = button("●", "icon", tip=f"Escolher cor de {display}")
-                color_button.setStyleSheet(f"color: {self._component_color(hardware)};")
-                color_button.clicked.connect(lambda _=False, h=hardware: self._choose_component_color(h))
-                head.addWidget(color_button)
+                head = self._component_head(hardware, display)
                 card_layout.addLayout(head)
                 content = self._component_widget(hardware, display, items, show_heading=False)
                 card_layout.addWidget(content)

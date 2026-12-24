@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QBoxLayout,
 from ..color import RGB
 from ..devices.base import Zone
 from . import art, glass
+from . import aorus_art
 from .theme import SYNTRA, Palette
 
 # ===================================================================== ícones
@@ -283,7 +284,7 @@ DEVICE_ICONS = [("keyboard", "Teclado"), ("mouse", "Mouse"), ("motherboard", "Pl
                 ("speaker", "Caixa de som"), ("light", "Luminária"), ("generic", "Outro")]
 ZONE_KINDS = [("strip", "Fita de LED"), ("fan", "Fan"), ("pump", "Bomba do water cooler"), ("cooler", "Radiador / cooler"),
               ("case", "Gabinete"), ("light", "Luminária"),
-              ("aorus", "Letreiro AORUS"), ("eagle", "Símbolo da águia"), ("ramslot", "Slots de memória"),
+              ("aorus", "Letreiro AORUS"), ("eagle", "Águia AORUS"), ("ramslot", "Slots de memória"),
               ("pcie", "Slot PCI Express"), ("generic", "Outro")]
 ICON_NAMES = dict(DEVICE_ICONS)
 
@@ -302,10 +303,8 @@ def _draw_icons() -> None:
                     p.lineTo(*q)
         return fn
 
-    add("aorus", lines([(3, 18), (8, 6), (13, 18)], [(5, 14), (11, 14)], [(16, 7), (21, 7)], [(16, 12), (20, 12)],
-                       [(16, 17), (21, 17)]))
-    add("eagle", lines([(3, 14), (7, 8), (13, 6), (21, 3), (18, 9), (21, 10), (15, 15), (10, 21), (9, 15), (12, 12),
-                        (7, 12), (5, 17), (3, 14)]))
+    add("aorus", lambda p: p.addPath(aorus_art.name(QRectF(1, 7, 22, 10))))
+    add("eagle", lambda p: p.addPath(aorus_art.eagle(QRectF(2, 2, 20, 20))))
     add("ramslot", lines([(5, 4), (5, 20)], [(10, 4), (10, 20)], [(14, 4), (14, 20)], [(19, 4), (19, 20)]))
     add("pcie", lines([(3, 9), (18, 9), (18, 15), (3, 15), (3, 9)], [(7, 12), (15, 12)], [(20, 7), (20, 17)]))
 

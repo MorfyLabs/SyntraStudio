@@ -181,3 +181,36 @@ def set_component_color(layout: dict, component: str, color: str | None) -> None
 def set_group_name(layout: dict, group_id: str, name: str) -> None:
     if group_id in layout.get("groups", {}) and name.strip():
         layout["groups"][group_id]["name"] = name.strip()
+
+
+# -- um sensor mudado de cartão ----------------------------------------------
+NEW_CARD_PREFIX = "@card:"
+
+
+def moved_sensors(layout) -> dict[str, str]:
+    raw = (layout or {}).get("moved") if isinstance(layout, dict) else None
+    return {str(k): str(v) for k, v in raw.items() if v} if isinstance(raw, dict) else {}
+
+
+def set_sensor_home(layout: dict, sensor_id: str, target: str | None) -> None:
+    """Mostra o sensor no cartão ``target``; ``None`` devolve ao componente de onde ele é."""
+    moved = moved_sensors(layout)
+    if target is None:
+        moved.pop(sensor_id, None)
+    else:
+        moved[sensor_id] = target
+    layout["moved"] = moved
+
+
+def new_card_id() -> str:
+    return f"{NEW_CARD_PREFIX}{uuid4().hex[:8]}"
+
+
+def apply_moves(groups: dict[str, list], layout) -> dict[str, list]:
+    """``{componente: [(id, ...)]}`` já com os sensores mudados de lugar; cartão que ficou vazio some."""
+    moved = moved_sensors(layout)
+    out = {hardware: [] for hardware in groups}
+    for hardware, items in groups.items():
+        for item in items:
+            out.setdefault(moved.get(item[0], hardware), []).append(item)
+    return {hardware: items for hardware, items in out.items() if items}

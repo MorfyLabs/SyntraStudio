@@ -291,3 +291,16 @@ def test_cadence_keeps_curve_sources_fast():
     assert svc.cadence(f) == (1, 1)               # curva que usa a GPU: GPU a cada segundo
     Cfg.fans = {}
     assert svc.cadence(f) == (4, 2)               # sem curvas e sem ninguém olhando
+
+
+def test_one_sensor_can_move_to_another_card_and_back():
+    from syntra_studio import sensor_layout as sl
+
+    groups = {"DIMM 1": [("ram1", "Temp", "temp")], "CPU": [("cpu", "Core", "temp")]}
+    layout: dict = {}
+    sl.set_sensor_home(layout, "ram1", "CPU")
+    moved = sl.apply_moves(groups, layout)
+    assert list(moved) == ["CPU"] and [i[0] for i in moved["CPU"]] == ["ram1", "cpu"]
+    assert sl.normalize_layout(layout, list(moved))["moved"] == {"ram1": "CPU"}
+    sl.set_sensor_home(layout, "ram1", None)
+    assert sl.apply_moves(groups, layout) == groups

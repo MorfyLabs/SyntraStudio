@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QMimeData, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QColor, QDrag, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPolygonF)
 from PySide6.QtWidgets import QAbstractButton, QApplication, QGridLayout, QSizePolicy, QWidget
 
 from ..devices import commander_xt
 from ..devices.base import Device
-from . import art, glass
+from . import aorus_art, art, glass
 from .widgets import ThemedWidget
 
 if TYPE_CHECKING:
@@ -182,48 +182,24 @@ def _draw_stick(g: QPainter, r: QRectF, colors: list) -> None:
             g.drawRoundedRect(QRectF(cell.left() + 1, cell.top() + 1, cell.width() - 2, cell.height() * .3), 1, 1)
 
 
-def _draw_lettering(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
-    """O letreiro AORUS aceso, como vem escrito na placa."""
-    font = QFont(g.font())
-    font.setPixelSize(40)
-    font.setWeight(QFont.Black)
-    font.setItalic(True)
-    font.setLetterSpacing(QFont.PercentageSpacing, 112)
-    path = QPainterPath()
-    path.addText(0, 0, font, "AORUS")
-    box = path.boundingRect()
-    k = min((r.width() - 4) / box.width(), r.height() * .62 / box.height())
-    g.save()
-    g.translate(r.center())
-    g.scale(k, k)
-    g.translate(-box.center())
+def _draw_brand(g: QPainter, path: QPainterPath, color: QColor, lit: bool) -> None:
+    """Um desenho da marca aceso: brilho em volta e o corpo na cor da luz."""
     if lit:
-        for width, alpha in ((9, .12), (5, .22)):
-            g.setPen(QPen(art._a(color, alpha), width / k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        for width, alpha in ((7, .10), (3.5, .22)):
+            g.setPen(QPen(art._a(color, alpha), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            g.setBrush(Qt.NoBrush)
             g.drawPath(path)
     g.setPen(Qt.NoPen)
     g.setBrush(color)
     g.drawPath(path)
-    g.restore()
 
 
-# Cabeça de águia de perfil, em coordenadas de 0 a 100 (desenho próprio, não é a arte da marca).
-_EAGLE = ((4, 58), (20, 34), (44, 20), (70, 18), (96, 6), (84, 30), (98, 28), (80, 48), (94, 50), (70, 64),
-          (82, 70), (54, 76), (40, 96), (36, 68), (48, 56), (30, 54), (22, 70), (20, 52))
+def _draw_lettering(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
+    _draw_brand(g, aorus_art.name(r.adjusted(2, 0, -2, 0)), color, lit)
 
 
 def _draw_eagle(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
-    k = min(r.width(), r.height()) / 100
-    o = QPointF(r.center().x() - 50 * k, r.center().y() - 50 * k)
-    head = QPolygonF([o + QPointF(x * k, y * k) for x, y in _EAGLE])
-    if lit:
-        art._halo(g, r.center(), 56 * k, 46 * k, color, .4)
-    g.setPen(QPen(art._a(color, .55), 3 * k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    g.setBrush(color)
-    g.drawPolygon(head)
-    g.setPen(Qt.NoPen)
-    g.setBrush(QColor("#0E1024"))
-    g.drawEllipse(o + QPointF(43 * k, 36 * k), 4.6 * k, 4.6 * k)   # o olho
+    _draw_brand(g, aorus_art.eagle(r), color, lit)
 
 
 def _draw_ram_slots(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
