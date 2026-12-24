@@ -6,7 +6,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
 from .. import pad_learn, pad_vibe
@@ -16,7 +16,7 @@ from .vibe_card import MotorIcon, VibeCard, Wave
 from .pad_view import MotionView, PadView, photo_model
 from .pages import page_scroll, section
 from .raw_mouse import GAMESIR_IDS, MouseKeys, key_event
-from .widgets import AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
+from .widgets import SegmentedTabs, AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
 
 
 NAMES = {
@@ -78,7 +78,7 @@ class GamepadPage(QWidget):
         self.edit_game = getattr(win, "pad_edit_game", {}).get(pad_id, "")
         self.motion = None
         pad = win.gamepads.pad(pad_id)
-        self.title = label(pad.name if pad else "Controle", "h1")
+        self.title = label(pad.name if pad else "Controle", "devTitle")
         self.sub = label("", "muted")
         frame = QVBoxLayout(self)
         frame.setContentsMargins(0, 0, 0, 0)
@@ -134,8 +134,10 @@ class GamepadPage(QWidget):
             tabs.append(("energia", "Energia", [self._power_section()]))
         tabs.append(("dicas", "Dicas", [self._tips_section(pad)]))
 
-        self.tab_bar = ChipGroup([(k, t) for k, t, _w in tabs], None)
-        outer.addWidget(self.tab_bar)
+        icons = {"luz": "sparkles", "gatilhos": "pulse", "vibracao": "speaker", "movimento": "cycle", "extras": "puzzle",
+                 "drift": "settings", "perfis": "profiles", "energia": "power", "dicas": "info"}
+        self.tab_bar = SegmentedTabs([(k, t, icons[k]) for k, t, _w in tabs], "")
+        outer.addWidget(self.tab_bar, 0, Qt.AlignLeft)
 
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
         hint = ("Os botões acendem na foto de frente, inclusive LB e RB; LT e RT na de costas. L4, R4, L5, R5, M, "
@@ -711,34 +713,36 @@ class GamepadPage(QWidget):
             self.drift_live[side] = label("", "muted")
             head.addWidget(self.drift_live[side])
             dl.addLayout(head)
-            row = QHBoxLayout()
-            for key, text, lo, hi, val in (("inner", "Zona morta", 0, 40, round(cal.get("inner", 0) * 100)),
-                                           ("outer", "Alcance máximo", 60, 100, round(cal.get("outer", 1) * 100))):
-                row.addWidget(label(text, "field"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(12)
+            for r, (key, text, lo, hi, val) in enumerate((("inner", "Zona morta", 0, 40, round(cal.get("inner", 0) * 100)),
+                                           ("outer", "Alcance máximo", 60, 100, round(cal.get("outer", 1) * 100)))):
+                grid.addWidget(label(text, "field"), r, 0)
                 sl = QSlider(Qt.Horizontal)
                 sl.setRange(lo, hi)
                 sl.setValue(int(val))
                 sl.setMinimumWidth(70)
                 sl.valueChanged.connect(lambda _v, sd=side: self._drift_sliders_changed(sd))
-                row.addWidget(sl, 1)
+                grid.addWidget(sl, r, 1)
                 val_lbl = label(f"{sl.value()}%", "value")
                 sl.valueChanged.connect(lambda v, lb=val_lbl: lb.setText(f"{v}%"))
-                row.addWidget(val_lbl)
+                grid.addWidget(val_lbl, r, 2)
                 self.drift_sliders[f"{side}.{key}"] = sl
-            dl.addLayout(row)
-        row = QHBoxLayout()
-        for side, text in (("lt", "Zona morta do gatilho E"), ("rt", "Zona morta do gatilho D")):
-            row.addWidget(label(text, "field"))
+            dl.addLayout(grid)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        for r, (side, text) in enumerate((("lt", "Zona morta do gatilho E"), ("rt", "Zona morta do gatilho D"))):
+            grid.addWidget(label(text, "field"), r, 0)
             sl = QSlider(Qt.Horizontal)
             sl.setRange(0, 30)
             sl.setValue(round(float(d.get(side, 0)) * 100))
             sl.valueChanged.connect(lambda _v: self._drift_sliders_changed(None))
-            row.addWidget(sl, 1)
+            grid.addWidget(sl, r, 1)
             val_lbl = label(f"{sl.value()}%", "value")
             sl.valueChanged.connect(lambda v, lb=val_lbl: lb.setText(f"{v}%"))
-            row.addWidget(val_lbl)
+            grid.addWidget(val_lbl, r, 2)
             self.drift_sliders[side] = sl
-        dl.addLayout(row)
+        dl.addLayout(grid)
         row = QHBoxLayout()
         self.cal_btn = button("Calibrar (solte os analógicos)", "primary")
         self.cal_btn.clicked.connect(self._start_calibration)

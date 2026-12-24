@@ -48,14 +48,14 @@ class Palette:
 
 
 SYNTRA = Palette("syntra", bg="#0A0B1E", surface="#121431", raised="#191C42", line="#2B2F63", text="#E9EBFF",
-                 muted="#9AA0CC", faint="#626897", accent="#35D6FF", on_accent="#04121A",
+                 muted="#9AA0CC", faint="#8389B8", accent="#35D6FF", on_accent="#04121A",
                  ok="#4DFFA6", warn="#FFB020", error="#FF5D5D", amber="#B14DFF")
 DARK = Palette("black", bg="#0C0E17", surface="#131624", raised="#1B1F31", line="#272D47", text="#ECEEF8",
-               muted="#9AA1BD", faint="#656C8A", accent="#22D3EE", on_accent="#04121A",
+               muted="#9AA1BD", faint="#8088A6", accent="#22D3EE", on_accent="#04121A",
                ok="#3FCF8E", warn="#E5A019", error="#EF5F5F", amber="#9577F7", flat=True,
                fill="#0E7C99", fill2="#6346C9")
 LIGHT = Palette("light", bg="#F3F6FC", surface="#FFFFFF", raised="#EDF2FA", line="#DBE2F1", text="#161A2E",
-                muted="#555D7A", faint="#959CB5", accent="#08809F", on_accent="#FFFFFF",
+                muted="#555D7A", faint="#666E8A", accent="#08809F", on_accent="#FFFFFF",
                 ok="#16845A", warn="#B26D00", error="#C62828", amber="#7447D6", flat=True,
                 fill="#097B99", fill2="#6D43CF")
 
@@ -158,8 +158,9 @@ QFrame#line {{ background: {edge}; min-height: 1px; max-height: 1px; border: non
 
 QLabel {{ background: transparent; }}
 QLabel#brand {{ font-family: '{DISPLAY_FONT}', 'Segoe UI'; font-size: 16px; font-weight: 600; letter-spacing: 7px; }}
-QLabel#h1 {{ font-family: '{DISPLAY_FONT}'; font-size: 32px; font-weight: 700; }}
+QLabel#h1 {{ font-family: '{DISPLAY_FONT}'; font-size: 28px; font-weight: 700; }}
 QLabel#h2 {{ font-family: '{DISPLAY_FONT}'; font-size: 17px; font-weight: 700; }}
+QLabel#devTitle {{ font-family: '{DISPLAY_FONT}'; font-size: 20px; font-weight: 700; }}
 QLabel#rowTitle {{ font-size: 14px; font-weight: 600; }}
 QLabel#keycap {{ background: {field_bg}; border: 1px solid {edge}; border-radius: 10px; padding: 8px 22px;
     min-width: 92px; font-size: 13px; font-weight: 600; qproperty-alignment: AlignCenter; }}
@@ -172,9 +173,7 @@ QLabel#value {{ color: {p.accent}; font-size: 13px; font-family: Consolas; }}
 QLabel#channel {{ color: {p.accent}; font-size: 14px; font-weight: 600; font-family: Consolas; }}
 QLabel#warn {{ color: {p.warn}; font-size: 12px; }}
 QLabel#error {{ color: {p.error}; font-size: 12px; }}
-QLabel#toast {{ background: {p.raised}; color: {p.text}; border: 1px solid {p.line}; border-left: 4px solid {p.accent}; border-radius: 12px; padding: 11px 20px 11px 16px; font-size: 13px; font-weight: 600; }}
-QLabel#toast[kind="error"] {{ border-left: 4px solid {p.error}; }}
-QLabel#toast[kind="ok"] {{ border-left: 4px solid {p.ok}; }}
+QLabel#toast {{ background: {p.raised}; color: {p.text}; border: 1px solid {p.line}; border-radius: 12px; padding: 12px 18px 12px 44px; font-size: 13px; font-weight: 600; }}
 
 QPushButton {{ background: transparent; border: 1px solid transparent; color: {p.text}; border-radius: 12px; padding: 8px 18px; font-size: 13px; font-weight: 600; }}
 QPushButton:hover {{ border: 1px solid transparent; background: transparent; }}
@@ -219,7 +218,7 @@ QComboBox::down-arrow {{ {arrow} width: 16px; height: 16px; }}
 QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.line}; border-radius: 8px; padding: 4px; outline: 0;
     selection-background-color: {t(.16)}; selection-color: {p.text}; }}
 QLineEdit#title {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 2px 6px;
-    font-family: '{DISPLAY_FONT}', 'Segoe UI'; font-size: 24px; font-weight: 600; }}
+    font-family: '{DISPLAY_FONT}', 'Segoe UI'; font-size: 20px; font-weight: 700; }}
 QLineEdit#title:hover {{ border: 1px solid {p.line}; }}
 QLineEdit#title:focus {{ border: 2px solid {p.accent}; padding: 1px 5px; }}
 QLineEdit#inline {{ background: transparent; border: 1px solid transparent; padding: 4px 6px; font-size: 14px; }}
@@ -310,6 +309,11 @@ QWidget#round5Page QCheckBox::indicator:checked, QWidget#round5Page QListView::i
     background: {p.accent}; border: 1px solid {p.accent}; }}
 QWidget#round5Page QCheckBox::indicator:disabled {{ border: 1px solid {p.line}; background: {p.surface}; }}
 
+QListWidget#pickList {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 12px;
+    padding: 6px; outline: 0; }}
+QListWidget#pickList::item {{ padding: 8px 10px; border-radius: 8px; }}
+QListWidget#pickList::item:hover {{ background: {t(.08)}; }}
+QListWidget#pickList::item:selected {{ background: {t(.18)}; color: {p.text}; }}
 QWidget#round5Page QListWidget {{ background: {p.raised}; border: 1px solid {t(.65, p.line)}; border-radius: 12px;
     padding: 4px; outline: 0; }}
 QWidget#round5Page QListWidget::item {{ padding: 6px 8px; border-radius: 8px; }}

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import gamepad as gp
-from . import pad_learn
+from . import hotplug, pad_learn
 from .gamesir_link import GamesirLink
 from .pad_vibe import VibeMixer
 from .trigger_rumble import TriggerRumble
@@ -393,13 +393,16 @@ class GamepadService:
             self.xinput = XInput()
         except OSError as exc:
             log.info("XInput indisponível: %s", exc)
-        next_scan = 0.0
+        next_scan, scanned, seen = 0.0, float("-inf"), -1
         while not self._stop.is_set():
             now = time.monotonic()
             if now >= next_scan:
                 next_scan = now + SCAN_S
                 try:
-                    self._scan_hid()
+                    changes = hotplug.count()
+                    if seen != changes or now - scanned >= hotplug.interval(SCAN_S):
+                        scanned, seen = now, changes  # a lista HID é cara: só quando algo mudou (e uma de segurança)
+                        self._scan_hid()
                     self._scan_xinput(full=True)
                     self._check_profiles()
                     self._check_audio()
@@ -588,6 +591,7 @@ class GamepadService:
             if pad is not None:
                 self.version += 1
                 log.info("controle desconectado: %s", pad.name)
+                hotplug.changed()  # pode ter sido só um tropeço: procura de novo por alguns segundos
         if r is not None:
             r.stop()
         if pad is not None and self.vpads is not None and self.vpads.active(pad_id):

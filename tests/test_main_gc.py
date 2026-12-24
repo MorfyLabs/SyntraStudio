@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from syntra_studio.gui.main_gc import MainThreadGC  # noqa: E402
+from syntra_studio.gui.gc_guard import YOUNG, InterfaceGC, due  # noqa: E402
 
 
 def _discarded(gone):
@@ -23,7 +23,7 @@ def test_background_threads_never_destroy_widgets():
     before, ran = gc.isenabled(), []
     note = lambda phase, info: ran.append(threading.current_thread().name)     # noqa: E731
     gc.enable()
-    keeper = MainThreadGC()
+    keeper = InterfaceGC(None)
     gc.callbacks.append(note)
     try:
         assert not gc.isenabled()
@@ -33,13 +33,15 @@ def test_background_threads_never_destroy_widgets():
         t.start(), t.join()
         assert not ran and not gone
         keep = [[] for _ in range(5000)]
-        assert keeper.check() >= 0 and set(ran) == {"MainThread"}
+        assert len(keep) >= YOUNG and due() is not None
+        keeper.collect()
+        assert set(ran) == {"MainThread"}
         gc.collect()
         assert gone == ["MainThread"] and keep
-        assert keeper.check() == -1                # sem lixo novo, não trabalha à toa
+        assert due() is None                       # sem lixo novo, não trabalha à toa
     finally:
         gc.callbacks.remove(note)
-        keeper.stop()
-        assert gc.isenabled()
+        keeper._timer.stop()
+        gc.enable()
         if not before:
             gc.disable()

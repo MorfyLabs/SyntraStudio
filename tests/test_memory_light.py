@@ -194,8 +194,8 @@ def test_rgb_on_game_turns_keyboard_live_and_paints_it(keyboard, monkeypatch):  
 def test_status_counts_everything_on_home(keyboard, monkeypatch):  # noqa: F811
     from syntra_studio.inventory import Peripheral
     _qapp, win, _kb, _io = keyboard
-    before = win.connected_count()
+    before = win.device_counts()[0]
     win.peripherals = [Peripheral("mouse", "Redragon M686", "25A7:FA35"), Peripheral("headset", "JBL Quantum 610", "0ECB:205C")]
-    assert win.connected_count() == before + 2
+    assert win.device_counts()[0] == before + 2
     monkeypatch.setattr(type(win.manager), "openrgb_status", "ok")
-    assert win.openrgb_state()[1] == f"Conectado, {before + 2} dispositivos"
+    assert win.openrgb_state()[1] == f"{before + 2} aparelhos, {len(win.devices)} com luz pelo Syntra"

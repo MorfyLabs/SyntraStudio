@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QPushButton, QSizePolicy
 
 from .. import rapoo_model as rm
 from .glass import alpha
+from .smooth_buttons import SoftButton
 from .widgets import ThemedWidget
 
 MODIFIER_KEYS = (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr)
@@ -141,7 +142,7 @@ class DpiBars(QPushButton, ThemedWidget):
         g.end()
 
 
-class KeyCapture(QPushButton):
+class KeyCapture(SoftButton):
     """Botão que, ao clicar, espera uma combinação (Ctrl+Shift+X) e a devolve em ``captured``. Esc cancela."""
 
     captured = Signal(str)
@@ -188,7 +189,7 @@ class KeyCapture(QPushButton):
             self.captured.emit(name)
 
 
-class RecordButton(QPushButton):
+class RecordButton(SoftButton):
     """Grava as teclas apertadas/soltas **dentro do Syntra** (com o foco neste botão), com o tempo entre elas."""
 
     recorded = Signal(str, bool, int)   # tecla, apertada?, atraso em ms

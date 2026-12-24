@@ -23,6 +23,10 @@ THEMES = ("syntra", "black", "light")  # "black" é o Dark
 MAX_RECENT = 8
 
 
+def _is_off(mode: str | None) -> bool:
+    return mode in ("sw:off", "off")
+
+
 def _write_json(path: Path, data) -> None:
     write_json(path, data, ensure_ascii=False)
 
@@ -55,13 +59,17 @@ class UiPrefs:
     mobile: bool = False
     # Aviso de bateria fraca (%); 0 = sem aviso
     battery_low: int = 20
+    # Luzes apagadas pelo botão (Todos ou um aparelho) e o que cada aparelho mostrava antes:
+    # {id: {"mode", "zones"}}. Em disco, para "Acender" devolver tudo mesmo depois de reabrir o app
+    lights_off: bool = False
+    lights_before: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "UiPrefs":
         path = path or config_dir() / "ui.json"
         raw = read_json(path) or {}
         wrong = [k for k, kind in (("recent_colors", list), ("all_excluded", list), ("devices", dict),
-                                   ("optimizer", dict)) if raw.get(k) is not None and not isinstance(raw[k], kind)]
+                                   ("optimizer", dict), ("lights_before", dict)) if raw.get(k) is not None and not isinstance(raw[k], kind)]
         if wrong:
             backup_bad(path)
             raw = {k: v for k, v in raw.items() if k not in wrong}
@@ -80,6 +88,8 @@ class UiPrefs:
             profile_dirty=bool(raw.get("profile_dirty", False)),
             mobile=raw.get("mobile") is True,
             battery_low=low if (low := raw.get("battery_low")) in (0, 10, 15, 20, 30) else 20,
+            lights_off=raw.get("lights_off") is True,
+            lights_before={str(k): v for k, v in (raw.get("lights_before") or {}).items() if isinstance(v, dict)},
         )
 
     # -- personalização de dispositivos e saídas ---------------------------------
@@ -121,6 +131,31 @@ class UiPrefs:
 
     def save(self, path: Path | None = None) -> None:
         _write_json(path or config_dir() / "ui.json", asdict(self))
+
+    # -- apagar e acender --------------------------------------------------------
+    def put_out(self, dev_id: str, settings) -> None:
+        """Apaga nos ajustes o aparelho inteiro, inclusive as saídas com efeito próprio, guardando o que havia."""
+        off = _is_off(settings.mode)
+        if off and not settings.zones:
+            return  # já apagado: o que está guardado continua valendo
+        before = self.lights_before.get(dev_id, {})
+        self.lights_before[dev_id] = {
+            "mode": (before.get("mode") if off else None) or settings.mode,
+            "zones": {**self._saved_zones(before), **copy.deepcopy(settings.zones)}}
+        settings.mode, settings.zones = "sw:off", {}
+
+    def light_up(self, dev_id: str, settings) -> None:
+        """Devolve o que ``put_out`` guardou. Efeito escolhido enquanto estava apagado vale mais que o guardado."""
+        before = self.lights_before.pop(dev_id, {})
+        mode = before.get("mode")
+        if _is_off(settings.mode):
+            settings.mode = mode if isinstance(mode, str) and mode else "sw:static"
+        settings.zones = {**self._saved_zones(before), **settings.zones}
+
+    @staticmethod
+    def _saved_zones(before: dict) -> dict[str, dict]:
+        zones = before.get("zones")
+        return {str(k): dict(z) for k, z in zones.items() if isinstance(z, dict)} if isinstance(zones, dict) else {}
 
     def add_recent(self, color: str) -> None:
         c = _hex(color)
@@ -271,7 +306,8 @@ class ProfileStore:
     def overwrite(self, profile_id: str, manager) -> Profile | None:
         p = self.get(profile_id)
         if p:
-            p.sync_all, p.global_settings, p.devices = self.snapshot(manager)
+            p.sync_all, p.global_settings, now = self.snapshot(manager)
+            p.devices = {**p.devices, **now}  # aparelho desligado agora continua no perfil como estava salvo
             p.fans = copy.deepcopy(manager.config.fans or {})
             p.updated = time.time()
             self.save()

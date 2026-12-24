@@ -7,6 +7,7 @@ Feature Report, e escrever com HidD_SetFeature. Nada de escrita em outros aparel
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import sys
 from ctypes import wintypes
@@ -42,7 +43,14 @@ class HidInfo:
     feature_len: int
 
 
+@functools.lru_cache(maxsize=1)
 def _libs():
+    """As DLLs já preparadas (uma vez só: antes eram recarregadas dezenas de vezes por busca)."""
+    return load_libs()
+
+
+def load_libs():
+    """Uma cópia própria, para quem precisa declarar outras funções nelas (``gamepad_win``)."""
     hid = ctypes.WinDLL("hid", use_last_error=True)
     setup = ctypes.WinDLL("setupapi")
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)

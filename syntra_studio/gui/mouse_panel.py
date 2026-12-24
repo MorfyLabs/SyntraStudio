@@ -12,7 +12,7 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QBoxLayout, QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget,
+from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from . import dialogs
@@ -21,7 +21,7 @@ from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .mouse_card import MouseCard, m686
 from .pages import section
 from .battery import BatteryGauge
-from .widgets import ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
+from .widgets import pick_color, ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
 
 BUTTON_NAMES = ("Esquerdo", "Direito", "Roda (clique)", "Lateral 1", "Lateral 2", "Lateral 3", "DPI +", "DPI −")
 NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> leva DPI, luz, luz do DPI, polling e botões. "
@@ -29,6 +29,8 @@ NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> le
 
 
 log = logging.getLogger(__name__)
+
+NOT_READ = "Leia o mouse antes de gravar DPI, luz e botões"
 
 
 class _DiagBridge(QObject):
@@ -43,12 +45,13 @@ def _slider(lo: int, hi: int, val: int, step: int = 1) -> QSlider:
     sl.setSingleStep(step)
     sl.setPageStep(step * 5)
     sl.setValue(val)
-    sl.setMinimumWidth(180)
+    sl.setMinimumWidth(110)
     return sl
 
 
 class MousePanel(QWidget):
-    def __init__(self, win, dev_id: str) -> None:
+    def __init__(self, win, dev_id: str, extra: list = ()) -> None:
+        """``extra``: abas a mais, (chave, nome, ícone, conteúdo)."""
         super().__init__()
         self.setObjectName("clear")
         self.win, self.dev_id = win, dev_id
@@ -94,14 +97,16 @@ class MousePanel(QWidget):
         self._outer.addLayout(col, 1)
         col.addWidget(self._build_profile())
         self.tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"),
-                                   ("macros", "Macros", "play"), ("more", "Avançado", "settings")], "light")
+                                   ("macros", "Macros", "play")] + [e[:3] for e in extra]
+                                  + [("more", "Avançado", "settings")], "light")
         self.tabs.changed.connect(self.show_tab)
         root.addWidget(self.tabs, 0, Qt.AlignLeft)
         root.addLayout(self._outer)
         self.tab_pages: dict[str, QWidget] = {}
         for key, builders in (("light", (self._build_light,)), ("dpi", (self._build_dpi,)),
                               ("buttons", (self._build_buttons,)), ("macros", (self._build_macros,)),
-                              ("more", (self._build_polling, self._build_files, self._build_diag))):
+                              ("more", (self._build_polling, self._build_files, self._build_diag)),
+                              *((key, (lambda w=widget: w,)) for key, _t, _i, widget in extra)):
             page = QWidget()
             page.setObjectName("clear")
             pl = QVBoxLayout(page)
@@ -116,11 +121,6 @@ class MousePanel(QWidget):
         self._busy = False
         self.show_tab("light")
         self._load()
-
-    def add_more(self, widget: QWidget) -> None:
-        """Acrescenta uma caixa na aba Avançado (os ajustes do Windows)."""
-        layout = self.tab_pages["more"].layout()
-        layout.insertWidget(layout.count() - 1, widget)
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
         side_by_side = ev.size().width() >= 860
@@ -295,8 +295,7 @@ class MousePanel(QWidget):
         self.eco.set_value("eco" if self.win.prefs.devices.get(self.dev_id, {}).get("eco") else "on")
         self.eco.setToolTip("Marque à mão: o Syntra ainda não lê a posição da chave. Em ECO só a rodinha fica acesa.")
         self.eco.changed.connect(self._eco)
-        row.addWidget(self.eco)
-        row.addStretch(1)
+        row.addWidget(self.eco, 1)
         bl.addLayout(row)
         return box
 
@@ -313,7 +312,7 @@ class MousePanel(QWidget):
         bl.setSpacing(8)
         head = FlowLayout(spacing=10)
         head.addWidget(label("Memória do mouse", "field"))
-        self.state_pill = label("Não lido: leia o mouse antes de gravar", "syncPill")
+        self.state_pill = label(NOT_READ, "syncPill")
         self.state_pill.setProperty("tone", "warn")
         self.state_pill.setAccessibleName("Estado da gravação no mouse")
         self.state_pill.setToolTip(NOTE)
@@ -369,13 +368,12 @@ class MousePanel(QWidget):
 
     def _build_files(self) -> QWidget:
         box, bl = section("Perfil", "Nome, arquivo e padrão do perfil escolhido acima.", icon="settings")
-        row = QHBoxLayout()
+        row = FlowLayout(spacing=8)
         for text, fn in (("Renomear", self._rename), ("Importar perfil…", self._import), ("Exportar perfil…", self._export),
                          ("Restaurar padrão", self._restore)):
             b = button(text, "quiet")
             b.clicked.connect(fn)
             row.addWidget(b)
-        row.addStretch(1)
         bl.addLayout(row)
         return box
 
@@ -443,12 +441,11 @@ class MousePanel(QWidget):
         self.hue = HueStrip()
         self.hue.picked.connect(lambda c: self._set_color(c))
         bl.addWidget(self.hue)
-        sw = QHBoxLayout()
+        sw = FlowLayout(8)
         for c in SWATCHES:
             s = Swatch(c)
             s.clicked.connect(lambda _=False, c=c: self._set_color(c))
             sw.addWidget(s)
-        sw.addStretch(1)
         bl.addLayout(sw)
         sw = QHBoxLayout()
         self.rgb_spins = []
@@ -543,7 +540,7 @@ class MousePanel(QWidget):
         for i in range(mm.DPI_STAGE_COUNT):
             line = QHBoxLayout()
             on = ToggleSwitch(f"Estágio {i + 1}", True)
-            on.setMinimumWidth(150)
+            on.setMinimumWidth(125)
             sw = Swatch("#ff1744")
             sl = _slider(mm.DPI_MIN, mm.DPI_MAX, 1000, mm.DPI_STEP)
             val = label("1000", "value")
@@ -594,9 +591,9 @@ class MousePanel(QWidget):
         self._changed()
 
     def _dpi_color(self, i: int) -> None:
-        c = QColorDialog.getColor(QColor(self.prof.dpi[i].color), self, f"Cor do estágio {i + 1}")
-        if c.isValid():
-            self.set_dpi_color(i, c.name())
+        prof = self.prof  # se o perfil trocar com o seletor aberto, a cor não vai para o errado
+        pick_color(self.win, self.dpi_rows[i]["sw"], prof.dpi[i].color,
+                   lambda c: self.set_dpi_color(i, c) if self.prof is prof else None)
 
     def set_dpi_color(self, i: int, color: str) -> None:
         self.prof.dpi[i].color = color
@@ -943,7 +940,7 @@ class MousePanel(QWidget):
 
     def _refresh_sync(self) -> None:
         busy = self._diag_busy
-        tone, text, can = "warn", "Não lido: leia o mouse antes de gravar", False
+        tone, text, can = "warn", NOT_READ, False
         if self._base_img is not None and self._base_profile != self.draft.active:
             tone, text = "warn", "Leia o mouse com este perfil selecionado para poder gravar"
         elif self._base_img is not None:

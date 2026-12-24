@@ -8,16 +8,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QTimer, Qt
-from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFileDialog, QHBoxLayout, QListWidget, QSlider, QSpinBox, QVBoxLayout,
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QListWidget, QSlider, QSpinBox, QVBoxLayout,
                                QWidget)
 
 from . import dialogs
 from .. import rapoo_model as rm
-from .pages import page_scroll, section
+from .pages import section
 from .rapoo_view import MouseView
 from .rapoo_widgets import DpiBars, KeyCapture, RecordButton
-from .widgets import ChipGroup, FlowLayout, SegmentedTabs, ToggleSwitch, button, label
+from .widgets import ChipGroup, FlowLayout, SegmentedTabs, ToggleSwitch, button, label, state_pill
 
 NOTE = ("O Syntra reconhece o mouse e reproduz as funções do software oficial da Rapoo, mas <b>ainda não envia nada ao mouse</b>: "
         "o protocolo dele não foi decifrado e o Syntra não grava palpite no aparelho. Tudo abaixo fica guardado aqui como rascunho "
@@ -55,7 +55,7 @@ def _flow(*widgets: QWidget) -> QWidget:
 
 
 class RapooPanel(QWidget):
-    def __init__(self, win, dev_id: str, ids: str = "") -> None:
+    def __init__(self, win, dev_id: str, ids: str = "", extra: list = ()) -> None:
         super().__init__()
         self.setObjectName("clear")
         self.win, self.dev_id, self.ids = win, dev_id, ids
@@ -70,16 +70,16 @@ class RapooPanel(QWidget):
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(16)
-        col.addWidget(self._build_memory())
+        memory = self._build_memory()
         self.tabs = SegmentedTabs([("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"), ("perf", "Desempenho", "settings"),
-                                   ("macros", "Macros", "play"), ("profiles", "Perfis", "grid"), ("device", "Dispositivo", "info")],
+                                   ("macros", "Macros", "play"), ("profiles", "Perfis", "grid")]
+                                  + [e[:3] for e in extra] + [("device", "Dispositivo", "info")],
                                   "dpi")
         self.tabs.changed.connect(self.show_tab)
         col.addWidget(self.tabs, 0, Qt.AlignLeft)
 
         # -- esquerda: o mouse, sempre à vista -------------------------------------------------------------------
-        stage, sl = section("Seu mouse", "Frente e costas do mouse: clique num botão do desenho para escolher a função dele. No modo de teste, aperte os "
-                                          "botões do mouse de verdade e veja acender.")
+        stage, sl = section("Seu mouse", "Clique num botão do desenho para escolher a função dele.")
         self.view = MouseView()
         self.view.selected.connect(self._select)
         sl.addWidget(self.view, 1)
@@ -95,28 +95,28 @@ class RapooPanel(QWidget):
         content = QWidget()
         content.setObjectName("clear")
         rl = QVBoxLayout(content)
-        rl.setContentsMargins(0, 0, 6, 0)
+        rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(16)
         self.tab_pages: dict[str, QWidget] = {}
         for key, build in (("dpi", self._build_dpi), ("buttons", self._build_buttons), ("perf", self._build_perf),
-                           ("macros", self._build_macros), ("profiles", self._build_profiles), ("device", self._build_device)):
+                           ("macros", self._build_macros), ("profiles", self._build_profiles), ("device", self._build_device),
+                           *((k, lambda w=widget: w) for k, _t, _i, widget in extra)):
             page = QWidget()
             page.setObjectName("clear")
             pl = QVBoxLayout(page)
             pl.setContentsMargins(0, 0, 0, 0)
             pl.setSpacing(16)
             pl.addWidget(build())
+            if key == "device":
+                pl.addWidget(memory)
             rl.addWidget(page)
             self.tab_pages[key] = page
         rl.addStretch(1)
-        right = page_scroll(content)   # o desenho fica parado à esquerda; só as opções rolam
-        right.setMinimumWidth(420)
-        right.setMaximumWidth(760)
-        right.setMinimumHeight(700)
-        self.body = QBoxLayout(QBoxLayout.LeftToRight)
-        self.body.setSpacing(18)
-        self.body.addWidget(stage, 5, Qt.AlignTop)
-        self.body.addWidget(right, 4)
+        self.stage = stage
+        self.body = QHBoxLayout()
+        self.body.setSpacing(14)
+        self.body.addWidget(stage, 0, Qt.AlignTop)
+        self.body.addWidget(content, 1)
         col.addLayout(self.body)
         self._busy = False
         self.show_tab("dpi")
@@ -150,16 +150,9 @@ class RapooPanel(QWidget):
         self._timer.stop()
         self._flush()
 
-    def minimumSizeHint(self) -> QSize:  # noqa: N802
-        """Deixa a janela estreitar o painel; senão ele nunca chega a empilhar as colunas."""
-        return QSize(460, super().minimumSizeHint().height())
-
     def resizeEvent(self, ev) -> None:  # noqa: N802
-        """Em janela estreita o desenho fica em cima e as opções embaixo (senão as duas colunas não cabem)."""
         super().resizeEvent(ev)
-        want = QBoxLayout.TopToBottom if self.width() < 1100 else QBoxLayout.LeftToRight
-        if self.body.direction() != want:
-            self.body.setDirection(want)
+        self.stage.setFixedWidth(max(300, min(520, round(self.width() * 0.38))))
 
     def hideEvent(self, ev) -> None:  # noqa: N802
         if self._timer.isActive():
@@ -212,18 +205,12 @@ class RapooPanel(QWidget):
 
     # -- memória -----------------------------------------------------------------------------------------------
     def _build_memory(self) -> QWidget:
-        box, bl = section("Memória do mouse", "Rascunho das funções do software oficial da Rapoo.", icon="mouse")
-        self.state_pill = label("Somente rascunho: nada é enviado ao mouse", "syncPill")
-        self.state_pill.setProperty("tone", "warn")
+        box, bl = section("Memória do mouse", icon="mouse")
+        self.state_pill = state_pill("Só rascunho: nada vai para o mouse")
         self.state_pill.setAccessibleName("Estado da gravação no mouse")
-        pill = QHBoxLayout()
-        pill.addWidget(self.state_pill)
         self.write_btn = button("Gravar no mouse", "primary")
         self.write_btn.setEnabled(False)
         self.write_btn.setToolTip("Desligado: o protocolo de gravação ainda não foi decifrado.")
-        pill.addWidget(self.write_btn)
-        pill.addStretch(1)
-        bl.addLayout(pill)
         bl.addWidget(label(f"<b>Modelo reconhecido:</b> {self.variant.label} (pelo ID USB; vários IDs da Rapoo se repetem entre "
                            f"modelos, então confira se é o seu). {NOTE}", "small", wrap=True))
         return box

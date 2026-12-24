@@ -146,7 +146,7 @@ class IsengardPage(QWidget):
         self.win = win
         self._last_tick = 0.0
 
-        page, lay = page_base(label("SuperFrame Isengard", "h1"), "A telinha da bomba do seu water cooler")
+        page, lay = page_base(label("SuperFrame Isengard", "devTitle"), "A telinha da bomba do seu water cooler")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)

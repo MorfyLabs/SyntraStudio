@@ -22,11 +22,12 @@ from typing import Callable
 
 from . import __version__
 
-REPO = "Morfy3D/SyntraStudio"
+REPO = "MorfyLabs/SyntraStudio"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 ASSET_PATTERN = re.compile(r"^SyntraStudio-Setup-.*\.exe$", re.IGNORECASE)
 USER_AGENT = "syntra-studio-updater"
+MAX_HOPS = 4  # o projeto pode mudar de nome no GitHub: o endereço antigo redireciona para o novo
 
 
 @dataclass(frozen=True)
@@ -77,23 +78,29 @@ def fetch_latest_without_api(timeout: float = 10.0) -> Release | None:
     ``github.com/<repo>/releases/latest`` redireciona para ``.../releases/tag/vX.Y.Z``: o número vem do redirecionamento
     e o instalador tem nome e endereço previsíveis (``SyntraStudio-Setup-X.Y.Z.exe``). Sem notas nem tamanho do arquivo.
     """
-    req = urllib.request.Request(RELEASES_PAGE, headers={"User-Agent": USER_AGENT})
     opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        resp = opener.open(req, timeout=timeout)
-        resp.close()
-        return None                                   # sem redirecionamento: não há release publicada
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        location = exc.headers.get("Location", "") if exc.code in (301, 302, 303, 307, 308) else ""
-    m = re.search(r"/releases/tag/([^/?#]+)", location)
+    url, m = RELEASES_PAGE, None
+    for _ in range(MAX_HOPS):
+        try:
+            opener.open(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout).close()
+            return None                               # sem redirecionamento: não há release publicada
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if exc.code not in (301, 302, 303, 307, 308):
+                raise                                 # recusou (limite, falha do site): não é "sem versão nova"
+            url = urllib.parse.urljoin(url, exc.headers.get("Location", ""))
+        if not url.startswith("https://github.com/"):
+            break
+        m = re.match(r"https://github\.com/([^/]+/[^/]+)/releases/tag/([^/?#]+)", url)
+        if m:
+            break                                     # senão o projeto mudou de nome: segue o endereço novo
     if not m:
-        return None
-    tag = urllib.parse.unquote(m.group(1))
+        raise RuntimeError("o GitHub não informou a última versão")
+    tag = urllib.parse.unquote(m.group(2))
     version = tag.lstrip("vV")
     name = f"SyntraStudio-Setup-{version}.exe"
-    base = f"https://github.com/{REPO}/releases"
+    base = f"https://github.com/{m.group(1)}/releases"
     return Release(version=version, notes="", page_url=f"{base}/tag/{tag}", asset_name=name,
                    asset_url=f"{base}/download/{tag}/{name}")
 

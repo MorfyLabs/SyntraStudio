@@ -603,8 +603,8 @@ class HomePage(QWidget):
             self.ram_icon.setPixmap(icon_pixmap("ram", p.text, 22))
             self.fps_icon.setPixmap(icon_pixmap("gauge", p.text, 22))
             self.tick()
-        n = len(entries)
-        self.count_btn.setText(f"{n} dispositivo{'s' if n != 1 else ''} conectado{'s' if n != 1 else ''}  ›")
+        total, lit = win.device_counts()
+        self.count_btn.setText(f"{total} aparelho{'s' if total != 1 else ''}, {lit} com luz  \u203a")
         self.no_devices.setVisible(not entries)
         self.no_devices.setText("Procurando dispositivos…" if win.scanning else "Nenhum dispositivo encontrado.")
         if getattr(self.win, "battery_watch", None) is not None:

@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
@@ -26,8 +26,8 @@ from . import memory_box, outputs
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
-    DEVICE_ICONS, ZONE_KINDS, ChipGroup, HeaderIcon, Section, SegmentedTabs, ElidedLabel, IconBadge, KeyMap, LightBar, Stepper, ToggleSwitch, button, clear_layout,
-    hline, icon_pixmap, label, make_icon, ThemedWidget,
+    DEVICE_ICONS, ZONE_KINDS, ChipGroup, DeviceHead, HeaderIcon, Section, SegmentedTabs, ElidedLabel, IconBadge, KeyMap, LightBar, Stepper, ToggleSwitch, button, clear_layout,
+    hline, icon_pixmap, label, make_icon, repolish, state_pill, ThemedWidget,
 )
 
 if TYPE_CHECKING:
@@ -94,9 +94,8 @@ def section(title: str | None = None, hint: str | None = None, action: QWidget |
     return f, lay
 
 
-def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list[QWidget] = (), icon: str = "",
-              tone: str = "amber") -> tuple[QWidget, QVBoxLayout]:
-    """Página com rolagem; conteúdo limitado em largura para não esticar demais."""
+def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list[QWidget] = ()) -> tuple[QWidget, QVBoxLayout]:
+    """Página com rolagem e o cabeçalho igual em todas as telas: título, uma linha curta e as ações à direita."""
     page = QWidget()
     outer = QVBoxLayout(page)
     outer.setContentsMargins(0, 0, 0, 0)
@@ -113,8 +112,6 @@ def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list
     lay.setSpacing(16)
     head = QHBoxLayout()
     head.setSpacing(14)
-    if icon:
-        head.addWidget(HeaderIcon(icon, 46, tone), 0, Qt.AlignTop)
     t = QVBoxLayout()
     t.setSpacing(0)
     t.addWidget(title_widget)
@@ -127,6 +124,71 @@ def page_base(title_widget: QWidget, subtitle: str | QWidget = "", actions: list
         head.addWidget(a, 0, Qt.AlignVCenter)
     lay.addLayout(head)
     return page, lay
+
+
+class EmptyArt(QWidget, ThemedWidget):
+    """Desenho de uma tela vazia: um ícone grande, ou três perfis de exemplo com as luzes deles."""
+
+    CARDS = (("#22D3EE", "#9577F7"), ("#FF5D5D", "#FFB020"), ("#4DFFA6", "#22D3EE"))
+
+    def __init__(self, icon: str = "") -> None:
+        super().__init__()
+        self.icon = icon
+        self.setFixedSize(*((92, 92) if icon else (408, 80)))
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = self.palette_
+        g = QPainter(self)
+        g.setRenderHint(QPainter.Antialiasing)
+        if self.icon:
+            g.drawPixmap(4, 4, icon_pixmap(self.icon, p.accent, 84, 1.0))
+            g.end()
+            return
+        for i, (a, b) in enumerate(self.CARDS):
+            r = QRectF(1 + i * 139, 1, 128, 78)
+            g.setPen(QPen(QColor(p.line), 1))
+            g.setBrush(QColor(p.raised))
+            g.drawRoundedRect(r, 12, 12)
+            light = QLinearGradient(r.left() + 9, 0, r.right() - 9, 0)
+            light.setColorAt(0, QColor(a))
+            light.setColorAt(1, QColor(b))
+            g.setPen(Qt.NoPen)
+            g.setBrush(light)
+            g.drawRoundedRect(r.adjusted(9, 9, -9, -34), 7, 7)
+            g.setBrush(QColor(p.line))
+            g.drawRoundedRect(QRectF(r.left() + 9, r.bottom() - 17, 70, 6), 3, 3)
+        g.end()
+
+
+def empty_state(drawing: QWidget, title: str, text: str, buttons: list[QWidget] = (),
+                checks: list[str] = (), height: int = 420) -> QFrame:
+    """Tela sem conteúdo: diz o que falta e já traz o botão para resolver."""
+    box, lay = section()
+    box.setMinimumHeight(height)
+    lay.setSpacing(8)
+    lay.addStretch()
+    lay.addWidget(drawing, 0, Qt.AlignHCenter)
+    lay.addSpacing(10)
+    head = label(title, "devTitle")
+    head.setAlignment(Qt.AlignHCenter)
+    lay.addWidget(head)
+    body = label(text, "muted", wrap=True)
+    body.setAlignment(Qt.AlignHCenter)
+    lay.addWidget(body)
+    if checks:
+        lay.addSpacing(6)
+        lay.addWidget(label("<br>".join(f"✓&nbsp;&nbsp;{c}" for c in checks), "muted"), 0, Qt.AlignHCenter)
+    if buttons:
+        lay.addSpacing(10)
+        row = QHBoxLayout()
+        row.setSpacing(9)
+        row.addStretch()
+        for b in buttons:
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+    lay.addStretch()
+    return box
 
 
 def confirm(parent: QWidget, title: str, text: str, ok: str) -> bool:
@@ -204,10 +266,9 @@ class AllPage(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(10)
         self.tabs = SegmentedTabs([("fx", "Efeitos", "pulse"), ("custom", "Personalizado", "settings"),
-                                   ("dyn", "Dinâmico", "sparkles")], "fx", 52)
-        self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                                   ("dyn", "Dinâmico", "sparkles")], "fx")
         self.tabs.changed.connect(self._tab)
-        left.addWidget(self.tabs)
+        left.addWidget(self.tabs, 0, Qt.AlignLeft)
         self.fx_title = label("Efeito de iluminação", "h2")
         left.addWidget(self.fx_title)
         left.addWidget(self.editor.chips)
@@ -692,8 +753,8 @@ class DevicePage(QWidget):
         super().__init__()
         self.win = win
         self.device = d = device
-        self.badge = IconBadge(win.device_icon(d), 44)
-        self.icon_btn = button("", "icon", tip="Trocar o ícone", size=44)
+        self.badge = IconBadge(win.device_icon(d), 34)
+        self.icon_btn = button("", "icon", tip="Trocar o ícone", size=34)
         self.icon_btn.setStyleSheet("QPushButton::menu-indicator { image: none; width: 0; }")
         ib = QHBoxLayout(self.icon_btn)
         ib.setContentsMargins(0, 0, 0, 0)
@@ -712,59 +773,40 @@ class DevicePage(QWidget):
         self.title.setAccessibleName("Nome do dispositivo")
         self.title.setToolTip("Clique para renomear; apague o nome para voltar ao original")
         self.title.editingFinished.connect(self._rename)
-        # Cabeçalho: o aparelho, o nome, a luz ao vivo e o que se faz com ele
-        hero, hv = section()
-        hv.setContentsMargins(18, 14, 18, 14)
-        hero.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        hl = QHBoxLayout()
-        hl.setSpacing(20)
-        hv.addLayout(hl)
-        self.art = DeviceArt(lambda: win.device_icon(d), lambda: win.photos.image(d.id))
-        hl.addWidget(self.art)
-        mid = QVBoxLayout()
-        mid.setSpacing(6)
-        mid.addStretch()
-        name_row = QHBoxLayout()
-        name_row.setSpacing(10)
-        name_row.addWidget(self.icon_btn)
-        name_row.addWidget(self.title, 1)
-        mid.addLayout(name_row)
+        self.title.textChanged.connect(self._fit_title)
         n = led_count(d)
-        sub = (f"{win.factory_name(d)}, " if win.device_name(d) != win.factory_name(d) else "") + f"{n} LED{'s' if n != 1 else ''}" + (
-            f" em {len(d.zones)} saídas" if len(d.zones) > 1 else "")
-        self.subtitle = label(sub, "muted", wrap=True)
-        self.subtitle.setToolTip(getattr(getattr(d, "ctrl", None), "location", ""))
-        mid.addWidget(self.subtitle)
-        mid.addSpacing(4)
-        self.bar = LightBar(16)
-        mid.addWidget(self.bar)
-        mid.addStretch()
-        hl.addLayout(mid, 1)
-        actions = QVBoxLayout()
-        actions.setSpacing(12)
-        actions.addStretch()
+        self.sub = ((f"{win.factory_name(d)}, " if win.device_name(d) != win.factory_name(d) else "")
+                    + f"{n} LED{'s' if n != 1 else ''}" + (f" em {len(d.zones)} saídas" if len(d.zones) > 1 else ""))
+        name = QWidget()
+        name.setObjectName("clear")
+        name_row = QHBoxLayout(name)
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(8)
+        name_row.addWidget(self.icon_btn)
+        name_row.addWidget(self.title)
         # o Syntra Studio pode soltar o dispositivo para o software do fabricante
-        self.control = ToggleSwitch("Controlar pelo Syntra Studio", not win.manager.settings(d).released)
+        self.control = ToggleSwitch("Controlar pelo Syntra", not win.manager.settings(d).released)
         self.control.setToolTip("Desligado: o Syntra Studio para de enviar cores e o software do fabricante assume")
+        self.control.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.control.toggled.connect(self._toggle_control)
-        actions.addWidget(self.control)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        buttons.addStretch()
         ident = button("Identificar", None, tip="Pisca o dispositivo em branco por 3 segundos para você achá-lo")
         ident.setIcon(make_icon("light", win.palette.text, 16))
         ident.setEnabled(not getattr(d, "static_only", False))
         if getattr(d, "static_only", False):
             ident.setToolTip("Este teclado grava na memória interna; use o botão Gravar na memória.")
         ident.clicked.connect(lambda: win.identify(d))
-        buttons.addWidget(ident)
-        photo = button("Foto", None, tip="Escolher a foto deste aparelho")
-        photo.setIcon(make_icon("image", win.palette.text, 16))
+        photo = button("Trocar foto", None, tip="Escolher a foto deste aparelho")
         photo.clicked.connect(lambda: photo_menu(win, d.id, photo, photo.mapToGlobal(QPoint(0, photo.height() + 4))))
-        buttons.addWidget(photo)
-        actions.addLayout(buttons)
-        actions.addStretch()
-        hl.addLayout(actions)
+        self.state = state_pill("Luz ligada", "ok")
+        self.state.setToolTip(getattr(getattr(d, "ctrl", None), "location", ""))
+        hero = QWidget()
+        hero.setObjectName("clear")
+        hv = QVBoxLayout(hero)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(8)
+        hv.addWidget(DeviceHead(name, self.state, [self.control, ident, photo]))
+        self.bar = LightBar(8)
+        hv.addWidget(self.bar)
 
         page, lay = page_base(hero)
         outer = QVBoxLayout(self)
@@ -1021,8 +1063,7 @@ class DevicePage(QWidget):
             self.mouse_frame, mv = section("Seu mouse")
             mv.addWidget(self.mouse_card)
             self.mouse_frame.setFixedWidth(400)
-            self.art.hide()   # a foto e a luz já estão no cartão: o cabeçalho fica baixo e tudo cabe numa tela
-            self.bar.hide()
+            self.bar.hide()  # a luz já está no cartão
         right = QWidget()
         right.setObjectName("clear")
         rv = QVBoxLayout(right)
@@ -1073,7 +1114,6 @@ class DevicePage(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
         self._arrange(self.width() < (1400 if self.mouse_card is not None else 1100))
-        self.art.setVisible(self.width() >= 960 and self.mouse_card is None)
 
     def _store_ucal_memory(self) -> None:
         """Grava o rascunho uma única vez (botão explícito); o controlador lê de volta e confere antes de dar sucesso."""
@@ -1107,8 +1147,30 @@ class DevicePage(QWidget):
         self.win.prefs.set_device(self.device.id, icon=icon)
         self.win.save_prefs()
         self.badge.set_icon(self.win.device_icon(self.device))
-        self.art.update()
         self.win.device_meta_changed()
+
+    def _fit_title(self) -> None:
+        """O campo do nome fica do tamanho do texto, com o estado logo ao lado."""
+        self.title.ensurePolished()
+        width = self.title.fontMetrics().horizontalAdvance(self.title.text() or self.device.name) + 26
+        self.title.setFixedWidth(max(140, min(430, width)))
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self._fit_title()
+
+    def _paint_pill(self, released: bool) -> None:
+        if released:
+            text, tone = "Com o programa do fabricante", "warn"
+        elif self.ucal is not None:
+            text, tone = "Muda só ao gravar no teclado", "info"
+        else:
+            off = norm_mode(self.win.manager.settings(self.device).mode) == "fx:off"
+            text, tone = ("Luz apagada", "") if off else ("Luz ligada", "ok")
+        self.state.setText(f"{text} · {self.sub}")
+        if self.state.property("tone") != tone:
+            self.state.setProperty("tone", tone)
+            repolish(self.state)
 
     def _rename(self) -> None:
         name = self.title.text().strip()
@@ -1187,6 +1249,7 @@ class DevicePage(QWidget):
     def refresh(self, source=None) -> None:
         released = self.win.manager.settings(self.device).released
         self.released_note.setVisible(released)
+        self._paint_pill(released)
         for w in self._controlled:
             w.setVisible(not released)
         if self.mouse_tabs is not None:
@@ -1206,7 +1269,6 @@ class DevicePage(QWidget):
             return
         colors = [c for zi in sorted(frame) for c in frame[zi]]
         self.bar.set_colors(colors)
-        self.art.set_colors(colors)
         if self.mouse_card is not None:
             self.mouse_card.set_colors(colors if len(colors) <= 4 else
                                        [colors[round(i * (len(colors) - 1) / 3)] for i in range(4)])
@@ -1222,11 +1284,10 @@ class ProfilesPage(QWidget):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
-        save = button("Salvar perfil atual", "primary")
+        save = self.save_btn = button("Salvar perfil atual", "primary")
         save.clicked.connect(win.create_profile)
         page, lay = page_base(label("Perfis", "h1"),
-                              "",
-                              [save], icon="profiles")
+                              "Luzes guardadas para trocar com um clique.", [save])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
@@ -1235,9 +1296,13 @@ class ProfilesPage(QWidget):
         self.rows.setSpacing(0)
         self.list_lay.addLayout(self.rows)
         lay.addWidget(self.list)
-        self.empty, el = section("Nenhum perfil ainda",
-                                 "Ajuste as luzes como gosta e clique em Salvar perfil atual. Dispositivos desconectados são pulados ao aplicar.",
-                                 icon="profiles", tone="accent")
+        first = button("Salvar perfil atual", "primary")
+        first.clicked.connect(win.create_profile)
+        adjust = button("Ajustar as luzes antes")
+        adjust.clicked.connect(lambda: win.go("devices"))
+        self.empty = empty_state(EmptyArt(), "Guarde as luzes de agora",
+                                 "O perfil salva o efeito e as cores de cada aparelho. Depois é só trocar pelo menu do topo.",
+                                 [first, adjust])
         lay.addWidget(self.empty)
         lay.addStretch()
 
@@ -1297,6 +1362,7 @@ class ProfilesPage(QWidget):
         has = bool(win.profiles.profiles)
         self.list.setVisible(has)
         self.empty.setVisible(not has)
+        self.save_btn.setVisible(has)  # vazio, o botão já está no meio da tela
 
     def _rename(self, p: Profile) -> None:
         name = NameDialog.ask(self, "Renomear perfil", "Novo nome do perfil", p.name, "Renomear")
@@ -1463,8 +1529,7 @@ class SettingsPage(QWidget):
         super().__init__()
         self.win = win
         cfg = win.manager.config
-        page, lay = page_base(label("Configurações", "h1"),
-                              icon="gear")
+        page, lay = page_base(label("Ajustes", "h1"))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)

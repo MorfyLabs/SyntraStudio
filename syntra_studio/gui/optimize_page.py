@@ -103,8 +103,7 @@ class OptimizePage(QWidget):
         self.now.setToolTip("Faz o mesmo que o modo jogo: limpa os temporários e libera a memória RAM.")
         self.now.clicked.connect(self._optimize_now)
         page, lay = page_base(label("Otimização", "h1"),
-                              "Limpe arquivos, libere memória RAM e deixe o PC pronto para jogar.", [self.now],
-                              icon="bolt", tone="accent")
+                              "Limpe arquivos e libere memória.", [self.now])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
@@ -141,7 +140,7 @@ class OptimizePage(QWidget):
 
         # ------------------------------------------------------------ limpeza de arquivos
         csec, cl = section("Limpeza de arquivos", "Escolha o que limpar. \"Analisar\" só mede o espaço, não apaga nada. "
-                                                  "Arquivos usados agora ou de menos de 10 minutos são mantidos.",
+                                                  "Arquivos usados agora ou de menos de um dia são mantidos.",
                            icon="brush", tone="accent")
         self.cats: dict[str, ToggleSwitch] = {}
         self.sizes: dict[str, QLabel] = {}

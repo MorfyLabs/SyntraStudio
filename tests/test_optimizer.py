@@ -4,7 +4,7 @@ import time
 from syntra_studio import optimizer as opt
 
 
-LATER = 3600
+LATER = 2 * 24 * 3600
 
 
 def _tree(tmp_path):

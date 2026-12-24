@@ -43,7 +43,7 @@ def test_clean_never_follows_junctions(tmp_path):
     (precious / "doc.txt").write_text("x")
     _junction(precious, temp / "link")
     roots = lambda cid: [temp]  # noqa: E731
-    later = time.time() + 9999
+    later = time.time() + 99999
     assert opt.scan(["temp"], roots, now=later).files == 0
     assert opt.clean(["temp"], roots, now=later).files == 0
     assert (precious / "doc.txt").exists() and empty.is_dir() and os.path.lexists(temp / "link")
@@ -55,7 +55,7 @@ def test_clean_skips_a_root_that_is_a_junction(tmp_path):
     (precious / "doc.txt").write_text("x")
     _junction(precious, tmp_path / "root")
     roots = lambda cid: [tmp_path / "root"]  # noqa: E731
-    later = time.time() + 9999
+    later = time.time() + 99999
     assert opt.scan(["temp"], roots, now=later).files == 0
     assert opt.clean(["temp"], roots, now=later).files == 0
     assert (precious / "doc.txt").exists() and (precious / "vazia").is_dir()
@@ -66,7 +66,7 @@ def test_clean_keeps_a_just_created_file_with_old_mtime(tmp_path):
         pytest.skip("data de criação é do Windows")
     f = tmp_path / "extraido.tmp"  # instalador extraindo agora mantém a data original do arquivo
     f.write_text("x")
-    os.utime(f, (time.time() - 9999,) * 2)
+    os.utime(f, (time.time() - 99999,) * 2)
     assert opt.clean(["temp"], lambda c: [tmp_path]).files == 0 and f.exists()
 
 

@@ -185,6 +185,9 @@ def _fine_timer():
         return lambda: None
 
 
+RETRY_WAITS = (0.5, 1.0, 2.0, 4.0)  # espera antes de cada nova tentativa; depois da última, o aparelho é largado
+
+
 class EffectEngine:
     """Thread que renderiza e envia quadros (~30 fps) aos dispositivos em modo software."""
 
@@ -194,6 +197,7 @@ class EffectEngine:
         self._jobs: dict[str, tuple[Device, DeviceJob]] = {}
         self._states: dict[str, EffectState] = {}
         self._dirty: set[str] = set()
+        self._failing: dict[str, tuple[int, float]] = {}  # aparelho com erro -> (falhas seguidas, quando tentar)
         self._lock = threading.Lock()
         self._tick_lock = threading.Lock()  # set_job(None) espera o quadro em andamento
         self._stop = threading.Event()
@@ -223,8 +227,10 @@ class EffectEngine:
             with self._tick_lock, self._lock:
                 self._jobs.pop(device.id, None)
                 self._blinks.pop(device.id, None)
+                self._failing.pop(device.id, None)
             return
         with self._lock:
+            self._failing.pop(device.id, None)
             self._jobs[device.id] = (device, job)
             self._states.setdefault(device.id, EffectState())
             self._dirty.add(device.id)
@@ -312,6 +318,11 @@ class EffectEngine:
         for dev_id, (device, job) in jobs:
             if dev_id in blinks and blinks[dev_id][2] > now:
                 continue
+            if now < self._failing.get(dev_id, (0, 0.0))[1]:  # uma leitura só: outra thread pode tirar o aparelho
+                if dev_id in dirty:
+                    with self._lock:
+                        self._dirty.add(dev_id)  # o quadro pendente espera a próxima tentativa
+                continue
             # aparelho que grava a luz na memória (Ucal Pro): uma "foto" do efeito, só quando ele muda;
             # sem animação, camadas nem jogo (cada gravação faz o teclado piscar)
             static_only = getattr(device, "static_only", False)
@@ -348,12 +359,34 @@ class EffectEngine:
                 self._gamed.discard(dev_id)
             try:
                 self._send(device, frame)
+                if self._failing.pop(dev_id, None):
+                    log.info("%s voltou a responder", device.name)
             except Exception as exc:
-                log.warning("falha ao atualizar %s: %s", device.name, exc)
-                with self._lock:
-                    self._jobs.pop(dev_id, None)
-                if self.on_error:
-                    self.on_error(device, exc)
+                self._send_failed(dev_id, device, job, exc)
+
+    def _send_failed(self, dev_id: str, device: Device, job: DeviceJob, exc: Exception) -> None:
+        """Um tropeço do USB não apaga o aparelho até reabrir o app: tenta de novo, com espera crescente."""
+        with self._lock:
+            if self._jobs.get(dev_id, (None, None))[1] is not job:
+                return  # a pessoa trocou o efeito nesse meio-tempo: o novo pedido recomeça do zero
+            count = self._failing.get(dev_id, (0, 0.0))[0] + 1
+            if count <= len(RETRY_WAITS):
+                self._failing[dev_id] = (count, time.monotonic() + RETRY_WAITS[count - 1])
+                self._dirty.add(dev_id)
+            else:
+                self._failing.pop(dev_id, None)
+                self._jobs.pop(dev_id, None)
+        log.warning("falha ao atualizar %s (%d de %d): %s", device.name, count, len(RETRY_WAITS) + 1, exc)
+        if count > len(RETRY_WAITS):
+            if self.on_error:
+                self.on_error(device, exc)
+            return
+        invalidate = getattr(device, "invalidate", None)
+        if invalidate is not None:
+            try:
+                invalidate()  # manda o modo e as cores de novo na próxima tentativa
+            except Exception as again:
+                log.debug("invalidate de %s: %s", device.name, again)
 
     def _run(self) -> None:
         period = 1.0 / self.fps

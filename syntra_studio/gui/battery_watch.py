@@ -90,6 +90,7 @@ class BatteryWatch(QObject):
                                                now - item.get("at", 0) > STALE)
             if found != card.battery:
                 card.battery = found
+                card.updateGeometry()     # na faixa de Dispositivos o selo faz parte da largura
                 card.update()
 
     def _ask_usb(self) -> None:

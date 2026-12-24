@@ -967,6 +967,8 @@ def test_device_photo_from_github_library(qapp, window, tmp_path, monkeypatch):
         img.save(buf, "PNG")
         return bytes(raw.data())
 
+    monkeypatch.setattr(dp, "INDEX_AGE", 0.0)  # sem a espera de um dia entre as consultas
+    monkeypatch.setattr(dp, "RETRY_AGE", 0.0)
     files, state = {"mouse-novo.png": png("red")}, {"etag": "1", "error": 0}
 
     def sha(data):
@@ -1430,7 +1432,7 @@ def test_mouse_panel_tabs_show_one_group_at_a_time(qapp, window):
     win._periph_done(found)
     win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
     panel = win.periph_page.panel
-    assert set(panel.tab_pages) == {"light", "dpi", "buttons", "macros", "more"}
+    assert set(panel.tab_pages) - {"pointer"} == {"light", "dpi", "buttons", "macros", "more"}
     for key in panel.tab_pages:
         panel.tabs.buttons[key].click()
         assert [k for k, pg in panel.tab_pages.items() if not pg.isHidden()] == [key]
@@ -1818,7 +1820,7 @@ def test_k619_page_has_windows_keyboard_tools_and_a_read_only_button(qapp, windo
     window.go(f"periph:{found[0].key}")
     page = window.periph_page
     assert page.findChildren(StickyLocksBox) and page.findChildren(MacrosBox) and page.findChildren(AutoClickBox)
-    texts = " ".join(lb.text() for lb in page.findChildren(QLabel))
+    texts = " ".join(lb.text() + lb.toolTip() for lb in page.findChildren(QLabel))
     assert "258A:0049" in texts and "só lê" in texts and page.k619.read_btn.isEnabled()
     from pathlib import Path
 
@@ -2546,7 +2548,7 @@ def test_side_cards_show_version_and_update(qapp, window):
 
     window._status_key = None
     window._update_status()
-    assert __version__ in window.version_card._title and "Conectado" in window.status._title
+    assert __version__ in window.version_card._title and "aparelho" in window.status._title
     window.last_update_check = 1.0
     window._status_key = None
     window._update_status()
@@ -2615,9 +2617,8 @@ def test_header_notice_button_receives_real_click(qapp, window, monkeypatch):
     assert window.childAt(btn.mapTo(window, btn.rect().center())) is btn
 
 
-def test_resize_cursor_does_not_stick_over_children(qapp, window):
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+def test_resize_cursor_does_not_stick_over_children(qapp, window, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
 
     window.show()
     qapp.processEvents()
@@ -2625,8 +2626,17 @@ def test_resize_cursor_does_not_stick_over_children(qapp, window):
     window._edge_cursor(edge)
     assert window.root.cursor().shape() == Qt.SizeVerCursor
     inside = window.titlebar.mapToGlobal(QPoint(300, 30))  # em cima do cabeçalho
-    ev = QMouseEvent(QEvent.MouseMove, QPointF(300, 30), QPointF(inside), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
-    window.eventFilter(window.titlebar, ev)
+    where = [edge]
+    monkeypatch.setattr("syntra_studio.gui.app.QCursor", type("C", (), {"pos": staticmethod(lambda: where[0])}))
+    window._edge_timer.timeout.emit()
+    assert window._edge_timer.isActive() and window.root.cursor().shape() == Qt.SizeVerCursor
+    where[0] = inside
+    window._edge_timer.timeout.emit()
+    assert window.root.cursor().shape() == Qt.ArrowCursor and not window._edge_timer.isActive()
+    window._edge_cursor(edge)
+    where[0] = window.root.mapToGlobal(QPoint(300, -40))  # saiu da janela por cima
+    window._edge_timer.timeout.emit()
+    assert not window._edge_timer.isActive()
     assert window.root.cursor().shape() == Qt.ArrowCursor
 
 

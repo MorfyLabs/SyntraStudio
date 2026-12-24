@@ -23,16 +23,16 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QLinearGradient,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QFont, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QScrollArea, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QStackedWidget,
+    QApplication, QButtonGroup, QFrame, QScrollArea, QHBoxLayout, QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget,
     QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from . import dialogs
-from .. import __version__, autostart, perf
+from .. import __version__, autostart, hotplug, perf
 from ..config import config_dir
 from ..devices.base import Device
 from ..effects import EffectState
@@ -80,6 +80,8 @@ def take_quit_request() -> bool:
     except OSError:
         return False
     return True
+SIDE_WIDE, SIDE_ICONS = 272, 68  # lateral normal e só com ícones
+NARROW = 1000  # abaixo desta largura a lateral vira ícones
 EDGE = 5  # borda para redimensionar a janela sem moldura
 
 
@@ -132,6 +134,12 @@ class NavItem(QPushButton, ThemedWidget):
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text)
         self.setFixedHeight(72 if self.hero else 62)
+        self.compact = False  # janela estreita: só o ícone, com o nome na dica
+
+    def set_compact(self, on: bool) -> None:
+        self.compact = on
+        self.setToolTip(self.label_ if on else "")
+        self.update()
 
     def set_text(self, text: str) -> None:
         self.label_ = text
@@ -150,7 +158,7 @@ class NavItem(QPushButton, ThemedWidget):
         p = self.palette_
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(6, 5, -6, -5)
+        r = QRectF(self.rect()).adjusted(*((2, 2, -2, -2) if self.compact else (6, 5, -6, -5)))
         on, hover = self.isChecked(), self.underMouse()
         if on:
             g.setBrush(glass.violet_fill(r))
@@ -172,7 +180,17 @@ class NavItem(QPushButton, ThemedWidget):
             g.drawRoundedRect(r, 14, 14)
         color = "#FFFFFF" if on else p.text
         size = 26 if self.hero else 24
-        g.drawPixmap(QPointF(r.left() + 18, r.center().y() - size / 2), icon_pixmap(self.icon_name, color, size, 1.7))
+        left = r.center().x() - size / 2 if self.compact else r.left() + 18
+        g.drawPixmap(QPointF(left, r.center().y() - size / 2), icon_pixmap(self.icon_name, color, size, 1.7))
+        if not self.compact:
+            self._paint_label(g, r, color, on)
+        if self.hasFocus() and not on:
+            g.setBrush(Qt.NoBrush)
+            g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
+            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
+        g.end()
+
+    def _paint_label(self, g: QPainter, r: QRectF, color: str, on: bool) -> None:
         f = QFont(self.font())
         f.setPixelSize(15 if self.hero else 16)
         f.setWeight(QFont.Bold if self.hero or on else QFont.DemiBold)
@@ -183,11 +201,6 @@ class NavItem(QPushButton, ThemedWidget):
         x = r.left() + 62
         g.drawText(QRectF(x, r.top(), r.right() - x - 6, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
                    g.fontMetrics().elidedText(self.label_, Qt.ElideRight, int(r.right() - x - 6)))
-        if self.hasFocus() and not on:
-            g.setBrush(Qt.NoBrush)
-            g.setPen(QPen(QColor(p.accent), 1.5, Qt.DashLine))
-            g.drawRoundedRect(r.adjusted(3, 3, -3, -3), 11, 11)
-        g.end()
 
 
 class SidebarPanel(QFrame, ThemedWidget):
@@ -394,8 +407,6 @@ class MainWindow(QMainWindow):
         self.frames: dict[str, dict] = {}
         self._states: dict[str, EffectState] = {}
         self.device_errors: dict[str, str] = {}
-        self.last_mode: dict[str, str] = {}
-        self.lights_on = True
         active = self.prefs.active_profile
         self._current_profile: str | None = active if active and self.profiles.get(active) else None
         self.profile_dirty = bool(self._current_profile and self.prefs.profile_dirty)
@@ -421,7 +432,9 @@ class MainWindow(QMainWindow):
         self.root.setObjectName("root")
         self.root.setMouseTracking(True)
         self.root.installEventFilter(self)
-        QApplication.instance().installEventFilter(self)  # movimentos sobre os filhos também tiram a seta de borda
+        # a seta de redimensionar é herdada pelos filhos: enquanto ela aparece, confere se o mouse já saiu da borda
+        self._edge_timer = QTimer(self, interval=60)
+        self._edge_timer.timeout.connect(lambda: self._edge_cursor(QCursor.pos()))
         self.setCentralWidget(self.root)
         rl = QVBoxLayout(self.root)
         rl.setSpacing(0)
@@ -558,8 +571,8 @@ class MainWindow(QMainWindow):
     # ============================================================ estrutura
     def _build_sidebar(self) -> QFrame:
         """RGB ON GAME em destaque no topo; Início, Dispositivos, Fans, Overlay, Perfis e Ajustes; o estado embaixo."""
-        side = SidebarPanel()
-        side.setFixedWidth(272)
+        side = self.side = SidebarPanel()
+        side.setFixedWidth(SIDE_WIDE)
         lay = QVBoxLayout(side)
         lay.setContentsMargins(14, 14, 14, 18)
         lay.setSpacing(2)
@@ -593,21 +606,23 @@ class MainWindow(QMainWindow):
         row.setSpacing(14)
         texts = QVBoxLayout()
         texts.setSpacing(0)
-        texts.addWidget(label("Iluminação", "h1"))
+        texts.addWidget(label("Dispositivos", "h1"))
         row.addLayout(texts, 1)
         self.power_btn = button("Apagar luzes")
         self.power_btn.clicked.connect(self.toggle_lights)
         self.more_btn = button("⋯", "square", tip="Mais ações")
         self.more_btn.setFixedSize(44, 40)
         self.more_btn.clicked.connect(self._device_menu)
-        for w in (self.power_btn, self.more_btn):
+        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
+        self.scan_btn.setFixedSize(44, 40)
+        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
+        for w in (self.power_btn, self.scan_btn, self.more_btn):
             row.addWidget(w, 0, Qt.AlignVCenter)
         return head
 
     def _device_menu(self) -> None:
         menu = QMenu(self)
         menu.addAction("Aplicar o efeito de Todos em cada dispositivo", lambda: self.apply_to_all(True))
-        menu.addAction("Procurar dispositivos de novo\tF5", lambda: self.scan(rescan=True))
         b = self.more_btn
         menu.exec(b.mapToGlobal(QPoint(b.width() - menu.sizeHint().width(), b.height() + 4)))
 
@@ -616,7 +631,7 @@ class MainWindow(QMainWindow):
         strip = QFrame()
         strip.setObjectName("strip")
         row = QHBoxLayout(strip)
-        row.setContentsMargins(22, 4, 28, 0)
+        row.setContentsMargins(28, 4, 22, 2)
         row.setSpacing(10)
         self.tile_group = QButtonGroup(self)
         self.track = WheelStrip()
@@ -629,9 +644,8 @@ class MainWindow(QMainWindow):
         inner.setObjectName("clear")
         self.dev_list = QHBoxLayout(inner)
         self.dev_list.setContentsMargins(0, 0, 0, 0)
-        self.dev_list.setSpacing(2)
-        self.all_item = self._nav("all", "Todos os dispositivos", "all")
-        self.all_item.setMinimumWidth(190)
+        self.dev_list.setSpacing(8)
+        self.all_item = self._nav("all", "Todos", "all")
         self.dev_list.addWidget(self.all_item)
         self.dev_empty = label("", "small")
         self.dev_list.addWidget(self.dev_empty)
@@ -645,10 +659,6 @@ class MainWindow(QMainWindow):
         self.dev_list.addStretch()
         self.track.setWidget(inner)
         row.addWidget(self.track, 1)
-        self.scan_btn = button("", "square", tip="Procurar dispositivos de novo (F5)")
-        self.scan_btn.setFixedSize(44, 44)
-        self.scan_btn.clicked.connect(lambda: self.scan(rescan=True))
-        row.addWidget(self.scan_btn)
         return strip
 
     def _nav_side(self, key: str, text: str, icon: str) -> NavItem:
@@ -665,8 +675,6 @@ class MainWindow(QMainWindow):
             it.photo = lambda: self.photos.image(dev_id)
         elif key in ("round5", "isengard"):
             it.photo = lambda: self.photos.image(key)
-        it.setMinimumWidth(190)
-        it.setMaximumWidth(280)
         it.clicked.connect(lambda: self.go(key))
         self.tile_group.addButton(it)
         self.nav_items[key] = it
@@ -677,8 +685,8 @@ class MainWindow(QMainWindow):
             if key in self.nav_items:
                 self.nav_items[key].update()
         page = self.stack.currentWidget()
-        if isinstance(page, DevicePage) and page.device.id == dev_id:
-            page.art.update()
+        if isinstance(page, PeriphPage) and page.dev_id == dev_id:
+            page.photo_changed()
 
     def _rebuild_device_nav(self) -> None:
         for key in [k for k in self.nav_items if k.startswith("dev:")]:
@@ -815,6 +823,7 @@ class MainWindow(QMainWindow):
         if self.current.startswith("periph:") and not any(f"periph:{p.key}" == self.current for p in self.peripherals):
             self.go("all")
         self._mark_nav()
+        self._update_status()
 
     def _rebuild_pad_nav(self) -> None:
         for key in [k for k in self.nav_items if k.startswith("pad:")]:
@@ -843,6 +852,7 @@ class MainWindow(QMainWindow):
         self._rebuild_pad_nav()
         if getattr(self, "battery_watch", None) is not None:
             self.battery_watch.apply()
+        self._update_status()
         self.dev_empty.setVisible(not self.devices and not self.gamepads.pads()
                                   and not (self.isengard.status().detected))
         if self.current.startswith("pad:") and self.gamepads.pad(self.current[4:]) is None:
@@ -952,9 +962,15 @@ class MainWindow(QMainWindow):
             else:
                 it.setChecked(k == self.current)
             it.set_theme(self.palette)
+        self._show_tile()
+        QTimer.singleShot(0, self, self._show_tile)  # de novo com a faixa já arrumada (aparelho recém-criado)
+
+    def _show_tile(self) -> None:
+        """Rola a faixa até o aparelho aberto ficar no meio."""
         current = self.nav_items.get(self.current)
         if isinstance(current, DeviceTile):
-            self.track.ensureWidgetVisible(current, 8, 0)
+            bar = self.track.horizontalScrollBar()
+            bar.setValue(current.x() + (current.width() - self.track.viewport().width()) // 2)
 
     def pages_changed(self, source=None) -> None:
         w = self.stack.currentWidget()
@@ -1038,18 +1054,18 @@ class MainWindow(QMainWindow):
         """Cursor de redimensionar só na borda. Os filhos herdam o cursor da raiz, então ele precisa ser tirado
         assim que o mouse sai da borda, mesmo que o movimento seja entregue a um filho (antes a seta ↕ ficava
         presa por cima do cabeçalho)."""
-        e = self._edges_at(self.root.mapFromGlobal(global_pos))
-        shape = self._EDGE_CURSORS.get(e)
+        pos = self.root.mapFromGlobal(global_pos)
+        inside = self.isVisible() and self.root.rect().contains(pos)  # fora da janela não há borda para puxar
+        shape = self._EDGE_CURSORS.get(self._edges_at(pos)) if inside else None
         if shape is None:
             if self.root.testAttribute(Qt.WA_SetCursor):
                 self.root.unsetCursor()
+            self._edge_timer.stop()
         else:
             self.root.setCursor(shape)
+            self._edge_timer.start()
 
     def eventFilter(self, obj, ev) -> bool:
-        if ev.type() == QEvent.MouseMove and obj is not self.root and not ev.buttons() and isinstance(obj, QWidget):
-            if obj.window() is self:
-                self._edge_cursor(ev.globalPosition().toPoint())
         if obj is self.root:
             if ev.type() == QEvent.MouseMove and not ev.buttons():
                 self._edge_cursor(ev.globalPosition().toPoint())
@@ -1061,8 +1077,18 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, ev)
 
     def _fit_sidebar(self) -> None:
-        """Janela baixa: itens e cartões da lateral encolhem para não ficarem um por cima do outro."""
+        """Janela baixa: itens e cartões da lateral encolhem. Janela estreita: a lateral vira uma coluna de ícones."""
         low = self.height() < 780
+        compact = self.width() < NARROW
+        if compact != getattr(self, "_side_compact", False):
+            self._side_compact = compact
+            self.side.setFixedWidth(SIDE_ICONS if compact else SIDE_WIDE)
+            self.side.layout().setContentsMargins(*((9, 12, 10, 12) if compact else (14, 14, 14, 18)))
+            for item in self.nav_items.values():
+                if isinstance(item, NavItem):
+                    item.set_compact(compact)
+            for card in (self.status, self.version_card):
+                card.set_compact(compact)
         for key in ("games", "home", "devices", "fans", "overlay", "optimize", "profiles", "settings"):
             item = self.nav_items.get(key)
             if item is not None:
@@ -1088,9 +1114,6 @@ class MainWindow(QMainWindow):
         self.palette = p = themes.resolve(self.prefs.theme)
         glass.current = p
         app = QApplication.instance()
-        buttons = getattr(self, "_smooth_buttons", None)
-        if buttons is not None:  # o filtro veria centenas de milhares de eventos durante a troca
-            app.removeEventFilter(buttons)
         self.setUpdatesEnabled(False)
         # Trocar uma folha por outra faz o Qt reestilizar cada componente uma vez por nível acima dele
         # (a janela congelava 2 s). Limpando antes, é uma vez só.
@@ -1098,13 +1121,6 @@ class MainWindow(QMainWindow):
         app.setPalette(themes.qpalette(p))
         app.setStyleSheet(themes.stylesheet(p))
         self.setUpdatesEnabled(True)
-        if buttons is not None:
-            app.installEventFilter(buttons)
-        else:
-            from .smooth_buttons import SmoothButtons
-            self._smooth_buttons = SmoothButtons(p, app)
-            app.installEventFilter(self._smooth_buttons)
-        self._smooth_buttons.set_palette(p)
         self.scan_btn.setIcon(make_icon("refresh", p.text, 18))
         self.power_btn.setIcon(make_icon("power", p.text, 16))
         self.theme_widget(self.root)
@@ -1234,8 +1250,15 @@ class MainWindow(QMainWindow):
         if status in ("indisponível", "desativado"):
             err = self.manager.openrgb_error
             return "error", "Detecção indisponível" + (f": {err}" if err else "")
-        n = self.connected_count()
-        return "ok", f"Conectado, {n} dispositivo{'s' if n != 1 else ''}"
+        total, lit = self.device_counts()
+        if not total:
+            return "ok", "Nenhum aparelho, nada conectado ainda"
+        return "ok", f"{total} aparelho{'s' if total != 1 else ''}, {lit} com luz pelo Syntra"
+
+    def device_counts(self) -> tuple[int, int]:
+        """(aparelhos no total, quantos têm luz controlada pelo Syntra): a mesma conta em todas as telas."""
+        home = getattr(self, "home_page", None)
+        return len(home._entries()) if home is not None else len(self.devices), len(self.devices)
 
     def _update_status(self) -> None:
         cur = self.profiles.get(self.current_profile) if self.current_profile else None
@@ -1254,7 +1277,6 @@ class MainWindow(QMainWindow):
         kind, text = self.openrgb_state()
         p = self.palette
         color = {"ok": p.ok, "busy": p.warn, "error": p.error}[kind]
-        shape = {"ok": "●", "busy": "◐", "error": "▲"}[kind]
         title, _, detail = text.partition(", ")
         errors = sum(1 for d in self.devices if self.device_errors.get(d.id))
         icon = "pulse"
@@ -1395,11 +1417,6 @@ class MainWindow(QMainWindow):
         s.mode, s.colors, s.speed, s.brightness = g.mode, list(g.colors), g.speed, g.brightness
         self.request_apply([device], f"follow:{device.id}", True, quiet=True)
 
-    def connected_count(self) -> int:
-        """Todos os aparelhos que o Início mostra: com luz, mouse, fone, controles e water cooler."""
-        page = getattr(self, "home_page", None)
-        return len(page._entries()) if page is not None else len(self.devices)
-
     def set_included(self, dev_id: str, on: bool) -> None:
         ex = set(self.prefs.all_excluded)
         ex.discard(dev_id) if on else ex.add(dev_id)
@@ -1412,14 +1429,22 @@ class MainWindow(QMainWindow):
         targets = self.included_devices()
         for d in targets:
             s = self.manager.settings(d)
+            if norm_mode(g.mode) != "sw:off":
+                self.prefs.light_up(d.id, s)  # as saídas com efeito próprio voltam junto
             s.mode, s.colors, s.speed, s.brightness = g.mode, list(g.colors), g.speed, g.brightness
         if norm_mode(g.mode) != "sw:off":
             self.lights_on = True
+        if final:
+            self.save_prefs()
         self.request_apply(targets, "all", final, quiet=True)
 
     def request_apply(self, devices: list[Device], key: str, final: bool, what: str = "", quiet: bool = False) -> None:
         """Aplica com frequência limitada durante arrastes; o valor final sempre é enviado."""
         ids = [d.id for d in devices]
+        for d in devices:  # escolheu um efeito com o aparelho apagado: as saídas dele voltam junto
+            if d.id in self.prefs.lights_before and norm_mode(self.manager.settings(d).mode) != "sw:off":
+                self.prefs.light_up(d.id, self.manager.settings(d))
+                self.save_prefs()
         if final:  # no registro, para saber se o clique virou envio
             for d in devices:
                 s = self.manager.settings(d)
@@ -1497,12 +1522,11 @@ class MainWindow(QMainWindow):
             return
         s = self.manager.settings(device)
         if norm_mode(s.mode) == "sw:off":
-            s.mode = self.last_mode.pop(device.id, "sw:static")
+            self.prefs.light_up(device.id, s)
             self.set_included(device.id, True)
             self.toast(f"{self.device_name(device)} ligado")
         else:
-            self.last_mode[device.id] = s.mode
-            s.mode = "sw:off"
+            self.prefs.put_out(device.id, s)
             self.set_included(device.id, False)
             self.toast(f"{self.device_name(device)} desligado")
         self.request_apply([device], f"power:{device.id}", final=True, quiet=True)
@@ -1545,6 +1569,7 @@ class MainWindow(QMainWindow):
             register = ctypes.windll.user32.RegisterSuspendResumeNotification
             register.argtypes, register.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
             register(int(self.winId()), 0)
+            hotplug.enabled = True  # a janela já recebe o WM_DEVICECHANGE: as buscas param de repetir a cada 2 s
         except OSError as exc:
             log.warning("sem aviso de suspensão do Windows: %s", exc)
 
@@ -1562,6 +1587,7 @@ class MainWindow(QMainWindow):
 
         Só o aviso passa por aqui; quem diz se o teclado saiu, voltou ou apareceu é a lista de dispositivos HID."""
         if event in (0x0007, 0x8000, 0x8004):  # DBT_DEVNODES_CHANGED, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE
+            hotplug.changed()
             self._hotplug_timer.start()  # reinicia a espera a cada aviso da rajada
 
     def power_event(self, event: int) -> None:
@@ -1593,6 +1619,16 @@ class MainWindow(QMainWindow):
             # o teclado pode ter ficado sem energia: lê de novo
             QTimer.singleShot(6000, self, lambda: self._quitting or self.ucal_sync.recheck())
 
+    @property
+    def lights_on(self) -> bool:
+        return not self.prefs.lights_off
+
+    @lights_on.setter
+    def lights_on(self, on: bool) -> None:
+        if on != self.lights_on:
+            self.prefs.lights_off = not on
+            self.save_prefs()
+
     def toggle_lights(self) -> None:
         """Apaga ou acende tudo, lembrando o efeito de cada dispositivo."""
         turning_off = self.lights_on
@@ -1602,12 +1638,11 @@ class MainWindow(QMainWindow):
                 continue
             s = self.manager.settings(d)
             if turning_off:
-                if norm_mode(s.mode) != "sw:off":
-                    self.last_mode[d.id] = s.mode
-                s.mode = "sw:off"
+                self.prefs.put_out(d.id, s)
             else:
-                s.mode = self.last_mode.pop(d.id, s.mode if norm_mode(s.mode) != "sw:off" else "sw:static")
+                self.prefs.light_up(d.id, s)
         self.lights_on = not turning_off
+        self.save_prefs()
         what = "Luzes apagadas" if turning_off else "Luzes acesas"
         if kept:
             what += f". {', '.join(self.device_name(d) for d in kept)} guarda a luz na memória e não foi alterado."
@@ -1647,6 +1682,8 @@ class MainWindow(QMainWindow):
                     self.device_errors[d.id] = err
             if report.failed:
                 parts.append("falhou em " + "; ".join(f"{n}: {e}" for n, e in report.failed))
+            for dev_id in {d.id for d in self.devices} & set(profile.devices):
+                self.prefs.lights_before.pop(dev_id, None)  # o perfil já disse como este aparelho fica
             self.current_profile = profile.id
             self.lights_on = True
             self.toast(". ".join(parts), "error" if report.failed or not report.applied else "info")
@@ -2115,15 +2152,12 @@ def main(argv: list[str] | None = None) -> int:
             log.info("tela grande: interface ampliada para %d%%", round(scale * 100))
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
-    from .main_gc import MainThreadGC
-
-    app.main_gc = MainThreadGC(app)  # peça de tela descartada só pode ser destruída nesta thread
     app.setApplicationName("Syntra Studio")
     app.setApplicationDisplayName("Syntra Studio")
     app.setStyle("Fusion")
-    from .wheel_guard import install as install_wheel_guard
+    from .gc_guard import install as install_gc
 
-    install_wheel_guard(app)  # a roda do mouse só rola a página
+    install_gc(app)  # objetos do Qt só podem ser destruídos na thread da interface
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(app_icon())
 
@@ -2146,6 +2180,9 @@ def main(argv: list[str] | None = None) -> int:
         perf.watch()
     win.photos.online = True
     win.watch_power()
+    from .wheel_guard import install as install_wheel_guard
+
+    install_wheel_guard(win.windowHandle())  # a roda do mouse só rola a página
     manager.start()
     win.fans.start()
     win.isengard.start()

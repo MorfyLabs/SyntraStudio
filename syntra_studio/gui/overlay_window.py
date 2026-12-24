@@ -151,16 +151,19 @@ class OverlayWindow(QWidget):
 
     # -- desenho -----------------------------------------------------------
     def paintEvent(self, _ev) -> None:  # noqa: N802
-        cfg = self.cfg
-        colors = cfg.get("colors", overlay.DEFAULT_COLORS)
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
+        self.paint(g)
+        g.end()
+
+    def paint(self, g: QPainter) -> None:
+        cfg = self.cfg
+        colors = cfg.get("colors", overlay.DEFAULT_COLORS)
         s, lf, vf, uf = self._fonts()
         pad, gap = 10 * s, 12 * s
-        if cfg.get("background", True) or self.preview:
+        if cfg.get("background", True):
             bg = QColor(colors.get("bg", "#080a0e"))
-            bg.setAlphaF(max(0.0, min(1.0, float(cfg.get("opacity", 0.85)))) if cfg.get("background", True)
-                         else 0.25)
+            bg.setAlphaF(max(0.0, min(1.0, float(cfg.get("opacity", 0.85)))))
             g.setPen(Qt.NoPen)
             g.setBrush(bg)
             r = float(cfg.get("radius", 8)) * s
@@ -202,7 +205,6 @@ class OverlayWindow(QWidget):
             g.setPen(QPen(QColor(colors.get("graph", "#ff9f1a")), 1.6 * s))
             g.setBrush(Qt.NoBrush)
             g.drawPath(path)
-        g.end()
 
     def _text(self, g: QPainter, pos: QPointF, text: str, font: QFont, color: QColor) -> None:
         """Texto com contorno escuro opcional (lê bem sobre qualquer cena do jogo)."""
