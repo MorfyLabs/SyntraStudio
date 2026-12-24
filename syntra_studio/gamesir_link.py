@@ -21,6 +21,8 @@ import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from .pad_learn import media_codes
+
 log = logging.getLogger(__name__)
 
 GAMESIR = 0x3537
@@ -30,6 +32,7 @@ BATTERY_FRESH = 600.0           # bateria mais velha que isso não é mais "agor
 PIDS_8K = {0x10B8, 0x10C8}      # só neles o L5/R5 do HID está no byte 63
 HEARTBEAT = b"\x0f\xf2\x00"
 EXTRA_BEATS = {0x6701: b"\x0f\x0b\x00"}   # o receptor do G7 Pro comum pede os dois, um por vez
+LATCH = .15                     # um toque rápido ainda vale por este tempo depois de solto
 MAX_LINES = 600                 # linhas de registro por sessão
 PER_KEY = 150                   # por origem
 MIN_GAP = .25
@@ -206,6 +209,30 @@ class GamesirLink:
         self.by: dict[tuple[str, int], tuple[int, list[str]]] = {}   # (coleção, id) -> quantos e últimos conteúdos
         self._listed: set[str] = set()
         self._stop: threading.Event | None = None
+        self._signals: dict[str, float] = {}       # sinal -> até quando vale (inf = ainda apertado)
+
+    def hold(self, signal: str, down: bool, now: float) -> None:
+        """Tecla que o próprio controle mandou (mídia pelo HID, teclado pelo Raw Input da página)."""
+        if down:
+            self._signals[signal] = float("inf")
+        elif signal in self._signals:
+            self._signals[signal] = now + LATCH
+
+    def signals(self, now: float) -> frozenset[str]:
+        return frozenset(s for s, until in dict(self._signals).items() if now < until)
+
+    def _media(self, report: bytes, now: float) -> None:
+        codes = media_codes(report)
+        for signal, until in dict(self._signals).items():        # cópia: a página mexe nela de outra thread
+            if signal.startswith("midia:") and signal not in codes and until == float("inf"):
+                self.hold(signal, False, now)
+        for signal in codes:
+            self.hold(signal, True, now)
+
+    @property
+    def silent(self) -> bool:
+        """O receptor está no modo PC e o canal próprio não respondeu a nenhum aviso."""
+        return 0x6701 in self.collections and self.sent[True] >= 8 and not any(self.frames.values())
 
     def start(self) -> None:
         if self._stop is not None or sys.platform != "win32":
@@ -217,6 +244,7 @@ class GamesirLink:
         if self._stop is not None:
             self._stop.set()
             self._stop = None
+        self._signals = {}
 
     @property
     def running(self) -> bool:
@@ -422,7 +450,10 @@ class GamesirLink:
                         handle.close()
                         continue
                     if report:
-                        self._count(report, tag.split()[1].split(":")[0])
+                        page = tag.split()[1].split(":")[0]
+                        self._count(report, page)
+                        if page == "000C":
+                            self._media(report, now)
                         if vendor:
                             found = parse_hid(report, now, pid)
                             self.frames["HID"] += found is not None

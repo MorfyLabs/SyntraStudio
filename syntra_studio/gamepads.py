@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import gamepad as gp
+from . import pad_learn
 from .gamesir_link import GamesirLink
 from .pad_vibe import VibeMixer
 from .trigger_rumble import TriggerRumble
@@ -518,7 +519,11 @@ class GamepadService:
         """Junta à leitura do XInput o que só o canal da GameSir traz (pás, M, Share, bateria em %)."""
         if not self.is_gamesir(pad):
             return
-        found = self.gamesir.current(time.monotonic())
+        now = time.monotonic()
+        down = self.gamesir.signals(now)
+        if down:                                     # botões que a pessoa ensinou (o canal próprio pode estar mudo)
+            state.buttons |= pad_learn.pressed(self.cfg_for(pad.id).get("extras") or {}, down)
+        found = self.gamesir.current(now)
         if found is None:
             return
         state.buttons |= found.buttons

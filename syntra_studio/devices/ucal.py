@@ -492,7 +492,7 @@ class UcalProDevice(Device):
             return False
         self.live_error, self.live_sent = "", [0, 0]
         self._live_fails, self._live_retry = 0, 0.0
-        log.info("Ucal Pro: modo ao vivo ligado")
+        log.info("Ucal Pro: modo ao vivo ligado (quadro de %s bytes)", getattr(self._live, "length", "?"))
         return True
 
     def stop_live(self) -> None:
@@ -511,7 +511,7 @@ class UcalProDevice(Device):
         if lock is not None and not lock.acquire(blocking=False):
             return                      # lendo ou gravando agora: não atravessa
         try:
-            ok = channel.send(ucal_live.build_frame(slots))
+            ok = channel.send(slots)
         except Exception as exc:  # noqa: BLE001
             ok = False
             self.live_error = str(exc)

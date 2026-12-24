@@ -15,3 +15,10 @@ def test_only_the_m686_and_only_key_presses_count():
     assert rm.key_down(_packet(rm.HID, struct.pack("<II", 3, 1) + bytes([2, 0xCD, 0])))
     assert not rm.key_down(_packet(rm.HID, struct.pack("<II", 3, 1) + bytes([2, 0, 0])))
     assert not rm.key_down(b"")
+
+
+def test_controller_keys_give_code_and_state():
+    assert rm.from_mouse(r"\\?\HID#VID_3537&PID_6701&MI_01&Col01#x", rm.GAMESIR_IDS)
+    assert rm.key_event(_packet(rm.KEYBOARD, struct.pack("<HHHHII", 0x1E, 0, 0, 65, 0x100, 0))) == ("1e", True)
+    assert rm.key_event(_packet(rm.KEYBOARD, struct.pack("<HHHHII", 0x48, 3, 0, 38, 0x101, 0))) == ("e048", False)
+    assert rm.key_event(_packet(rm.HID, struct.pack("<II", 3, 1) + bytes([2, 0xCD, 0]))) is None

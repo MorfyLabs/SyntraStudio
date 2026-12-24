@@ -35,9 +35,13 @@ def _device():
 
 
 def test_frame_layout():
-    frame = ucal_live.build_frame({0: RGB(1, 2, 3), 125: RGB(4, 5, 6), 126: RGB(9, 9, 9)})
+    slots = {0: RGB(1, 2, 3), 125: RGB(4, 5, 6), 126: RGB(9, 9, 9)}
+    frame = ucal_live.build_frame(slots, 382)
     assert len(frame) == 382 and frame[:4] == bytes((8, 0x0A, 0x7A, 1))
     assert frame[4:7] == bytes((1, 2, 3)) and frame[-3:] == bytes((4, 5, 6))
+    frame = ucal_live.build_frame(slots, 520)
+    assert len(frame) == 520 and frame[:8] == bytes((6, 8, 0, 0, 1, 0, 0x7A, 1))
+    assert frame[8:11] == bytes((1, 2, 3)) and frame[383:386] == bytes((4, 5, 6)) and not any(frame[386:])
 
 
 def test_live_is_off_by_default_and_never_writes_memory():
@@ -89,6 +93,7 @@ class Hid:
         return 1
 
     def set_feature(self, handle, frame):
+        self.last = frame
         return self.ok
 
     def close(self, handle):
@@ -98,7 +103,7 @@ class Hid:
 def test_channel_finds_the_new_path_after_a_failure_and_never_reopens_after_close():
     hid = Hid()
     ch = ucal_live.LiveChannel(hid)
-    frame = ucal_live.build_frame({})
+    frame = {}
     assert ch.send(frame) and hid.opened == ["a"]
     hid.ok = False
     assert not ch.send(frame)
@@ -119,6 +124,16 @@ def test_repeated_failures_pause_the_sending():
 
 def test_missing_channel_lists_what_windows_shows():
     d, hid = _device(), Hid()
-    hid.feature_len = 520
+    hid.feature_len = 6
     assert not d.start_live(lambda: ucal_live.LiveChannel(hid))
-    assert "col07 FF00:0001 feature 520" in d.live_listing and d.static_only
+    assert "col07 FF00:0001 feature 6" in d.live_listing and d.static_only
+
+
+def test_keyboard_without_the_colour_collection_uses_the_520_byte_one():
+    """O teclado do dono (24/12/2026): só coleções de 6 e 520 bytes. Nenhum comando de gravação sai por ela."""
+    d, hid = _device(), Hid()
+    hid.feature_len = 520
+    assert d.start_live(lambda: ucal_live.LiveChannel(hid))
+    d.set_frame({0: [RGB(255, 0, 0)] * d.zones[0].led_count})
+    assert len(hid.last) == 520 and hid.last[:2] == bytes((6, 8)) and bytes((255, 0, 0)) in hid.last
+    assert d.live_sent == [1, 0] and not d.io.sent
