@@ -185,13 +185,57 @@ jobs:
       - name: Gerar instalador
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-          }
+          # o tema escuro do instalador precisa do Inno Setup 6.7 ou mais novo
+          choco upgrade innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe", "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+                  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
+          Write-Host "ISCC: $iscc $((Get-Item $iscc).VersionInfo.ProductVersion)"
           & $iscc /Q "/DAppVersion=$env:VERSION" packaging\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "falha no Inno Setup" }
           Get-ChildItem dist/*.exe
+
+      - name: Testar instalar por cima com o app aberto
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/SyntraStudio-Setup-*.exe)[0].FullName
+          function Install([string]$log) {
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$log" -PassThru
+            if (!$p.WaitForExit(240000)) { Get-Content $log; throw "o instalador travou" }
+            if ($p.ExitCode -ne 0) { Get-Content $log; throw "o instalador saiu com $($p.ExitCode)" }
+          }
+          Install "$env:TEMP\primeira.log"
+          Start-Sleep 25   # a instalação silenciosa abre o app no final
+          $antes = @(Get-Process SyntraStudio -ErrorAction SilentlyContinue)
+          if (!$antes) { throw "o app não abriu depois de instalar" }
+          Install "$env:TEMP\segunda.log"
+          Select-String -Path "$env:TEMP\segunda.log" -Pattern "Syntra aberto", "não fechou", "administrador"
+          if (!(Select-String -Path "$env:TEMP\segunda.log" -Pattern "Syntra aberto" -Quiet)) { throw "não viu o app aberto" }
+          Start-Sleep 10
+          if (Get-Process -Id $antes.Id -ErrorAction SilentlyContinue) { throw "o app antigo continuou aberto" }
+          Stop-Process -Name SyntraStudio -Force -ErrorAction SilentlyContinue
+
+      - name: Foto das telas do instalador
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force telas | Out-Null
+          function Foto([string]$nome) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $img.Save("$PWD\telas\$nome.png")
+          }
+          $p = Start-Process (Get-ChildItem dist/SyntraStudio-Setup-*.exe)[0].FullName -PassThru
+          Start-Sleep 8; Foto "1-inicio"
+          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep 2; Foto "2-licenca"
+          Stop-Process -Name "SyntraStudio-Setup*" -Force -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: telas-do-instalador
+          path: telas/*.png
 
       - uses: actions/upload-artifact@v4
         with:

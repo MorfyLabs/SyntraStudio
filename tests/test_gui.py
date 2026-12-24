@@ -2896,3 +2896,13 @@ def test_battery_shows_on_home_cards_and_warns(window, monkeypatch):
     assert window.home_page.bars[dev.id].battery == (12, False, False)
     assert window.nav_items[f"dev:{dev.id}"].battery == (12, False, False)      # e na faixa de Dispositivos
     assert shown == ["Mouse de teste: bateria em 12%"]
+
+
+def test_installer_quit_request_is_consumed_once(tmp_path, monkeypatch):
+    from syntra_studio.gui import app as app_mod
+
+    monkeypatch.setattr(app_mod, "config_dir", lambda: tmp_path)
+    assert not app_mod.take_quit_request()
+    (tmp_path / app_mod.QUIT_REQUEST).write_text("setup", encoding="utf-8")
+    assert app_mod.take_quit_request()
+    assert not app_mod.take_quit_request()

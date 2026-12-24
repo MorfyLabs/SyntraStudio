@@ -70,6 +70,16 @@ log = logging.getLogger("syntra_studio")
 
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
 INSTANCE_KEY = "syntra-studio-single-instance"
+QUIT_REQUEST = "quit.request"   # o instalador cria este arquivo em config_dir() (ver packaging/windows/installer.iss)
+
+
+def take_quit_request() -> bool:
+    """Há um pedido de saída? Consome o pedido. Vale entre níveis de privilégio, ao contrário de janela ou pipe."""
+    try:
+        (config_dir() / QUIT_REQUEST).unlink()
+    except OSError:
+        return False
+    return True
 EDGE = 5  # borda para redimensionar a janela sem moldura
 
 
@@ -1721,6 +1731,10 @@ class MainWindow(QMainWindow):
             self.go("all")
 
     def _watch_state(self) -> None:
+        if take_quit_request():   # o instalador pediu para fechar (atualização com o app aberto)
+            log.info("o instalador pediu para o Syntra fechar")
+            self.quit()
+            return
         if self.isVisible() and not self.isMinimized():  # janela aberta: acompanha mouse/fone que ligam e desligam
             self.refresh_peripherals(gap=20.0)
         hidden = not self.isVisible() or self.isMinimized()
@@ -2045,6 +2059,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--medir", action="store_true", help=argparse.SUPPRESS)  # anota o consumo no registro
     args = p.parse_args(argv)
+    take_quit_request()   # pedido velho, de uma instalação que já acabou
     if args.after_restart:
         time.sleep(2)
     _setup_logging(args.verbose)
