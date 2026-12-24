@@ -431,6 +431,11 @@ def _a_fan_preset(win: "MainWindow", args: dict) -> str:
     return "Perfil das fans aplicado"
 
 
+def _a_fan_rescan(win: "MainWindow", _args: dict) -> str:
+    win.fans_page._look_again()
+    return "Procurando as fans de novo…"
+
+
 def _fill_temps(win: "MainWindow") -> None:
     """A escolha do sensor de uma curva usa as temperaturas da página Fans (que pode nem ter sido aberta)."""
     win.fans_page.temps = [t for t in win.fans.snapshot().temps if t.value is not None and t.value > 0]
@@ -604,7 +609,7 @@ def _a_macro(win: "MainWindow", args: dict) -> str:
 
 ACTIONS = {
     "effect": _a_effect, "color": _a_color, "level": _a_level, "lights": _a_lights, "power": _a_power,
-    "fan_preset": _a_fan_preset, "fan_mode": _a_fan_mode, "fan_fixed": _a_fan_fixed,
+    "fan_preset": _a_fan_preset, "fan_mode": _a_fan_mode, "fan_rescan": _a_fan_rescan, "fan_fixed": _a_fan_fixed,
     "game": _a_game, "rgb_on_game": _a_rgb_on_game, "overlay": _a_overlay, "overlay_preset": _a_overlay_preset,
     "optimize": _a_optimize, "scan": _a_scan, "clean": _a_clean, "game_mode": _a_game_mode,
     "profile_apply": _a_profile_apply, "profile_save": _a_profile_save, "pad_light": _a_pad_light,

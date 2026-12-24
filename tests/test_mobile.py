@@ -523,8 +523,34 @@ def test_jbl_headset_and_battery_reach_the_phone(qapp, window, monkeypatch):
     saved = window.prefs.devices[head.key]["jbl_light"]
     assert saved["preset"] == "custom" and saved["keys"][0][0] == "#112233"
     assert "write" in sent
+    _set(qapp, window, t, "jbl.preset", "spectrum")
+    _set(qapp, window, t, "jbl.speed", "25")            # num estilo pronto, a velocidade tem de valer
+    saved = window.prefs.devices[head.key]["jbl_light"]
+    assert saved["preset"] == "custom" and saved["speed"] == 25 and len(saved["keys"]) == 5
     sent.clear()
     _set(qapp, window, t, "jbl.sidetone", "")   # "Escolher…" não manda nada
     assert "write" not in sent
     _set(qapp, window, t, "jbl.sidetone", "2")
     assert "write" in sent
+
+
+def test_ucal_live_mode_and_fan_rescan_from_the_phone(qapp, window, monkeypatch):
+    from syntra_studio.gui import mobile_panels
+
+    calls = []
+
+    def live(device, on):
+        calls.append(on)
+        return True
+
+    monkeypatch.setattr(window, "set_ucal_live", live)
+    monkeypatch.setattr(window.fans_page, "_look_again", lambda: calls.append("fans"))
+    ucal = type("Ucal", (), {"id": "ucal:x", "live": False, "live_error": ""})()
+    status = type("S", (), {"title": "Teclado", "detail": "", "can_read": False, "can_save": False})()
+    record = type("R", (), {"edited": False, "drafts": {}})()
+    monkeypatch.setattr(window.ucal_sync, "info", lambda d: status)
+    monkeypatch.setattr(window.ucal_sync, "record", lambda d: record)
+    section = mobile_panels._ucal_memory(window, ucal)
+    next(f for f in section["fields"] if f["id"] == "ucal.live")["apply"](True)
+    ask(qapp, window, lambda: window.mobile._action("fan_rescan", {}))
+    assert calls == [True, "fans"]

@@ -279,7 +279,7 @@ const SCREENS = {
     <div class="grid${temps.length}">${temps.map(t => `<div class="g box" style="text-align:center"><div class="small">${t[0]}</div><b style="font-size:21px">${show(t[1], "°C")}</b></div>`).join("")}</div>
     ${s.failsafe ? `<div class="g box err">Modo de segurança ativo: fans controladas em 100%.</div>` : ""}
     ${s.error ? `<div class="g box note">${esc(s.error)}</div>` : ""}
-    ${data.fans.length ? `<div class="g box">${sec("bolt", "Perfil para todas as fans")}<div class="chips">${FAN_PRESETS.map(p => `<button class="${data.preset === p[0] ? "on" : ""}" data-act="fan_preset" data-preset="${p[0]}">${p[1]}</button>`).join("")}</div></div>` : empty("Nenhuma fan controlável encontrada.")}
+    ${data.fans.length ? `<div class="g box">${sec("bolt", "Perfil para todas as fans")}<div class="chips">${FAN_PRESETS.map(p => `<button class="${data.preset === p[0] ? "on" : ""}" data-act="fan_preset" data-preset="${p[0]}">${p[1]}</button>`).join("")}</div></div>` : `<div class="g box">${empty("Nenhuma fan controlável encontrada.")}<button class="btn p wide" data-act="fan_rescan">${ic("search")}Procurar de novo</button></div>`}
     ${data.fans.map(f => `<div class="g box"><div class="row">${ic(f.icon, "color:var(--accent);width:28px;height:28px")}<div class="grow"><b>${esc(f.name)}</b><div class="small">${show(f.rpm, " RPM")} · ${show(f.percent, "%")}</div></div>
       <div class="chips">${[["auto", "Auto"], ["fixed", "Fixo"], ["curve", "Curva"]].map(m => `<button class="${f.mode === m[0] ? "on" : ""}" data-act="fan_mode" data-id="${esc(f.id)}" data-mode="${m[0]}">${m[1]}</button>`).join("")}</div></div>
       ${f.mode === "fixed" ? `<div class="row" style="margin-top:12px">${slider("fan:" + esc(f.id), f.fixed, 0, 100, "%")}</div>` : ""}</div>`).join("")}`;
@@ -369,6 +369,7 @@ function hydrate() {
   document.querySelectorAll("img[data-img]").forEach(async img => {
     const key = img.dataset.img;
     if (img.dataset.shown === key && img.src) return;
+    img.removeAttribute("src"); delete img.dataset.shown;   // nunca a foto de outro item no lugar
     if (!images.has(key)) {
       if (images.size > 200) { images.forEach(p => p.then(u => u && URL.revokeObjectURL(u))); images.clear(); }
       images.set(key, fetch("/api/image?id=" + encodeURIComponent(key), { headers: { Authorization: "Bearer " + token } })

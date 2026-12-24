@@ -214,7 +214,14 @@ def _ucal_memory(win: "MainWindow", d) -> dict:
         sync.read(d, "celular", discard=discard)
         return "Lendo o teclado…"
 
-    fields = [info(f"{status.title}. {status.detail}")]
+    def live(on: bool) -> str:
+        if not win.set_ucal_live(d, on):
+            raise ActionError(f"Modo ao vivo: {d.live_error}")
+        _rebuild_if_open(win, f"dev:{d.id}")
+        return "Modo ao vivo ligado" if on else "Modo ao vivo desligado"
+
+    fields = [info(f"{status.title}. {status.detail}"),
+              toggle("ucal.live", "Modo ao vivo (segue os efeitos do Syntra)", getattr(d, "live", False), live)]
     if status.can_read:
         fields.append(press("ucal.read", "Ler do teclado", read,
                             confirm="Há alterações que ainda não foram gravadas. Ler o teclado descarta esse rascunho. "
@@ -481,8 +488,9 @@ def _jbl(win: "MainWindow", periph) -> list[dict]:
         lights += [color("jbl.color", "Cor", first.color, lambda v: block("_color", v)),
                    choice("jbl.effect", "Efeito", first.effect, [(k, n) for k, n, _v in jbl_proto.EFFECTS],
                           lambda v: block("_effect", v))]
-    lights.append(choice("jbl.speed", "Velocidade", light.speed, [(v, n) for n, v in jbl_proto.SPEEDS],
-                         lambda v: change(speed=int(v))))
+    now = min((v for _n, v in jbl_proto.SPEEDS), key=lambda v: abs(v - light.frames()[0]))
+    lights.append(choice("jbl.speed", "Velocidade", now, [(v, n) for n, v in jbl_proto.SPEEDS],
+                         lambda v: block("_speed", v)))   # como no PC: o estilo pronto vira personalizado
     pick = [("", "Escolher…")]
     sound = [choice("jbl.sidetone", "Retorno do microfone", "", pick + list(jbl_proto.SIDETONE),
                     lambda v: head("set_sidetone", v, "Retorno do microfone enviado")),
