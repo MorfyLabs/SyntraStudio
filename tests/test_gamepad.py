@@ -275,3 +275,19 @@ def test_virtual_slot_never_steals_the_real_pad_and_loop_guard():
     svc.vpads.t["xbox:0"] = FakeTarget("xbox:0")
     svc._lost("xbox:0")
     assert "xbox:0" in svc._drift_blocked
+
+
+def test_xinput_battery_level_only_counts_for_a_known_battery():
+    assert [gp.xinput_battery(k, 0) for k in (0, 1, 2, 3, 255)] == [None, None, 5, 5, None]
+    assert [gp.xinput_battery(3, n) for n in (0, 1, 2, 3)] == [5, 30, 65, 100]
+
+
+def test_probe_journal_logs_only_changes_and_stops_at_the_limit():
+    from syntra_studio.pad_probe import Journal
+
+    j = Journal(limit=3)
+    assert j.note("a", b"\x01", 0.0)
+    assert not j.note("a", b"\x01", 1.0)          # igual ao anterior
+    assert not j.note("a", b"\x02", 0.1)          # cedo demais
+    assert j.note("a", b"\x02", 1.0) and j.note("b", b"\x02", 1.0)
+    assert not j.note("a", b"\x03", 9.0)          # acabou o limite

@@ -140,17 +140,27 @@ _PHOTO = Path(__file__).resolve().parents[1] / "assets" / "devices" / "gamesir-g
 # coordenadas em pixels da foto (456x320)
 _G7_STICKS = {"l": ((111.5, 59.5), (111.5, 70.0)), "r": ((287.0, 123.5), (287.0, 134.0))}   # (capa, poço)
 _G7_CAP = (28.0, 27.0)
-_G7_ROUND = {"south": (345.0, 98.0, 15.0), "east": (375.5, 71.0, 15.0), "west": (314.0, 69.5, 15.0),
-             "north": (344.5, 42.0, 15.0), "select": (173.3, 34.8, 10.5), "start": (282.5, 34.8, 10.5),
-             "home": (228.0, 47.0, 17.0)}
-_G7_DPAD = (166.5, 134.0, 33.0)
+_G7_ROUND = {"south": (344.4, 98.5, 14.8, 14.0), "east": (375.2, 70.4, 14.7, 14.2),     # (x, y, rx, ry) medidos na
+             "west": (313.8, 69.8, 14.7, 14.2), "north": (344.5, 42.1, 14.5, 14.1),     # foto ampliada
+             "select": (173.4, 34.8, 9.9, 8.9), "start": (282.4, 34.8, 9.9, 8.9), "home": (228.0, 46.9, 17.2, 15.2)}
+_G7_DPAD = (166.6, 134.4, 32.6, 30.6)
 _G7_DPAD_ANGLE = {"right": 0, "up": 90, "left": 180, "down": 270}
 # de costas (385x274): a esquerda da imagem é o lado direito do controle. Travas, pás e contatos ficam parados.
 _PHOTO_BACK = _PHOTO.parent.parent / "gamesir-g7-costas.png"
-_G7_BACK_BUMPERS = {"r1": ((114, 32), (117, 20), (128, 13), (142, 16), (145, 29), (130, 33)),
-                    "l1": ((271, 32), (268, 20), (257, 13), (243, 16), (240, 29), (255, 33))}
-_G7_BACK_TRIGGERS = {"r": ((52, 40), (70, 23), (101, 23), (113, 33), (101, 68), (84, 75), (61, 72), (54, 60)),
-                     "l": ((333, 40), (315, 23), (284, 23), (272, 33), (284, 68), (301, 75), (324, 72), (331, 60))}
+_G7_BACK_BUMPERS = {"r1": ((114.7, 32.2), (115.6, 25.0), (119.4, 18.9), (126.7, 15.6), (135.6, 15.0), (142.2, 17.8), (144.7, 22.2), (144.4, 30.0), (140.0, 32.4), (128.9, 32.9), (117.8, 33.9)),
+                    "l1": ((241.1, 21.7), (243.9, 17.2), (250.0, 15.6), (260.6, 16.1), (267.8, 21.1), (269.7, 26.7), (270.0, 32.2), (266.1, 33.9), (258.3, 32.8), (247.2, 31.7), (241.4, 30.6))}
+_G7_BACK_TRIGGERS = {"r": ((52.8, 37.2), (60.0, 31.3), (73.3, 23.7), (76.7, 22.7), (102.2, 23.8), (113.6, 29.1), (114.2, 33.3), (111.1, 40.0), (105.6, 50.0), (100.0, 60.6), (94.4, 71.1), (89.4, 73.8), (73.3, 74.9), (62.2, 74.2), (58.3, 70.9), (54.4, 60.0), (52.4, 46.7)),
+                     "l": ((271.7, 29.1), (277.2, 24.4), (282.8, 23.3), (308.3, 22.0), (321.7, 26.7), (331.7, 32.2), (334.3, 37.8), (333.4, 50.0), (331.2, 62.2), (327.2, 71.7), (320.6, 74.4), (300.6, 74.4), (291.7, 71.1), (283.9, 60.0), (277.2, 48.9), (272.8, 37.8))}
+
+
+def _contour(points) -> QPainterPath:
+    """Contorno fechado e arredondado passando pelos pontos medidos na foto."""
+    pts = [QPointF(*p) for p in points]
+    path = QPainterPath((pts[-1] + pts[0]) / 2)
+    for i, point in enumerate(pts):
+        path.quadTo(point, (point + pts[(i + 1) % len(pts)]) / 2)
+    path.closeSubpath()
+    return path
 
 
 def photo_model(pad) -> str | None:
@@ -442,25 +452,24 @@ class PadView(QWidget, ThemedWidget):
             return c
 
         lit_pen = QPen(QColor("#FFFFFF"), 1.4)
-        for key, (x, y, r) in _G7_ROUND.items():
+        for key, (x, y, rx, ry) in _G7_ROUND.items():
             if key in b:
-                c = QPointF(x, y + .8)                       # afunda um pouco
-                g.setPen(Qt.NoPen)
-                g.setBrush(fill(70))
-                g.drawEllipse(c, r + 5, r + 5)
+                c = QPointF(x, y)
+                g.setPen(QPen(fill(90), 3.0))                       # halo encostado na borda
+                g.setBrush(Qt.NoBrush)
+                g.drawEllipse(c, rx + 1.8, ry + 1.8)
                 g.setPen(lit_pen)
-                g.setBrush(fill(190))
-                g.drawEllipse(c, r * .92, r * .92)
-        cx, cy, r = _G7_DPAD
+                g.setBrush(fill(170))
+                g.drawEllipse(c, rx, ry)
+        cx, cy, rx, ry = _G7_DPAD
+        disc = QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry)
         for key, angle in _G7_DPAD_ANGLE.items():
             if key in b:
-                path = QPainterPath()
-                path.arcMoveTo(QRectF(cx - r, cy - r, 2 * r, 2 * r), angle - 42)
-                path.arcTo(QRectF(cx - r, cy - r, 2 * r, 2 * r), angle - 42, 84)
-                path.arcTo(QRectF(cx - 8, cy - 8, 16, 16), angle + 42, -84)
+                path = QPainterPath(QPointF(cx, cy))                 # fatia do disco, rente à borda
+                path.arcTo(disc, angle - 42, 84)
                 path.closeSubpath()
                 g.setPen(lit_pen)
-                g.setBrush(fill(180))
+                g.setBrush(fill(170))
                 g.drawPath(path)
 
         travel = 10.0
@@ -481,7 +490,7 @@ class PadView(QWidget, ThemedWidget):
                 if abs(rxv - x) > .01 or abs(ryv - y) > .01:       # posição crua, antes da correção de drift
                     g.setPen(QPen(QColor("#FFB020"), 1.4, Qt.DotLine))
                     g.setBrush(Qt.NoBrush)
-                    g.drawEllipse(QPointF(ccx + rxv * travel * 2, ccy + ryv * travel * 2), 5, 5)
+                    g.drawEllipse(QPointF(ccx + rxv * travel, ccy + ryv * travel), 5, 5)
         g.restore()
         for side, name, x, y, at in (("l", "L", s.lx, s.ly, (50.0, 62.0)), ("r", "R", s.rx, s.ry, (349.0, 134.0))):
             chip = QRectF(ox + at[0] * k - 58, oy + at[1] * k - 17, 116, 34)
@@ -507,16 +516,9 @@ class PadView(QWidget, ThemedWidget):
         g.drawImage(0, 0, photo)
         accent = QColor(self.palette_.accent)
 
-        def shape(points) -> QPainterPath:
-            path = QPainterPath(QPointF(*points[0]))
-            for pt in points[1:]:
-                path.lineTo(QPointF(*pt))
-            path.closeSubpath()
-            return path
-
         for side, value in (("l", s.lt), ("r", s.rt)):
             if value > .004:
-                path = shape(_G7_BACK_TRIGGERS[side])
+                path = _contour(_G7_BACK_TRIGGERS[side])
                 box = path.boundingRect()
                 g.save()
                 g.setClipPath(path)
@@ -533,7 +535,7 @@ class PadView(QWidget, ThemedWidget):
                 color.setAlpha(210)
                 g.setPen(QPen(QColor("#FFFFFF"), 1.6))
                 g.setBrush(color)
-                g.drawPath(shape(points))
+                g.drawPath(_contour(points))
         g.restore()
         # visto de trás, o lado esquerdo do controle fica à direita da foto
         for name, value, x in (("LT", s.lt, 308.0), ("RT", s.rt, 77.0)):

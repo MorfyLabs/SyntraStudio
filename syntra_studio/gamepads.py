@@ -173,6 +173,7 @@ class GamepadService:
         self._pads: dict[str, Pad] = {}
         self._readers: dict[str, _HidReader] = {}
         self._xslots: dict[int, str] = {}
+        self._battery_raw: dict[int, tuple[int, int]] = {}
         self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
         self._lights: dict[str, object] = {}
@@ -480,8 +481,11 @@ class GamepadService:
                 if bat is not None:
                     btype, level = bat
                     pad.connection = "USB" if btype == 1 else "Sem fio"
-                    s.battery = None if btype == 1 else gp.XINPUT_BATTERY.get(level)
+                    s.battery = gp.xinput_battery(btype, level)
                     s.charging = btype == 1
+                    if self._battery_raw.get(slot) != bat:
+                        self._battery_raw[slot] = bat
+                        log.info("controle no slot %d: bateria tipo %d, nível %d", slot, btype, level)
             else:
                 s.battery, s.charging = pad.state.battery, pad.state.charging
             pad.state = s

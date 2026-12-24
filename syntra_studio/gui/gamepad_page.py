@@ -9,8 +9,9 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
+from ..pad_probe import PadProbe
 from .battery import BatteryGauge
-from .pad_view import MotionView, PadView
+from .pad_view import MotionView, PadView, photo_model
 from .pages import page_scroll, section
 from .widgets import AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
 
@@ -127,14 +128,19 @@ class GamepadPage(QWidget):
         outer.addWidget(self.tab_bar)
 
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
-        stage, sl = section("Ao vivo", "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram "
-                                       "quanto estão apertados/inclinados.")
+        real = pad is not None and photo_model(pad) is not None
+        hint = ("Os botões acendem na foto de frente; LB, RB, LT e RT na de costas. As pás, o M e o Share ainda não "
+                "são identificados." if real else
+                "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram quanto estão "
+                "apertados/inclinados.")
+        stage, sl = section("Ao vivo", hint)
         self.battery = BatteryGauge(self.win, width=160, low=35, middle=70)
         self.battery.setVisible(False)
         sl.addWidget(self.battery, 0, Qt.AlignHCenter)
         self.view = PadView()
         self.view.setMinimumHeight(430)
         sl.addWidget(self.view, 1)
+        self.probe = PadProbe() if real else None
         self.pressed = label("Nenhum botão apertado", "muted")
         self.pressed.setAlignment(Qt.AlignHCenter)
         sl.addWidget(self.pressed)
@@ -782,10 +788,11 @@ class GamepadPage(QWidget):
         self._update_battery(pad)
 
     def _update_battery(self, pad) -> None:
-        """Só o desenho e a porcentagem (pedido do usuário). No XInput o Windows informa degraus: 5, 30, 65 ou 100."""
+        """Só o desenho e a porcentagem (pedido do usuário). No XInput o Windows informa degraus: 5, 30, 65 ou 100;
+        quando não informa o nível, aparece "Sem leitura"."""
         s = pad.state
         self.battery.set_level(s.battery, s.charging, "Com fio" if s.battery is None and s.charging else "")
-        self.battery.setVisible(s.battery is not None or s.charging)
+        self.battery.setVisible(pad.family == "xbox" or s.battery is not None or s.charging)
 
     def refresh(self, source=None) -> None:
         pad = self.win.gamepads.pad(self.pad_id)
@@ -793,6 +800,16 @@ class GamepadPage(QWidget):
             self.title.setText(self.win.prefs.device_name(self.pad_id, pad.name))
             self._draw(pad)
             self._update_sub(pad)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self.probe is not None:
+            self.probe.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self.probe is not None:
+            self.probe.stop()
 
     def set_theme(self, p) -> None:
         self.view.set_theme(p)
