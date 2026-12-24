@@ -6,12 +6,14 @@ Só o quadro de cores é enviado aqui; nenhum comando de gravação passa por es
 """
 from __future__ import annotations
 
+import logging
 import threading
 
 from ..color import RGB
 
-VID, PID, INTERFACE = 0x258A, 0x010C, "mi_01"
+VID, PID = 0x258A, 0x010C
 LENGTH = 382
+log = logging.getLogger(__name__)
 HEADER = bytes((0x08, 0x0A, 0x7A, 0x01))
 SLOTS = 126
 
@@ -43,9 +45,16 @@ class LiveChannel:
         self._open()                          # falhar já aqui: sem canal, o modo não liga
 
     def _open(self) -> None:
-        info = self.hid.find(VID, PID, INTERFACE, LENGTH, usage_page=0xFF00, usage=0x0001)
-        if info is None:
-            raise OSError("o Windows não mostrou o canal de cores ao vivo deste teclado (precisa estar no cabo)")
+        found = self.hid.collections(VID, PID)
+        # o programa do fabricante escolhe o canal só pelo tamanho do relatório
+        match = [i for _path, i, _rw in found if i is not None and i.feature_len == LENGTH]
+        if not match:
+            listing = describe(found)
+            log.warning("Ucal Pro: canal ao vivo não encontrado. Coleções:\n%s", listing)
+            error = OSError("não achei no teclado o canal de cores ao vivo")
+            error.listing = listing
+            raise error
+        info = next((i for i in match if i.usage_page == 0xFF00), match[0])
         self.handle = self.hid.open_path(info.path)
         if self.handle is None:
             raise OSError("não foi possível abrir o canal de cores ao vivo (outro programa pode estar usando)")
@@ -72,6 +81,16 @@ class LiveChannel:
         with self.lock:
             self.closed = True
             self._drop()
+
+
+def describe(found) -> str:
+    """Uma linha por coleção, sem o caminho inteiro (ele só identifica a porta USB)."""
+    lines = []
+    for path, info, writable in found:
+        name = path.lower().split("#")[1] if "#" in path else path
+        what = f"{info.usage_page:04X}:{info.usage:04X} feature {info.feature_len}" if info else "sem descrição"
+        lines.append(f"{name} {what}{'' if writable else ' (fechada para escrita)'}")
+    return "\n".join(lines) or "nenhuma coleção 258A:010C"
 
 
 def open_channel() -> LiveChannel:

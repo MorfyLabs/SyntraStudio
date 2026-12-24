@@ -453,6 +453,7 @@ class UcalProDevice(Device):
         self.live_error = ""
         self.live_sent = [0, 0]                            # quadros aceitos, recusados
         self._live_fails, self._live_retry = 0, 0.0
+        self.live_listing = ""                             # o que o Windows mostrou quando o canal não apareceu
 
     # -- modo ao vivo (opcional, desligado por padrão; não grava na memória) ----------------------------------
     @property
@@ -481,10 +482,12 @@ class UcalProDevice(Device):
         if not self.macro_supported:
             self.live_error = "o teclado não foi identificado como o modelo que tem este canal"
             return False
+        self.live_listing = ""
         try:
             self._live = (opener or ucal_live.open_channel)()
         except OSError as exc:
             self.live_error = str(exc)
+            self.live_listing = getattr(exc, "listing", "")
             log.info("Ucal Pro: modo ao vivo: %s", exc)
             return False
         self.live_error, self.live_sent = "", [0, 0]

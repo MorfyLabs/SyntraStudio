@@ -78,8 +78,11 @@ class Hid:
     def __init__(self):
         self.path, self.opened, self.ok = "a", [], True
 
-    def find(self, *a, **k):
-        return type("I", (), {"path": self.path})()
+    feature_len = 382
+
+    def collections(self, vid, pid):
+        info = type("I", (), {"path": self.path, "usage_page": 0xFF00, "usage": 1, "feature_len": self.feature_len})()
+        return [(f"hid#vid_258a&pid_010c&mi_01&col07#x", info, True)]
 
     def open_path(self, path):
         self.opened.append(path)
@@ -112,3 +115,10 @@ def test_repeated_failures_pause_the_sending():
     for _ in range(25):
         d.set_frame({0: []})
     assert d.live_sent == [0, 10] and d.live_error
+
+
+def test_missing_channel_lists_what_windows_shows():
+    d, hid = _device(), Hid()
+    hid.feature_len = 520
+    assert not d.start_live(lambda: ucal_live.LiveChannel(hid))
+    assert "col07 FF00:0001 feature 520" in d.live_listing and d.static_only

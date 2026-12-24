@@ -115,7 +115,11 @@ class UcalCalibration:
                 self.live_switch.blockSignals(True)
                 self.live_switch.setChecked(False)
                 self.live_switch.blockSignals(False)
-                win.toast(f"Modo ao vivo: {d.live_error}", "error")
+                extra = ""
+                if d.live_listing:              # para a pessoa colar na conversa de suporte
+                    QGuiApplication.clipboard().setText("Ucal Pro, canal ao vivo não encontrado\n" + d.live_listing)
+                    extra = " (copiei a lista de canais: cole para quem for ajustar)"
+                win.toast(f"Modo ao vivo: {d.live_error}{extra}", "error")
                 return
             s.mode = mode
         win.manager.config.ucal_live = on
