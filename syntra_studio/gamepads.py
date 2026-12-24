@@ -522,7 +522,7 @@ class GamepadService:
         now = time.monotonic()
         down = self.gamesir.signals(now)
         if down:                                     # botões que a pessoa ensinou (o canal próprio pode estar mudo)
-            state.buttons |= pad_learn.pressed(self.cfg_for(pad.id).get("extras") or {}, down)
+            state.buttons |= pad_learn.pressed(pad_learn.with_paddles(self.cfg_for(pad.id).get("extras")), down)
         found = self.gamesir.current(now)
         if found is None:
             return

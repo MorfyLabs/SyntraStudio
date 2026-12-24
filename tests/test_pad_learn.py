@@ -44,6 +44,13 @@ def test_taught_button_lights_with_the_vendor_channel_silent():
     assert not state.buttons
 
 
+def test_paddles_come_recognized_by_the_track_keys():
+    assert pl.pressed(pl.with_paddles(None), frozenset({"midia:00b6"})) == {"l4"}
+    assert pl.pressed(pl.with_paddles({"l4": pl.NOTHING}), frozenset({"midia:00b5"})) == {"r4"}
+    assert pl.with_paddles({"l4": "midia:00b5"}) == {"l4": "midia:00b5", "r4": "midia:00b6"}   # lados trocados
+    assert pl.with_paddles({"m": "midia:00b5", "share": "midia:00b6"}).keys() == {"m", "share"}
+
+
 def test_quick_tap_is_kept_for_an_instant():
     link = GamesirLink()
     link._media(bytes.fromhex("02cd000000"), 1.0)
@@ -76,6 +83,7 @@ def test_page_teaches_in_sequence_and_saves(tmp_path):
     assert "próxima faixa" in page.learn_rows["l4"][0].text() and "L4=midia:00b5" in page._diag_text()
     page._set(extras=None)
     page._show_learned()
-    assert "ainda não" in page.learn_rows["l4"][0].text()
+    assert "faixa anterior" in page.learn_rows["l4"][0].text() and "sozinho" in page.learn_rows["l4"][0].text()
+    assert "ainda não" in page.learn_rows["m"][0].text()
     page.link._signals = {}
     page.deleteLater()

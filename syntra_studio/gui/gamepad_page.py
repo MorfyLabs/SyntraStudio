@@ -598,7 +598,8 @@ class GamepadPage(QWidget):
     # -- GameSir: ensinar os botões extras ----------------------------------------------------
     def _learn_section(self) -> QWidget:
         box, el = section("Botões extras",
-                          "O Windows não diz qual é L4, R4, L5, R5, M ou Share. Clique em ensinar e aperte o botão: o "
+                          "O Windows não diz qual é L4, R4, L5, R5, M ou Share. L4 e R4 já vêm reconhecidos pelas teclas de "
+                          "trocar de música que mandam; nos outros, clique em ensinar e aperte o botão: o "
                           "Syntra guarda o que ele manda e passa a acender na foto com esta página aberta.")
         self.learn_rows: dict[str, tuple] = {}
         for name, title in pad_learn.BUTTONS.items():
@@ -629,12 +630,15 @@ class GamepadPage(QWidget):
         return box
 
     def _show_learned(self) -> None:
-        saved = self._cfg().get("extras") or {}
+        taught = self._cfg().get("extras") or {}
+        saved = pad_learn.with_paddles(taught)
         waiting = self._learner.target if self._learner else ""
         names = NAMES["xbox"]
         for name, (info, teach) in self.learn_rows.items():
             signal = saved.get(name)
             text = "ainda não ensinado" if signal is None else pad_learn.describe(signal, names)
+            if signal and signal != taught.get(name):
+                text += " (reconhecido sozinho; se os lados estiverem trocados, ensine de novo)"
             if signal and pad_learn.usable(signal) and list(saved.values()).count(signal) > 1:
                 text += " (o mesmo de outro botão: não dá para separar)"
             info.setText(f"Aperte {pad_learn.BUTTONS[name]} agora…" if name == waiting else text)

@@ -11,6 +11,8 @@ BUTTONS = {"l4": "L4", "r4": "R4", "l5": "L5", "r5": "R5", "m": "M", "share": "S
 WAIT = 6.0                       # segundos esperando o aperto
 MEDIA = {0xB5: "próxima faixa", 0xB6: "faixa anterior", 0xCD: "tocar/pausar", 0xB7: "parar", 0xE2: "mudo",
          0xE9: "volume +", 0xEA: "volume -", 0x6F: "brilho +", 0x70: "brilho -"}
+# as pás do G7 Pro do dono trocam a música do Spotify; qual lado é qual foi presumido (ensinar corrige)
+PADDLES = {"l4": "midia:00b6", "r4": "midia:00b5"}
 NOTHING = "nada"                 # apertou e não chegou nada
 
 
@@ -36,6 +38,20 @@ def describe(signal: str, names: dict | None = None) -> str:
 
 def usable(signal: str) -> bool:
     return signal.startswith(("midia:", "tecla:"))
+
+
+def with_paddles(saved: dict | None) -> dict:
+    """O que foi ensinado, com L4/R4 pré-reconhecidos pelas teclas de faixa que ninguém mais usa."""
+    out = dict(saved or {})
+    taught = {s for s in out.values() if usable(s)}
+    for name, signal in PADDLES.items():
+        if usable(out.get(name, "")):
+            continue
+        free = [s for s in (signal, *PADDLES.values()) if s not in taught]
+        if free:
+            out[name] = free[0]
+            taught.add(free[0])
+    return out
 
 
 def pressed(learned: dict, down: frozenset) -> set[str]:
