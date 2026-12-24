@@ -9,7 +9,7 @@ const store = {
 
 let token = store.get("token");
 let assets = null, data = null, screen = "home", target = "all", tab = "fx", offline = false;
-let drawn = "", holding = false, request = 0;
+let drawn = "", holding = false, request = 0, polling = false, painted = "";
 const images = new Map();
 const chosen = new Map();  // caixas da limpeza marcadas/desmarcadas neste celular
 const checked = c => chosen.has(c.id) ? chosen.get(c.id) : c.checked;
@@ -48,7 +48,8 @@ let qrPin = "";
 async function call(path, body) {
   const headers = token ? { Authorization: "Bearer " + token } : {};
   if (body) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  const res = await fetch(path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined, cache: "no-store",
+    signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined });  // o PC desiste em 8 s
   let json = {};
   try { json = await res.json(); } catch (e) { /* resposta vazia */ }
   if (res.status === 401) { unpair(); throw new Error(json.message || "Celular não pareado."); }
@@ -112,7 +113,7 @@ function setTheme() {
   r.setProperty("--backdrop", `url(${assets.backdrop})`);
   r.setProperty("--panel", flat ? c.surface : "linear-gradient(180deg,rgba(40,44,108,.50),rgba(14,16,50,.56))");
   r.setProperty("--edge", flat ? c.line : "linear-gradient(135deg,rgba(140,155,255,.42),rgba(106,111,224,.16),rgba(176,112,255,.36))");
-  r.setProperty("--head", flat ? c.bg : "rgba(13,15,44,.82)");
+  r.setProperty("--head", flat ? c.bg : "rgba(13,15,44,.96)");
   r.setProperty("--side", flat ? c.bg : "#0f1033");
   r.setProperty("--solid", flat ? c.surface : "#171a40");
   r.setProperty("--navedge", flat ? c.accent : "#b06bff");
@@ -131,8 +132,10 @@ function toast(text) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.remove("show"), 2600);
 }
 
+/* bateria: a mesma última leitura do selo do PC (apagada quando é antiga) */
+const badge = b => b ? `<small class="bat ${b.level <= 20 && !b.charging ? "low" : ""} ${b.stale ? "old" : ""}">${b.charging ? "⚡" : ""}${Math.round(b.level)}%</small>` : "";
 function devCard(d, attrs = "", extra = "") {
-  return `<button class="g dev ${extra}" style="--light:${col(d.light)}" ${attrs}>
+  return `<button class="g dev ${extra}" style="--light:${col(d.light)}" ${attrs}>${badge(d.battery)}
     <div class="ph"><img data-img="${esc(d.image)}" alt=""></div>
     <div class="nm">${ic(d.icon)}<span>${esc(d.name)}</span></div><div class="bar"></div></button>`;
 }
@@ -173,6 +176,38 @@ const panels = list => (list || []).map((s, i) => {
 }).join("");
 const setField = (id, extra) => act("set", { target: data.lighting.target, field: id, ...extra });
 const findField = id => (data.lighting.panels || []).flatMap(s => s.fields).find(f => f.id === id);
+
+/* ---------------------------------------------------------------- redesenho */
+/* Troca na tela só o que mudou: fotos, rolagem e toques não são refeitos a cada atualização. */
+function morph(old, next) {
+  const a = [...old.childNodes], b = [...next.childNodes];
+  b.forEach((n, i) => {
+    const o = a[i];
+    if (!o) return old.appendChild(n);
+    if (o.nodeName !== n.nodeName || o.type !== n.type) return old.replaceChild(n, o);
+    if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+    for (const { name } of [...o.attributes]) {
+      if (!n.hasAttribute(name) && !(o.nodeName === "IMG" && (name === "src" || name === "data-shown"))) o.removeAttribute(name);
+    }
+    for (const { name, value } of [...n.attributes]) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+    if (o.nodeName === "INPUT") {
+      if (o.type !== "text" || o !== document.activeElement) o.value = n.getAttribute("value") || "";  // não apaga o que se digita
+      o.checked = n.hasAttribute("checked");
+      return;
+    }
+    morph(o, n);
+    if (o.nodeName === "SELECT") {
+      const chosenOption = o.querySelector("option[selected]");
+      if (chosenOption) o.value = chosenOption.value;
+    }
+  });
+  a.slice(b.length).forEach(o => o.remove());
+}
+function paint(el, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  morph(el, t.content);
+}
 
 /* ---------------------------------------------------------------- telas */
 const SCREENS = {
@@ -244,7 +279,7 @@ const SCREENS = {
     <div class="grid${temps.length}">${temps.map(t => `<div class="g box" style="text-align:center"><div class="small">${t[0]}</div><b style="font-size:21px">${show(t[1], "°C")}</b></div>`).join("")}</div>
     ${s.failsafe ? `<div class="g box err">Modo de segurança ativo: fans controladas em 100%.</div>` : ""}
     ${s.error ? `<div class="g box note">${esc(s.error)}</div>` : ""}
-    ${data.fans.length ? `<div class="g box">${sec("bolt", "Perfil para todas as fans")}<div class="chips">${FAN_PRESETS.map(p => `<button class="${data.preset === p[0] ? "on" : ""}" data-act="fan_preset" data-preset="${p[0]}">${p[1]}</button>`).join("")}</div></div>` : empty("Nenhuma fan controlável encontrada.")}
+    ${data.fans.length ? `<div class="g box">${sec("bolt", "Perfil para todas as fans")}<div class="chips">${FAN_PRESETS.map(p => `<button class="${data.preset === p[0] ? "on" : ""}" data-act="fan_preset" data-preset="${p[0]}">${p[1]}</button>`).join("")}</div></div>` : `<div class="g box">${empty("Nenhuma fan controlável encontrada.")}<button class="btn p wide" data-act="fan_rescan">${ic("search")}Procurar de novo</button></div>`}
     ${data.fans.map(f => `<div class="g box"><div class="row">${ic(f.icon, "color:var(--accent);width:28px;height:28px")}<div class="grow"><b>${esc(f.name)}</b><div class="small">${show(f.rpm, " RPM")} · ${show(f.percent, "%")}</div></div>
       <div class="chips">${[["auto", "Auto"], ["fixed", "Fixo"], ["curve", "Curva"]].map(m => `<button class="${f.mode === m[0] ? "on" : ""}" data-act="fan_mode" data-id="${esc(f.id)}" data-mode="${m[0]}">${m[1]}</button>`).join("")}</div></div>
       ${f.mode === "fixed" ? `<div class="row" style="margin-top:12px">${slider("fan:" + esc(f.id), f.fixed, 0, 100, "%")}</div>` : ""}</div>`).join("")}`;
@@ -315,17 +350,16 @@ function render() {
   // não redesenha à toa, nem por cima de quem está arrastando uma barra ou escolhendo uma cor
   if (key === drawn || holding) return;
   drawn = key;
-  if (!ready) { $("#main").innerHTML = empty("Carregando…"); return; }
-  const strip = $(".strip"), left = strip ? strip.scrollLeft : 0;
-  $("#main").innerHTML = SCREENS[screen]();
-  if ($(".strip")) $(".strip").scrollLeft = left;
+  if (!ready) { painted = ""; $("#main").innerHTML = empty("Carregando…"); return; }
+  if (painted !== screen) { $("#main").innerHTML = SCREENS[screen](); painted = screen; }  // outra tela: começa do zero
+  else paint($("#main"), SCREENS[screen]());
   if (!pin) {
-    $("#head").innerHTML = `<img src="/icon.png" alt=""><div class="brand">SYNTRA <b>STUDIO</b></div><div class="grow"></div>
+    paint($("#head"), `<img src="/icon.png" alt=""><div class="brand">SYNTRA <b>STUDIO</b></div><div class="grow"></div>
       <button class="g pill" data-go="profiles">${ic("user", "width:15px;height:15px")}<span>${esc(data.profile || "Perfil: nenhum")}${data.profileDirty && data.profile ? " •" : ""}</span></button>
-      <button class="ib" data-cycle aria-label="Trocar o tema">${ic(TICON[themeName()], themeName() === "syntra" ? "color:var(--accent)" : "")}</button>`;
-    $("#nav").innerHTML = NAV.map(n => `<button class="${screen === n[0] || (n[0] === "menu" && !NAV.some(x => x[0] === screen)) ? "on" : ""}" data-go="${n[0]}">${ic(n[1])}${n[2]}</button>`).join("");
-    $("#side").innerHTML = SIDE.map((s, i) => `<button class="item ${i === 0 ? "game" : ""} ${screen === s[0] && i ? "on" : ""}" data-go="${s[0]}">${ic(s[1])}${s[2]}</button>`).join("")
-      + `<div class="grow"></div><div class="g box row"><span class="dot"></span><div><b>Conectado</b><div class="small">${esc(data.pc)}</div></div></div>`;
+      <button class="ib" data-cycle aria-label="Trocar o tema">${ic(TICON[themeName()], themeName() === "syntra" ? "color:var(--accent)" : "")}</button>`);
+    paint($("#nav"), NAV.map(n => `<button class="${screen === n[0] || (n[0] === "menu" && !NAV.some(x => x[0] === screen)) ? "on" : ""}" data-go="${n[0]}">${ic(n[1])}${n[2]}</button>`).join(""));
+    paint($("#side"), SIDE.map((s, i) => `<button class="item ${i === 0 ? "game" : ""} ${screen === s[0] && i ? "on" : ""}" data-go="${s[0]}">${ic(s[1])}${s[2]}</button>`).join("")
+      + `<div class="grow"></div><div class="g box row"><span class="dot"></span><div><b>Conectado</b><div class="small">${esc(data.pc)}</div></div></div>`);
   }
   hydrate();
 }
@@ -334,13 +368,15 @@ function render() {
 function hydrate() {
   document.querySelectorAll("img[data-img]").forEach(async img => {
     const key = img.dataset.img;
+    if (img.dataset.shown === key && img.src) return;
+    img.removeAttribute("src"); delete img.dataset.shown;   // nunca a foto de outro item no lugar
     if (!images.has(key)) {
       if (images.size > 200) { images.forEach(p => p.then(u => u && URL.revokeObjectURL(u))); images.clear(); }
       images.set(key, fetch("/api/image?id=" + encodeURIComponent(key), { headers: { Authorization: "Bearer " + token } })
         .then(r => r.ok ? r.blob() : null).then(b => b ? URL.createObjectURL(b) : null).catch(() => { images.delete(key); return null; }));
     }
     const url = await images.get(key);
-    if (url) img.src = url;
+    if (url && img.dataset.img === key) { img.src = url; img.dataset.shown = key; }
   });
 }
 
@@ -457,7 +493,12 @@ document.addEventListener("submit", e => {
   if (e.target.id === "pair") pair($("#pin").value.replace(/\D/g, ""));
 });
 
-setInterval(() => { if (!document.hidden && screen !== "pin" && screen !== "getapp") refresh(); }, 2000);
+/* uma consulta de cada vez: com o PC ocupado elas não se acumulam */
+setInterval(async () => {
+  if (polling || document.hidden || screen === "pin" || screen === "getapp") return;
+  polling = true;
+  try { await refresh(); } finally { polling = false; }
+}, 2000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && screen !== "getapp") refresh(); });
 
 const fromQr = /(?:^#|&)pin=(\d{6})/.exec(location.hash);

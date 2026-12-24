@@ -332,7 +332,8 @@ class EffectEngine:
             dev_scene = None if static_only or test is not None else scene
             tt = 0.0 if static_only else t  # a "foto" é sempre o mesmo instante (igual à prévia na tela)
             # efeitos estáticos só precisam ser enviados quando mudam (ou quando o jogo entra/sai)
-            if not job.animated and dev_id not in dirty and dev_scene is None and dev_id not in self._gamed:
+            if not job.animated and dev_id not in dirty and dev_scene is None and dev_id not in self._gamed \
+                    and not getattr(device, "needs_stream", False):
                 continue
             frame = {}
             for zi, z in enumerate(device.zones):

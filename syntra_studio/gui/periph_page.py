@@ -4,9 +4,10 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from .. import inventory, winmouse
+from .. import inventory, jbl_proto, winmouse
 from .mouse_card import WinMouseBox
 from .device_photos import photo_menu
+from .jbl_panel import JblPanel
 from .mouse_panel import MousePanel
 from .rapoo_panel import RapooPanel
 from .pages import DeviceArt, page_base, section
@@ -45,9 +46,10 @@ class PeriphPage(QWidget):
         if periph.kind == "keyboard":
             pill = state_pill("A luz é gravada só pelo botão" if periph.name == inventory.K619_NAME
                               else "Funciona pelo Windows, sem controle de luz", "info")
-        elif periph.controllable:
-            self.panel = body = MousePanel(win, self.dev_id, self.art, pointer)
-            pill, actions = self.panel.state_pill, [photo, self.panel.diag_read, self.panel.write_btn]
+        elif jbl_proto.USB_ID in periph.ids:     # o fone JBL tem o próprio cabeçalho, com a foto
+            self.panel = body = JblPanel(win, self.dev_id)
+        elif periph.controllable:                # o estado e os botões moram no painel da memória do mouse
+            self.panel = body = MousePanel(win, self.dev_id, pointer)
         elif periph.rapoo:
             self.panel = body = RapooPanel(win, self.dev_id, periph.ids, pointer)
             pill, actions = self.panel.state_pill, [photo, self.panel.write_btn]

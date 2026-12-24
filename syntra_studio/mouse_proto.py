@@ -117,3 +117,10 @@ def parse_battery(reply: Reply) -> int | None:
     if reply.cmd != CMD_BATTERY or not reply.ok or len(p) < 6 or p[5] > 10:
         return None
     return max(1, p[5]) * 10
+
+
+def parse_charging(reply: Reply) -> bool | None:
+    """Byte seguinte ao nível: na família CompX é o estado de carga. 1 = carregando (mesmo formato no projeto OpenMouse; não visto neste mouse)."""
+    if parse_battery(reply) is None or len(reply.payload) < 7:
+        return None
+    return reply.payload[6] == 1

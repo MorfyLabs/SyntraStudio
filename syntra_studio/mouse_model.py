@@ -1,7 +1,8 @@
 """Rascunho de configuração do Redragon Vampire Elite M686 (sem Qt).
 
 Reproduz o que o software oficial v3.1 mostra (luz, DPI, polling, botões, macros, 5 perfis; telas e ``text.xml`` enviados
-pelo usuário). **Nada daqui é enviado ao mouse**: o protocolo ainda está em estudo (``docs/hardware/redragon-m686-mouse.md``).
+pelo usuário). O que vai ao mouse (DPI, luz, polling e botões) é decidido em ``mouse_mem``; o resto (macros, logo) fica só aqui
+(``docs/hardware/redragon-m686-mouse.md``).
 O rascunho fica no ``ui.json`` do Syntra (``devices["periph:..."]["mouse"]``) e pode ser exportado/importado como arquivo.
 
 Brilho e velocidade são guardados em 0-100 (escala da tela); a conversão para os valores do mouse (o software oficial
@@ -10,6 +11,7 @@ usa 3-255 para velocidade, menor = mais rápido) só será definida quando o pro
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -24,14 +26,14 @@ BUTTON_COUNT = 8
 DPI_STAGE_COUNT = 5
 # funções de botão do software oficial que o rascunho consegue representar sem captura de teclas
 BUTTON_ACTIONS = (
-    ("left", "Botão esquerdo"), ("right", "Botão direito"), ("middle", "Botão do meio"), ("back", "Voltar"),
+    ("keep", "Manter como está no mouse"), ("off", "Desativado"), ("left", "Botão esquerdo"), ("right", "Botão direito"), ("middle", "Botão do meio"), ("back", "Voltar"),
     ("forward", "Avançar"), ("double_click", "Duplo clique"), ("triple_click", "Três cliques"), ("fire", "Tecla de fogo"),
     ("dpi_up", "DPI +"), ("dpi_down", "DPI −"), ("dpi_cycle", "Alternar DPI"), ("dpi_lock", "Travar DPI"),
     ("rgb_toggle", "Ligar/apagar a luz"), ("polling_switch", "Trocar taxa de polling"), ("profile_switch", "Trocar perfil"),
     ("macro", "Macro"),
 )
-# atribuição de partida: só o botão 1 (esquerdo) aparece na tela oficial; os outros são suposições de posição
-DEFAULT_BUTTONS = ("left", "right", "middle", "back", "forward", "dpi_cycle", "dpi_up", "dpi_down")
+# atribuição de partida (ordem dos 8 botões do software oficial, ver ``mouse_mem.BUTTON_SLOTS``); a leitura do mouse manda
+DEFAULT_BUTTONS = ("left", "right", "middle", "forward", "back", "keep", "dpi_up", "dpi_down")
 DEFAULT_DPI = ((1000, "#ff1744"), (2000, "#1e5bff"), (4000, "#00e63c"), (8000, "#ffe600"), (16000, "#ff8a00"))
 REPEAT_MODES = (("once", "Uma vez"), ("until_release", "Até soltar a tecla"), ("until_press", "Até apertar outra tecla"),
                 ("times", "Número de vezes"))
@@ -210,8 +212,28 @@ def preview_colors(light: Light, n: int = 24) -> list[RGB]:
     return [light.rgb().scaled(k)] * n
 
 
+ANIMATED = ("breathing", "neon", "streaming")
+
+
+def live_colors(effect: str, color: str, brightness: int, speed: int, t: float, n: int = 12) -> list[RGB]:
+    """Cores da luz no instante ``t`` (segundos), de cima para baixo. É só a prévia na tela: a animação real é do firmware,
+    e o ritmo aqui é aproximado."""
+    k = max(0, min(100, brightness)) / 100
+    if effect == "off" or k == 0:
+        return [RGB(0, 0, 0)] * n
+    period = 8.0 - 6.5 * max(0, min(100, speed)) / 100      # segundos por volta: 8 no mais lento, 1,5 no mais rápido
+    phase = (t / period) % 1.0
+    if effect == "streaming":
+        return [RGB.from_hsv((i / n * .75 - phase) % 1.0).scaled(k) for i in range(n)]
+    if effect == "neon":
+        return [RGB.from_hsv(phase).scaled(k)] * n
+    if effect == "breathing":
+        k *= .5 - .5 * math.cos(2 * math.pi * phase)
+    return [RGB.from_hex(color).scaled(k)] * n
+
+
 def battery_text(level: int | None) -> str:
     """Texto da bateria (percentual lido do mouse); ``None`` = ainda sem leitura."""
     if level is None:
-        return "Bateria: sem leitura. Aperte Ler bateria (o mouse precisa estar ligado)."
+        return "Bateria: sem leitura"
     return f"Bateria: {max(0, min(100, int(level)))}%"

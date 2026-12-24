@@ -60,7 +60,7 @@ OpenAula/K673 Control; **Hipótese** = precisa de captura/teste físico.
 | Configuração (0x04 grava / 0x84 lê) | 0x80 B; assinatura `5A A5` em 0x7E–0x7F exigida na leitura; `[0x09]` tipo de luz (0 = efeito nativo, 1 = por tecla), `[0x0A]` efeito ativo, pares de brilho/velocidade/cor em `0x38 + 2*id` | Corroborado (capturas, OpenAula) | no K673 do usuário o 0x84 com assinatura passou: o erro observado (10/12/2026) foi só no 0x8A, que é lido depois dele |
 | Imagem por tecla (0x06 grava / 0x86 lê) | 0x17A B = 3 planos de 126 B (um byte por slot da grade 21×6); o relatório declara 0x180 | Corroborado (OpenAula) | leitura sempre com duas leituras idênticas |
 | Ordem dos planos da imagem por tecla | R, G, B em sequência (`encode_per_key`/`decode_per_key`, usados na gravação e na leitura) | Corroborado (OpenAula); **não** verificado no teclado do usuário | a captura do fabricante só tem o plano A com 0xFF no slot 0: não distingue G de B. `build_individual` (sondas brancas da calibração e modo legado de teclado não identificado) usa a inferência A=R, C=G, B=B, **sem evidência** (**Hipótese**). A volta gravar→ler não prova a ordem: lê com o mesmo código. Teste físico: pintar uma tecla de verde puro e outra de azul puro e ver se acendem assim |
-| Streaming RGB 0x08 | | Hipótese | não usado; o Syntra não envia quadros ao vivo (a prévia na tela é aproximada) |
+| Canal ao vivo (modo música do fabricante) | dois formatos, conforme a coleção: Feature de **382 bytes** (`08 0A 7A 01` + 126 slots R,G,B; classe `CDev916KB`) ou de **520 bytes** (`06 08 00 00 01 00 7A 01` + os mesmos 378 bytes no offset 8; classe `CDevG5KB`) | Confirmado no `OemDrv.exe`: as duas classes têm a função na mesma posição da vtable (offset 0x38: 0x4898a0 e 0x48dd80, que chama 0x48cb80 com o comando 8). O quadro de 520 é idêntico ao modo direto do OpenRGB para o PID 010C, que ele não trata como gravação e reenvia porque o teclado sai do modo sem quadros. **Confirmado no teclado do dono (24/12/2026)** | O teclado do dono só tem coleções de 6 e 520 bytes (listagem de 24/12/2026): usa o formato de 520. Pela mesma coleção passam as gravações (0x04, 0x06, 0x0A): `ucal_live.py` só monta o comando 8 |
 
 ## Bugs corrigidos no Syntra
 
@@ -125,10 +125,9 @@ rascunho; nada é enviado ao USB sem o botão "Gravar na memória do teclado"; s
   Falha em qualquer etapa é "Falha de gravação", mantém o rascunho e relê o teclado para o estado mostrado ser o real.
 - **Macros:** o teclado não devolve os macros gravados. O catálogo é uma cópia LOCAL e é rotulado assim na tela e no
   aviso de gravação; só as camadas (0x83) são lidas.
-- **Hipóteses fora do que o Syntra usa:** transmissão ao vivo de quadros (0x08) e os arquivos de efeito do instalador
+- **Hipóteses fora do que o Syntra usa:** os arquivos de efeito do instalador
   (`ET/*.txt`, `Cartoon/*.txt`, tabela `LedOpt` do `KB.ini`) descrevem o que o software do fabricante faz, não o que o
-  firmware aceita: não foram usados para decidir protocolo. Mostrar na tela, ao vivo, o que o teclado exibe exigiria
-  enviar quadros em loop (proibido pelo projeto) e teste físico; por isso a prévia é "aproximada".
+  firmware aceita: não foram usados para decidir protocolo. A prévia dos efeitos nativos é "aproximada".
 
 ## Não analisado / pendente de teste físico
 

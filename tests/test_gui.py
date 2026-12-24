@@ -1448,11 +1448,11 @@ def test_mouse_panel_shows_battery_slot_even_without_reading(qapp, window):
     win._periph_done(found)
     win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
     panel = win.periph_page.panel
-    assert not panel.battery.isHidden() and "sem leitura" in panel.battery.text()   # visível em qualquer aba
+    assert not panel.battery.isHidden() and panel.battery.text() == "Sem leitura"   # visível em qualquer aba
     panel.set_battery(90)
-    assert panel.battery.text() == "Bateria: 90%"
+    assert panel.battery.text() == "90%"
     panel.set_battery(None)
-    assert "sem leitura" in panel.battery.text()
+    assert panel.battery.text() == "Sem leitura"
 
 
 def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, window, monkeypatch, tmp_path):
@@ -1492,14 +1492,18 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
             time.sleep(0.01)
 
     assert not panel.write_btn.isEnabled()                        # sem leitura não grava
-    assert "sem leitura" in panel.battery.text()
-    panel.battery_btn.click()
-    wait()
-    assert panel.battery.text() == "Bateria: 80%" and not fake.writes
+    assert panel.battery.text() == "Sem leitura"
+    panel._poll_status()                                          # a página pergunta sozinha
+    for _ in range(300):
+        qapp.processEvents()
+        if not panel._status_busy:
+            break
+        time.sleep(0.01)
+    assert not fake.writes
     fake.battery = 5
     panel.diag_read.click()
     wait()
-    assert panel.battery.text() == "Bateria: 50%"
+    assert panel.battery.text() == "50%"
     assert [r["sl"].value() for r in panel.dpi_rows] == [1000, 2000, 4000, 8000, 16000]   # o mouse manda, não o padrão do Syntra
     assert panel.state_pill.property("tone") == "ok" and not panel.write_btn.isEnabled()
     assert list(tmp_path.glob("mouse-backup-*.txt")) and not fake.writes
@@ -1508,7 +1512,7 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     panel.write_btn.click()
     wait()
     assert {a for a, _ in fake.writes} == {0x10} and panel.state_pill.property("tone") == "ok"
-    assert "sincronizados" in panel.state_pill.text() and panel.restore_btn.isEnabled()
+    assert "Tudo igual" in panel.state_pill.text() and panel.restore_btn.isEnabled()
     panel.restore_btn.click()
     wait()
     assert panel.dpi_rows[1]["sl"].value() == 2000 and not panel.restore_btn.isEnabled()
@@ -2653,3 +2657,262 @@ def test_late_game_cover_after_the_page_is_gone(qapp, window, monkeypatch):
     art.loaded.emit(game)
     qapp.processEvents()
     assert not errors
+
+
+def test_controller_with_empty_ports_still_shows_as_a_light(qapp, window):
+    """Controladora com 0 LEDs em todas as saídas aparece mesmo assim, com o aviso para informar os LEDs."""
+    from syntra_studio.devices import openrgb as o
+    from tests.test_openrgb import FakeBackend as Backend, mode
+
+    zones = [o.ORGBZone(f"Port {i + 1}", o.ZONE_LINEAR, 0, 204, 0, None) for i in range(6)]
+    ctrl = o.ORGBController(0, 5, "Controladora ARGB", "Corsair", "", "1", "XT1", "HID: x", 0,
+                            [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
+    backend = Backend(controllers_data=[ctrl])
+    backend.start()
+    dev = o.OpenRGBDevice(backend, backend.controller(0))
+    window.manager.devices = [*window.manager.devices, dev]
+    window.devices = window.manager.devices
+    assert any(entry[3] == dev.id for entry in window.home_page._entries())
+    window.home_page.rebuild()
+    window.go(f"dev:{dev.id}")
+    qapp.processEvents()
+    from PySide6.QtWidgets import QLabel
+    texts = " ".join(w.text() for w in window.device_page.findChildren(QLabel))
+    assert "0 LEDs" in texts
+
+
+def test_commander_core_xt_fan_type_per_port(qapp, window):
+    from PySide6.QtWidgets import QComboBox
+
+    from syntra_studio.devices import openrgb as o
+    from tests.test_openrgb import FakeBackend as Backend, mode
+
+    def ctrl():
+        zones = [o.ORGBZone("Corsair RGB Header", o.ZONE_LINEAR, 0, 204, 0, None)]
+        zones += [o.ORGBZone(f"Corsair Fan Header {i + 1}", o.ZONE_LINEAR, 0, 34, 0, None) for i in range(6)]
+        return o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
+                                [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
+
+    m = window.manager
+    old = m.openrgb
+
+    def build():
+        m.openrgb = Backend(controllers_data=[ctrl()])
+        m.openrgb.start()
+        return m.build_devices([m.openrgb.controller(0)])[0]
+
+    def leds(d):
+        return [z.leds_count for z in d.ctrl.zones]
+
+    try:
+        dev = build()
+        assert leds(dev) == [0] + [16] * 6                      # LL, como no iCUE dele
+        m.config.zone_sizes[dev.id], m.config.xt_ports = [20] + [34] * 6, 0
+        dev = build()                                           # números de antes da escolha de tipo: recomeça em LL
+        assert leds(dev) == [20] + [16] * 6
+        m.resize_zones(dev, {1: 34, 2: 9, 3: 0})                # 9 não é um tipo: vai para o que comporta
+        assert leds(build()) == [20, 34, 10, 0, 16, 16, 16]     # a escolha continua depois de reabrir
+
+        m.devices = [*m.devices, dev]
+        window.devices = m.devices
+        window.go(f"dev:{dev.id}")
+        qapp.processEvents()
+        boxes = {b.accessibleName(): b for b in window.device_page.findChildren(QComboBox)}
+        every = boxes["Tipo das fans em todas as portas"]
+        assert every.currentIndex() == -1 and boxes["Tipo de fan da saída 2"].currentData() == 34
+        every.activated.emit(every.findData(8))
+        assert _wait(qapp, lambda: leds(dev)[1:] == [8] * 6)
+        assert leds(dev)[0] == 20
+    finally:
+        m.openrgb = old
+
+
+def test_corsair_blocked_by_icue_option_is_offered_in_one_click(qapp, window, monkeypatch):
+    from syntra_studio.config import Config
+
+    bar, m = window.restart_bar, window.manager
+    m.corsair_off, m.config.icue_enabled = True, True
+    window._offer_native_corsair()
+    assert not bar.isHidden() and any(b.text() == "Usar sem o iCUE" for b in bar.buttons)
+    bar.hide()                                  # "Agora não"
+    window._offer_native_corsair()
+    assert bar.isHidden()
+
+    restarted = []
+    monkeypatch.setattr(window, "restart_app", lambda: restarted.append(Config.load(m.config_path).icue_enabled))
+    window.use_native_corsair()
+    assert restarted == [False]                 # gravado antes de reabrir
+
+    window._offer_native_corsair()              # opção desligada, núcleo ainda sem a Corsair: falta reiniciar
+    assert not bar.isHidden() and [b.text() for b in bar.buttons] == ["Reiniciar o Syntra"]
+
+
+def test_output_cards_pick_and_swap(qapp, window):
+    win = window
+    mb = win.devices[1]
+    win.prefs.set_zone(mb.id, 1, name="Bomba")
+    win.manager.config.isengard["rgb_output"] = f"{mb.id}|1"
+    win.go(f"dev:{mb.id}")
+    page = win.device_page
+    assert page.use_cards and len(page.cards) == 2 and page.cards[1].name == "Bomba"
+    page.cards[1].click()
+    assert page.zone_rows[1].isVisibleTo(page) and not page.zone_rows[0].isVisibleTo(page)
+    page.cards[1].swapped.emit(1, 0)
+    assert _wait(qapp, lambda: win.device_page is not page)
+    idle(qapp, win)
+    page = win.device_page
+    assert mb.order == [1, 0] and page.cards[0].name == "Bomba" and page.cards[0].isChecked()
+    assert win.manager.config.isengard["rgb_output"] == f"{mb.id}|0"
+    assert not page.cards[0].grab().isNull()
+
+
+def test_dominator_stick_photo_shows_live_colors(qapp):
+    from types import SimpleNamespace
+
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import outputs
+
+    dev = SimpleNamespace(name="Corsair Dominator Platinum RGB DDR4", id="x")
+    card = outputs.OutputCard(dev, 0, "1")
+    card.set_info("Pente 1", "12 LEDs", "ram", False)
+    card.resize(270, 176)
+
+    def red(img):
+        return sum(img.pixelColor(x, y).red() > 200 and img.pixelColor(x, y).green() < 60
+                   for x in range(0, img.width(), 2) for y in range(0, img.height(), 2))
+
+    assert outputs._STICK.is_file() and red(card.grab().toImage()) == 0
+    card.set_colors([RGB(255, 0, 0)] * 12)
+    assert red(card.grab().toImage()) > 50
+
+
+def test_m686_photo_lights_each_zone(qapp):
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import mouse_card
+
+    shot = mouse_card.MouseShot(mouse_card.m686(), 400)
+
+    def seen(img, test):
+        return sum(test(img.pixelColor(x, y)) for x in range(0, img.width(), 2) for y in range(0, img.height(), 2))
+
+    tests = {"strips": lambda c: c.red() > 200 and c.green() < 60 and c.blue() < 60,
+             "wheel": lambda c: c.green() > 200 and c.red() < 60 and c.blue() < 60,
+             "logo": lambda c: c.blue() > 200 and c.red() < 60 and c.green() < 60}
+    colors = {"strips": [RGB(255, 0, 0)] * 4, "wheel": [RGB(0, 255, 0)] * 2, "logo": [RGB(0, 0, 255)] * 2}
+    off = shot.grab().toImage()
+    assert all(seen(off, t) == 0 for t in tests.values())          # a foto base vem com a luz apagada
+    for zone, t in tests.items():
+        shot.set_light(lambda _t, zone=zone: {zone: colors[zone]}, False)
+        img = shot.grab().toImage()
+        assert {z: seen(img, k) > 10 for z, k in tests.items()} == {z: z == zone for z in tests}
+    shot.set_light(lambda _t: colors, True)
+    assert not shot._light_timer.isActive()                        # escondido não gasta nada
+    shot.show()
+    assert shot._light_timer.isActive()
+    shot.hide()
+    assert not shot._light_timer.isActive()
+
+
+def test_m686_wheel_follows_the_mouse_and_eco_keeps_only_the_wheel(qapp, window):
+    from syntra_studio import mouse_mem
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import mouse_panel
+
+    panel = mouse_panel.MousePanel(window, "periph:m686-eco")
+    colors = bytes.fromhex("ff000056 0000ff56 00ff0056 ffff0057 ff8000d6".replace(" ", ""))
+    panel._asked_at = panel._events
+    panel._status_done((None, None, 1, mouse_mem.dpi_look(colors, bytes((1, 0x54)))))
+    lit = lambda: panel.card.shot.light(0.0)
+    assert lit()["wheel"] == [RGB(0, 0, 255)] * 2 and set(lit()) == {"wheel", "strips", "logo"}
+    panel._status_done((None, None, None))                      # leitura que falha não muda a cor
+    assert lit()["wheel"] == [RGB(0, 0, 255)] * 2
+    panel._status_busy = True                                   # há uma leitura no meio do caminho
+    panel._mouse_event(bytes.fromhex("0a0000000a0102e1000000000000000054"))   # botão de DPI: estágio 3
+    assert lit()["wheel"] == [RGB(0, 255, 0)] * 2
+    panel._status_done((None, None, 1))                         # leitura começada antes do aviso: descartada
+    assert lit()["wheel"] == [RGB(0, 255, 0)] * 2
+    panel._eco("eco")
+    assert set(lit()) == {"wheel"}
+    assert set(mouse_panel.MousePanel(window, "periph:m686-eco").card.shot.light(0.0)) == {"wheel"}
+    panel._eco("on")
+    assert set(lit()) == {"wheel", "strips", "logo"}
+
+
+def test_g7_pro_live_view_uses_the_real_photo(qapp):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+
+    from syntra_studio import gamepad as gp
+    from syntra_studio import gamepads as gs
+    from syntra_studio.gui import pad_view
+
+    pro = gs.Pad("x", "GameSir-G7 Pro", "xbox", "XInput")
+    assert pad_view.photo_model(pro) == "g7pro"
+    assert pad_view.photo_model(gs.Pad("y", "GameSir-G7 SE", "xbox", "XInput")) is None
+    assert pad_view.photo_model(gs.Pad("z", "Controle Xbox Series X|S", "xbox", "XInput")) is None
+    assert pad_view._g7_pieces() is not None
+
+    def shot(**kw):
+        view = pad_view.PadView()
+        view.setMinimumHeight(0)
+        view.resize(1000, 640)
+        view.set_pad(pro, gp.PadState(**kw))
+        img = QImage(1000, 640, QImage.Format_RGB32)
+        img.fill(0)
+        view.render(img, QPoint(), QRegion(), QWidget.DrawChildren)
+        return img
+
+    def changed(a, b):
+        pts = [(x, y) for x in range(0, 1000, 3) for y in range(0, 640, 3) if a.pixel(x, y) != b.pixel(x, y)]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+    rest = shot()
+    boxes = {name: changed(rest, shot(buttons={name})) for name in
+             ("south", "east", "west", "north", "up", "down", "select", "start", "home", "l1", "r1")}
+    for name, (x0, y0, x1, y1) in boxes.items():
+        assert x1 - x0 < 200 and y1 - y0 < 100, name                  # só a peça apertada muda
+    assert boxes["west"][0] < boxes["east"][0] and boxes["north"][1] < boxes["south"][1]
+    assert boxes["up"][1] < boxes["down"][1]
+    for name in ("share", "m", "l4", "r4", "l5", "r5"):           # contornados; acendem só com o botão apertado
+        assert changed(rest, shot(buttons={name}))
+    # LB/RB só na frente (à esquerda); nada deles no desenho de costas
+    assert boxes["l1"][2] < boxes["r1"][0] < boxes["r1"][2] < 540
+    assert changed(rest, shot(lx=-1.0))[2] < changed(rest, shot(rx=1.0))[0] < 540
+    lt, rt = changed(rest, shot(lt=1.0)), changed(rest, shot(rt=1.0))
+    assert 540 < rt[0] and rt[2] < 780 < lt[0]
+
+
+def test_controller_battery_gauge_says_when_the_value_is_only_a_band(qapp):
+    from syntra_studio.gui.battery import BatteryGauge
+
+    gauge = BatteryGauge(low=35, middle=70)                      # como na página do controle
+    assert gauge.tone(30) == "#FF5A6E" and gauge.tone(65) == "#FFB648" and gauge.tone(100) == "#3DE28B"
+    gauge.set_level(65)
+    assert gauge.text() == "65%"
+    gauge.set_level(None, True, "Com fio")
+    assert gauge.text() == "Com fio"
+    gauge.set_level(40)
+    assert gauge.text() == "40%"
+
+
+def test_battery_shows_on_home_cards_and_warns(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window, "toast", lambda text, kind="info": shown.append(text))
+    dev = window.devices[0]
+    window.go("home")
+    window.battery_watch.take(dev.id, "Mouse de teste", 12, False)
+    window.home_page.refresh()
+    assert window.home_page.bars[dev.id].battery == (12, False, False)
+    assert window.nav_items[f"dev:{dev.id}"].battery == (12, False, False)      # e na faixa de Dispositivos
+    assert shown == ["Mouse de teste: bateria em 12%"]
+
+
+def test_installer_quit_request_is_consumed_once(tmp_path, monkeypatch):
+    from syntra_studio.gui import app as app_mod
+
+    monkeypatch.setattr(app_mod, "config_dir", lambda: tmp_path)
+    assert not app_mod.take_quit_request()
+    (tmp_path / app_mod.QUIT_REQUEST).write_text("setup", encoding="utf-8")
+    assert app_mod.take_quit_request()
+    assert not app_mod.take_quit_request()

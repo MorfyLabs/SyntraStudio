@@ -178,6 +178,7 @@ class Config:
     skipped_version: str = ""
     # LEDs por zona/porta de dispositivos configuráveis (portas da Nollie, headers ARGB)
     zone_sizes: dict[str, list[int]] = field(default_factory=dict)
+    xt_ports: int = 0       # versão das portas da Commander Core XT em zone_sizes (commander_xt.PORTS_VERSION)
     # OpenRGB embutido: reconhece os dispositivos que o OpenRGB suporta
     openrgb_enabled: bool = True
     devices: dict[str, DeviceSettings] = field(default_factory=dict)
@@ -200,6 +201,7 @@ class Config:
     zone_order: dict[str, list[int]] = field(default_factory=dict)
     # Redragon Ucal Pro direto por USB (experimental) e o mapa tecla -> slot HID calibrado pela pessoa
     ucal_enabled: bool = False
+    ucal_live: bool = False     # modo ao vivo (RGB na hora, sem gravar); só vale com o Syntra aberto
     ucal_map: dict[str, int] = field(default_factory=dict)
     # Calibração de cor de cada aparelho: {dispositivo: [vermelho, verde, azul]} de 0 a 1. É do hardware, não do
     # efeito: perfis, "Todos" e "Restaurar padrões" não mexem
@@ -262,6 +264,7 @@ class Config:
             check_updates=bool(raw.get("check_updates", True)),
             skipped_version=str(raw.get("skipped_version", "")),
             zone_sizes={**entries("nollie_led_counts", int_list), **entries("zone_sizes", int_list)},
+            xt_ports=1 if raw.get("xt_ports") == 1 else 0,
             openrgb_enabled=bool(raw.get("openrgb_enabled", True)),
             devices=entries("devices", device),
             global_settings=global_settings,
@@ -275,6 +278,7 @@ class Config:
             icue_enabled=bool(raw.get("icue_enabled", False)),
             zone_order=entries("zone_order", int_list),
             ucal_enabled=bool(raw.get("ucal_enabled", False)),
+            ucal_live=bool(raw.get("ucal_live", False)),
             ucal_map=entries("ucal_map", number),
             calibration=entries("calibration", gains),
         )

@@ -179,3 +179,33 @@ Corroboração de que gravar entradas soltas não é um padrão novo: o software
 0x2C+4i (0x440B88) e 2 bytes em 0x02 (0x40B32F). Ele espera o ACK por até ~1 s (0x43F800) e reenvia até 3 vezes (0x440620); o Syntra faz o mesmo
 (reenvia o mesmo bloco se não houver resposta; status diferente de 0 é recusa e para na hora). Antes de gravar o Syntra lê de novo e só segue
 se o mouse continua igual ao que a pessoa viu e confirmou; o botão só vale para o perfil selecionado na hora da leitura.
+
+## DPI em uso e carga (23/12/2026)
+
+- **0x04** (2 bytes, `[estágio a partir de 0, 0x55−valor]`): estágio de DPI em uso. A linha `0x00` da família CompX é
+  `[polling, ~, nº de estágios, ~, estágio atual, ~]` (documentação do projeto OpenATK, que o autor diz não ter testado em
+  aparelho) e bate com a leitura real do mouse do usuário (`01`, `05`, `01`). O Syntra lê e, pelo botão "Gravar no mouse", grava.
+- **Bateria**: o byte seguinte ao nível é tratado como "carregando" quando vale 1. **Não conferido.**
+- **Chave ECO**: em ECO os LEDs laterais e o dragão apagam e só a rodinha acende (relato do usuário). Ainda não se sabe
+  como ler a posição da chave.
+
+## Gravação além do DPI (23/12/2026, não testada no mouse)
+
+Cruzamento do que saiu do `OemDrv.exe` com o projeto aberto
+[OpenMouse-Project/mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol) (Redragon M991/M719, família CompX):
+
+- Antes de gravar: comando 1 (desafio `17 2a 3d 50`) e comando 2 com dado 1 ("programa conectado").
+- `0x00` polling: `01` 1000, `02` 500, `04` 250, `08` 125 Hz.
+- `0x4C` modo da luz do DPI: 0 desligada, 1 fixa, 2 respiração (só este par é gravado).
+- `0xA0` `[modo, R, G, B, velocidade, brilho, chk]`: modo 0 Fluxo, 1 Respiração, 2 Fixo, 4 Desligado; velocidade nos
+  níveis 1-10 (tabela própria do Fluxo), brilho `19 32 … ff`.
+- Botões (`0x60 + 4i`) na leitura real: 0 esquerdo, 1 direito, 2 meio, 3 combinação/multimídia, 4 voltar, 6 trocar perfil,
+  7 alternar DPI, 8 avançar, 10 DPI+, 11 DPI−. Qual lateral é qual não foi conferido: nada é gravado aqui.
+
+## Botões (24/12/2026, gravação ainda não testada no mouse)
+
+- 8 botões físicos nas vagas `0, 1, 2, 8, 4, 3, 10, 11` (último byte de `K1..K8` no `Cfg.ini`, conferido com a leitura real).
+  Vaga = `0x60 + 4·vaga`, registro `[tipo, p1, p2, chk]`. Isto substitui a frase acima de que nada é gravado nos botões.
+- Tipos (projeto OpenMouse, Redragon CompX): 0 desativado, 1 clique (01/02/04/08/10), 2 DPI (1 alterna, 2 +, 3 −),
+  4 `32 03` três cliques, 5 combinação/multimídia, 6 macro, 7 polling, 8 luz, 9 perfil.
+- Combinação/multimídia: conteúdo em `0x100 + 0x20·vaga`. O Syntra só lê; não cria nem apaga.

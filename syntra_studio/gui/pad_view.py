@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
+from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
 from .widgets import ThemedWidget
@@ -134,6 +135,87 @@ def mirror_path(half, top: float) -> QPainterPath:
     return path
 
 
+# ------------------------------------------------------------------------- controle pela foto real (GameSir G7 Pro)
+_PHOTO = Path(__file__).resolve().parents[1] / "assets" / "devices" / "gamesir-g7.png"
+# coordenadas em pixels da foto (456x320)
+_G7_STICKS = {"l": ((111.5, 59.5), (111.5, 70.0)), "r": ((287.0, 123.5), (287.0, 134.0))}   # (capa, poço)
+_G7_CAP = (28.0, 27.0)
+_G7_ROUND = {"south": (344.4, 98.5, 14.8, 14.0), "east": (375.2, 70.4, 14.7, 14.2),     # (x, y, rx, ry) medidos na
+             "west": (313.8, 69.8, 14.7, 14.2), "north": (344.5, 42.1, 14.5, 14.1),     # foto ampliada
+             "select": (173.4, 34.8, 9.9, 8.9), "start": (282.4, 34.8, 9.9, 8.9), "home": (228.0, 46.9, 17.2, 15.2)}
+_G7_DPAD = (166.6, 134.4, 32.6, 30.6)
+_G7_PILLS = {"share": (215.3, 74.0, 25.2, 13.0), "m": (215.0, 160.5, 26.0, 14.0)}
+_G7_DPAD_ANGLE = {"right": 0, "up": 90, "left": 180, "down": 270}
+# de costas (385x274): a esquerda da imagem é o lado direito do controle. Travas, pás e contatos ficam parados.
+_PHOTO_BACK = _PHOTO.parent.parent / "gamesir-g7-costas.png"
+_G7_BACK_MINI = {"R5": ((114.7, 32.2), (115.6, 25.0), (119.4, 18.9), (126.7, 15.6), (135.6, 15.0), (142.2, 17.8), (144.7, 22.2), (144.4, 30.0), (140.0, 32.4), (128.9, 32.9), (117.8, 33.9)),
+                    "L5": ((241.1, 21.7), (243.9, 17.2), (250.0, 15.6), (260.6, 16.1), (267.8, 21.1), (269.7, 26.7), (270.0, 32.2), (266.1, 33.9), (258.3, 32.8), (247.2, 31.7), (241.4, 30.6))}
+_G7_FRONT_BUMPERS = {"l1": ((70, 22), (80, 12), (95, 5), (112, .5), (140, 0), (151, 3), (140, 5.5), (120, 8), (100, 12), (82, 18)),
+                     "r1": ((386, 22), (377, 12), (362, 5), (345, .5), (315, 0), (302, 3), (315, 5.5), (335, 8), (355, 12),
+                            (374, 18))}
+_G7_BACK_TRIGGERS = {"r": ((52.8, 37.2), (60.0, 31.3), (73.3, 23.7), (76.7, 22.7), (102.2, 23.8), (113.6, 29.1), (114.2, 33.3), (111.1, 40.0), (105.6, 50.0), (100.0, 60.6), (94.4, 71.1), (89.4, 73.8), (73.3, 74.9), (62.2, 74.2), (58.3, 70.9), (54.4, 60.0), (52.4, 46.7)),
+                     "l": ((271.7, 29.1), (277.2, 24.4), (282.8, 23.3), (308.3, 22.0), (321.7, 26.7), (331.7, 32.2), (334.3, 37.8), (333.4, 50.0), (331.2, 62.2), (327.2, 71.7), (320.6, 74.4), (300.6, 74.4), (291.7, 71.1), (283.9, 60.0), (277.2, 48.9), (272.8, 37.8))}
+
+
+# pás (L4/R4) e mini botões (L5/R5): o XInput não informa, então só ficam contornados (sem acender)
+_G7_PADDLES = {"R4": ((90.0, 137.5), (97.0, 133.5), (105.0, 132.8), (110.0, 135.5), (114.0, 145.0), (117.5, 153.0), (117.5, 158.0), (111.0, 164.0), (102.0, 174.0), (94.0, 181.0), (87.0, 186.0), (81.0, 186.5), (75.0, 182.0), (72.5, 174.0), (73.0, 165.0), (77.0, 158.0), (83.0, 147.0)),
+               "L4": ((275.0, 134.5), (280.0, 133.0), (290.0, 135.5), (298.0, 141.0), (304.0, 151.0), (310.0, 162.0), (312.5, 170.0), (311.5, 179.0), (307.0, 186.0), (300.0, 188.0), (292.0, 182.0), (280.0, 168.0), (270.0, 160.0), (267.0, 154.0), (270.0, 148.0), (273.0, 140.0))}
+
+
+def _contour(points) -> QPainterPath:
+    """Contorno fechado e arredondado passando pelos pontos medidos na foto."""
+    pts = [QPointF(*p) for p in points]
+    path = QPainterPath((pts[-1] + pts[0]) / 2)
+    for i, point in enumerate(pts):
+        path.quadTo(point, (point + pts[(i + 1) % len(pts)]) / 2)
+    path.closeSubpath()
+    return path
+
+
+def photo_model(pad) -> str | None:
+    """Qual controle tem a foto real animada. Só o G7 Pro: outro modelo ficaria com os botões no lugar errado."""
+    return "g7pro" if pad.family == "xbox" and re.search(r"G7[\s_-]*Pro", pad.name, re.I) else None
+
+
+@lru_cache(maxsize=1)
+def _g7_pieces() -> tuple[QImage, dict[str, QImage]] | None:
+    """A foto com os dois analógicos retirados (poço pintado) e a capa de cada um recortada."""
+    photo = QImage(str(_PHOTO)).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    if photo.isNull():
+        return None
+    base = photo.copy()
+    caps = {}
+    rx, ry = _G7_CAP
+    g = QPainter(base)
+    g.setRenderHint(QPainter.Antialiasing)
+    for side, (cap, well) in _G7_STICKS.items():
+        cut = QImage(int(2 * rx), int(2 * ry), QImage.Format_ARGB32_Premultiplied)
+        cut.fill(0)
+        c = QPainter(cut)
+        c.setRenderHint(QPainter.Antialiasing)
+        c.setBrush(QBrush(photo.copy(int(cap[0] - rx), int(cap[1] - ry), cut.width(), cut.height())))
+        c.setPen(Qt.NoPen)
+        c.drawEllipse(QRectF(0, 0, 2 * rx, 2 * ry))
+        c.end()
+        caps[side] = cut
+        hole = QRadialGradient(QPointF(*well), 30)
+        hole.setColorAt(0, QColor("#030304"))
+        hole.setColorAt(.75, QColor("#0d0b0e"))
+        hole.setColorAt(1, QColor("#2a2025"))
+        g.setPen(Qt.NoPen)
+        g.setBrush(hole)
+        g.drawEllipse(QPointF(*well), 29.0, 29.0)
+        # a parte de cima da capa passa do poço: cobre com o mesmo escuro
+        g.drawEllipse(QPointF(*cap), rx + .5, ry + .5)
+    g.end()
+    return base, caps
+
+
+@lru_cache(maxsize=1)
+def _g7_back() -> QImage:
+    return QImage(str(_PHOTO_BACK))
+
+
 class PadView(QWidget, ThemedWidget):
     def __init__(self) -> None:
         super().__init__()
@@ -146,6 +228,7 @@ class PadView(QWidget, ThemedWidget):
         self.players: int | None = None
         self.mute: int | None = None
         self.vib = (0.0, 0.0)  # motores (esq., dir.) vibrando agora
+        self.battery = None    # só no desenho por foto (entre os dois controles)
 
     def set_pad(self, pad, state=None, raw=None, light: QColor | None = None, players: int | None = None,
                 mute: int | None = None) -> None:
@@ -154,6 +237,31 @@ class PadView(QWidget, ThemedWidget):
         self.raw = raw
         self.light, self.players, self.mute = light, players, mute
         self.update()
+
+    def set_battery(self, gauge) -> None:
+        """Bateria desenhada em cima dos dois controles (usa as cores e o texto do medidor das outras páginas)."""
+        found = (gauge.level, gauge.charging, gauge.text(), gauge.tone(100 if gauge.level is None else gauge.level))
+        if found != self.battery:
+            self.battery = found
+            self.update()
+
+    def _photo_battery(self, g: QPainter, center: QPointF) -> None:
+        if self.battery is None:
+            return
+        level, charging, text, tone = self.battery
+        level = 100 if level is None and charging else level
+        body = QRectF(center.x() - 34, center.y() - 17, 62, 34)
+        g.setPen(QPen(QColor(self.palette_.muted), 2.5))
+        g.setBrush(Qt.NoBrush)
+        g.drawRoundedRect(body, 8, 8)
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor(self.palette_.muted))
+        g.drawRoundedRect(QRectF(body.right() + 3, center.y() - 7, 5, 14), 2, 2)
+        if level:
+            g.setBrush(QColor(tone))
+            g.drawRoundedRect(QRectF(body.left() + 4, body.top() + 4, (body.width() - 8) * level / 100,
+                                     body.height() - 8), 4, 4)
+        self._text(g, QRectF(center.x() - 90, body.bottom() + 6, 180, 30), text, 23, self.palette_.text)
 
     # ================================================================== peças comuns
     def _grad(self, r: QRectF) -> QLinearGradient:
@@ -317,8 +425,10 @@ class PadView(QWidget, ThemedWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         g.setRenderHint(QPainter.TextAntialiasing)
-        scale = min(self.width() / W, self.height() / H)
-        g.translate((self.width() - W * scale) / 2, (self.height() - H * scale) / 2)
+        photo = self.pad is not None and photo_model(self.pad) is not None and _g7_pieces() is not None
+        high = 512.0 if photo else H          # as duas fotos são mais baixas: encostam no topo, sem vão em cima
+        scale = min(self.width() / W, self.height() / high)
+        g.translate((self.width() - W * scale) / 2, 0 if photo else (self.height() - H * scale) / 2)
         g.scale(scale, scale)
         if self.pad is None or self.state is None:
             self._text(g, QRectF(0, 0, W, H), "Controle desconectado", 24, self.palette_.muted)
@@ -344,7 +454,9 @@ class PadView(QWidget, ThemedWidget):
                     start = 120 if side < 0 else -60
                     g.drawArc(QRectF(cx - rad, 520 - rad, 2 * rad, 2 * rad), start * 16, 120 * 16)
         fam = self.pad.family
-        if fam in ("ps5", "ps4") and pad_svg("dualsense") is not None:
+        if photo_model(self.pad) and _g7_pieces() is not None:
+            self._photo_g7(g)
+        elif fam in ("ps5", "ps4") and pad_svg("dualsense") is not None:
             self._svg_pad(g, "dualsense", PS_SVG)
         elif fam == "xbox" and pad_svg("xbox") is not None:
             self._svg_pad(g, "xbox", XB_SVG)
@@ -352,6 +464,146 @@ class PadView(QWidget, ThemedWidget):
             self._dualsense(g)
         else:
             self._xbox(g, generic=fam == "generic")
+
+    # ------------------------------------------------------------------ foto real do G7 Pro
+    def _photo_g7(self, g: QPainter) -> None:
+        """De frente: analógicos, botões e LB/RB na borda de cima (LT/RT ficam no desenho de costas). O M e o Share não
+        chegam pelo XInput: ficam parados."""
+        s, b, raw = self.state, self.state.buttons, self.raw
+        base, caps = _g7_pieces()
+        k = 500 / base.width()          # frente à esquerda, costas à direita, bateria em cima dos dois
+        ox, oy = 8.0, 122.0
+
+        g.save()
+        g.translate(ox, oy)
+        g.scale(k, k)
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        g.drawImage(0, 0, base)
+        accent = QColor(self.palette_.accent)
+
+        def fill(alpha_: int) -> QColor:
+            c = QColor(accent)
+            c.setAlpha(alpha_)
+            return c
+
+        lit_pen = QPen(QColor("#FFFFFF"), 1.4)
+        for key, points in _G7_FRONT_BUMPERS.items():               # LB e RB aparecem na borda de cima
+            if key in b:
+                g.setPen(lit_pen)
+                g.setBrush(fill(215))
+                g.drawPath(_contour(points))
+        for key, (x, y, rx, ry) in _G7_ROUND.items():
+            if key in b:
+                c = QPointF(x, y)
+                g.setPen(QPen(fill(90), 3.0))                       # halo encostado na borda
+                g.setBrush(Qt.NoBrush)
+                g.drawEllipse(c, rx + 1.8, ry + 1.8)
+                g.setPen(lit_pen)
+                g.setBrush(fill(170))
+                g.drawEllipse(c, rx, ry)
+        for key, (x, y, w, h) in _G7_PILLS.items():   # Share e M: sem sinal no XInput, só acendem se ele existir
+            g.setPen(lit_pen if key in b else QPen(QColor(255, 255, 255, 110), .8))
+            g.setBrush(fill(170) if key in b else Qt.NoBrush)
+            g.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2)
+        cx, cy, rx, ry = _G7_DPAD
+        disc = QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry)
+        for key, angle in _G7_DPAD_ANGLE.items():
+            if key in b:
+                path = QPainterPath(QPointF(cx, cy))                 # fatia do disco, rente à borda
+                path.arcTo(disc, angle - 42, 84)
+                path.closeSubpath()
+                g.setPen(lit_pen)
+                g.setBrush(fill(170))
+                g.drawPath(path)
+
+        travel = 10.0
+        rx_, ry_ = _G7_CAP
+        for side, key, x, y in (("l", "l3", s.lx, s.ly), ("r", "r3", s.rx, s.ry)):
+            (ccx, ccy), _well = _G7_STICKS[side]
+            pressed = key in b
+            squash = .92 if pressed else 1.0
+            c = QPointF(ccx + x * travel, ccy + y * travel + (2.0 if pressed else 0))
+            mag = min(1.0, math.hypot(x, y))
+            g.drawImage(QRectF(c.x() - rx_ * squash, c.y() - ry_ * squash, 2 * rx_ * squash, 2 * ry_ * squash), caps[side])
+            if pressed or mag > .06:
+                g.setPen(QPen(QColor("#FFFFFF") if pressed else fill(220), 2.0))
+                g.setBrush(fill(110) if pressed else Qt.NoBrush)
+                g.drawEllipse(c, rx_ * squash, ry_ * squash)
+            if raw is not None:
+                rxv, ryv = (raw.lx, raw.ly) if side == "l" else (raw.rx, raw.ry)
+                if abs(rxv - x) > .01 or abs(ryv - y) > .01:       # posição crua, antes da correção de drift
+                    g.setPen(QPen(QColor("#FFB020"), 1.4, Qt.DotLine))
+                    g.setBrush(Qt.NoBrush)
+                    g.drawEllipse(QPointF(ccx + rxv * travel, ccy + ryv * travel), 5, 5)
+        g.restore()
+        for side, name, x, y, at in (("l", "L", s.lx, s.ly, (50.0, 62.0)), ("r", "R", s.rx, s.ry, (349.0, 134.0))):
+            chip = QRectF(max(2.0, ox + at[0] * k - 58), oy + at[1] * k - 17, 116, 34)
+            g.setPen(Qt.NoPen)
+            g.setBrush(QColor(0, 0, 0, 175))
+            g.drawRoundedRect(chip, 17, 17)
+            self._text(g, chip, f"{name}  {round(min(1.0, math.hypot(x, y)) * 100)}%", 21, "#FFFFFF")
+
+        for name, key, x in (("LB", "l1", 112.0), ("RB", "r1", 344.0)):     # nomes em cima das peças, na frente
+            on = key in b
+            chip = QRectF(ox + x * k - 29, oy - 40, 58, 34)
+            g.setPen(QPen(QColor("#FFFFFF" if on else self.palette_.line), 1.5))
+            g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
+            g.drawRoundedRect(chip, 17, 17)
+            self._text(g, chip, name, 20, "#FFFFFF")
+        self._photo_g7_back(g, QRectF(540, 136, 452, 452 * 274 / 385))
+        self._photo_battery(g, QPointF(500, 34))
+        for r, text in ((QRectF(ox, 476, 500, 30), "Frente"), (QRectF(540, 476, 452, 30), "Costas")):
+            self._text(g, r, text, 22, self.palette_.muted)
+
+    def _photo_g7_back(self, g: QPainter, target: QRectF) -> None:
+        """De costas: LT/RT enchem de cima para baixo conforme o aperto, com a % em cima; L4/R4/L5/R5 contornados."""
+        photo = _g7_back()
+        if photo.isNull():
+            return
+        s, b = self.state, self.state.buttons
+        g.save()
+        g.translate(target.topLeft())
+        g.scale(target.width() / photo.width(), target.height() / photo.height())
+        g.setRenderHint(QPainter.SmoothPixmapTransform)
+        g.drawImage(0, 0, photo)
+        accent = QColor(self.palette_.accent)
+
+        for side, value in (("l", s.lt), ("r", s.rt)):
+            if value > .004:
+                path = _contour(_G7_BACK_TRIGGERS[side])
+                box = path.boundingRect()
+                g.save()
+                g.setClipPath(path)
+                color = QColor(accent)
+                color.setAlpha(170)
+                g.fillRect(QRectF(box.left(), box.top(), box.width(), box.height() * min(1.0, value)), color)
+                g.restore()
+                g.setPen(QPen(QColor("#FFFFFF"), 1.4))
+                g.setBrush(Qt.NoBrush)
+                g.drawPath(path)
+        for name, points in (*_G7_PADDLES.items(), *_G7_BACK_MINI.items()):
+            on = name.lower() in b
+            g.setPen(QPen(QColor("#FFFFFF"), 1.6) if on else QPen(QColor(255, 255, 255, 190), 1.4, Qt.DashLine))
+            color = QColor(accent)
+            color.setAlpha(190)
+            g.setBrush(color if on else Qt.NoBrush)
+            g.drawPath(_contour(points))
+        g.restore()
+        for name, points in (*_G7_PADDLES.items(), *_G7_BACK_MINI.items()):
+            box = _contour(points).boundingRect()
+            chip = QRectF(target.left() + box.center().x() * target.width() / photo.width() - 29,
+                          target.top() + box.bottom() * target.height() / photo.height() + 4, 58, 30)
+            g.setPen(QPen(QColor(self.palette_.line), 1.5))
+            g.setBrush(QColor(0, 0, 0, 185))
+            g.drawRoundedRect(chip, 15, 15)
+            self._text(g, chip, name, 20, "#FFFFFF")
+        # visto de trás, o lado esquerdo do controle fica à direita da foto
+        for name, value, x in (("LT", s.lt, 308.0), ("RT", s.rt, 77.0)):
+            chip = QRectF(target.left() + x * target.width() / photo.width() - 62, target.top() - 44, 124, 34)
+            g.setPen(QPen(QColor(self.palette_.tint(.6, self.palette_.accent)), 1.5))
+            g.setBrush(self._grad(chip) if value > .004 else QColor(self.palette_.bg))
+            g.drawRoundedRect(chip, 17, 17)
+            self._text(g, chip, f"{name}  {round(value * 100)}%", 21, "#FFFFFF")
 
     # ------------------------------------------------------------------ desenho a partir do SVG
     def _svg_pad(self, g: QPainter, name: str, spec: dict) -> None:

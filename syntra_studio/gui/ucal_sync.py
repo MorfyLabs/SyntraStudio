@@ -372,7 +372,8 @@ class UcalSync:
                 return
             rec.snapshot, rec.read_at = state, time.time()
             settings = self._settings(device)
-            if rec.edited:  # rascunho desta sessão: o teclado não sobrescreve
+            live = getattr(getattr(self.win.manager, "config", None), "ucal_live", False)
+            if rec.edited or live:  # rascunho desta sessão ou modo ao vivo: o teclado não sobrescreve
                 rec.phase, rec.error = _READY, ""
                 self._changed(device)
             else:
@@ -406,6 +407,8 @@ class UcalSync:
         rec = self.record(device)
         if rec.phase in (SAVING, VERIFYING, READING) or rec.busy_device is device:
             return
+        if getattr(device, "live", False) and rec.snapshot is not None:
+            return  # ao vivo, cada leitura interromperia as cores
         if not getattr(device, "macro_supported", False) and getattr(device, "signature", None) is not None:
             return  # o controlador respondeu e não é o K673WB-RGB-PRO: reler não muda isso
         if self.clock() - rec.checked_at < REFRESH_MIN_INTERVAL:

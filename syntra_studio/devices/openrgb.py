@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..color import BLACK, RGB
-from .base import Device, HardwareEffect, Zone
+from . import commander_xt
+from .base import Device, HardwareEffect, Zone, ZoneOrder
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ FLAG_HAS_BRIGHTNESS = 1 << 4
 FLAG_HAS_PER_LED_COLOR = 1 << 5
 FLAG_HAS_MODE_SPECIFIC_COLOR = 1 << 6
 FLAG_HAS_RANDOM_COLOR = 1 << 7
+FLAG_MANUAL_SAVE = 1 << 8      # o modo pode ser gravado na memória do aparelho
+FLAG_AUTOMATIC_SAVE = 1 << 9   # o aparelho grava sozinho ao trocar para este modo
 
 COLORS_NONE, COLORS_PER_LED, COLORS_MODE_SPECIFIC, COLORS_RANDOM = 0, 1, 2, 3
 ZONE_SINGLE, ZONE_LINEAR, ZONE_MATRIX = 0, 1, 2
@@ -253,6 +256,12 @@ def find_library() -> Path | None:
     return next((c for c in candidates if c.is_file()), None)
 
 
+# O CH340 1A86:7523 é o display do Isengard, que o Syntra controla. Estes detectores do núcleo abrem
+# essa porta para procurar outros aparelhos: com o display ali, a busca do OpenRGB nunca terminava
+# (e a Commander Core XT e a RAM, já achadas, não apareciam).
+ISENGARD_PORT_DETECTORS = ("Arctic RGB controller", "Skydimo Serial")
+
+
 def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extra: dict | None = None,
                            corsair_off: bool = False) -> None:
     """Ajusta o OpenRGB.json do núcleo embutido (detectores desligados etc.).
@@ -277,6 +286,8 @@ def write_openrgb_settings(config_dir: Path, disabled_detectors: list[str], extr
         corsair = []
     for name in set(corsair) | {n for n in detectors if "corsair" in n.lower()}:
         detectors[name] = not corsair_off
+    for name in ISENGARD_PORT_DETECTORS:
+        detectors[name] = False
     for key, value in (extra or {}).items():
         settings[key] = value
     path.write_text(json.dumps(settings, indent=4), encoding="utf-8")
@@ -308,6 +319,7 @@ class EmbeddedOpenRGB:
         L.prisma_orgb_update_leds.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
         L.prisma_orgb_set_custom_mode.argtypes = [ctypes.c_int]
         L.prisma_orgb_update_mode.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32]
+        L.prisma_orgb_save_mode.argtypes = [ctypes.c_int]
         L.prisma_orgb_resize_zone.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
         abi = L.prisma_orgb_abi_version()
         if abi != LIB_ABI_VERSION:
@@ -378,6 +390,13 @@ class EmbeddedOpenRGB:
         with self._lock:
             self._check(self._lib.prisma_orgb_update_mode(index, PROTOCOL, data, len(data)), "trocar modo")
 
+    def save_mode(self, index: int) -> None:
+        # sem a trava: espera a fila deste aparelho, e os outros não podem parar enquanto isso
+        rc = self._lib.prisma_orgb_save_mode(index)
+        if rc == -3:
+            raise RuntimeError("o aparelho não confirmou a gravação (a releitura veio diferente)")
+        self._check(rc, "gravar na memória")
+
     def resize_zone(self, index: int, zone_idx: int, size: int) -> None:
         with self._lock:
             self._check(self._lib.prisma_orgb_resize_zone(index, zone_idx, size), "redimensionar zona")
@@ -406,7 +425,7 @@ def display_name(ctrl: ORGBController) -> str:
     return f"{ctrl.vendor.strip()} {kind}".strip() if ctrl.vendor and ctrl.vendor.strip() else kind
 
 
-class OpenRGBDevice(Device):
+class OpenRGBDevice(ZoneOrder, Device):
     """Um dispositivo controlado pelo núcleo do OpenRGB embutido."""
 
     kind = "openrgb"
@@ -419,6 +438,7 @@ class OpenRGBDevice(Device):
         self._last: list | None = None   # último quadro enviado: quadro igual não vai de novo ao USB
         self._last_at = 0.0
         self._hw_mode: tuple[int, ORGBMode] | None = None  # modo do OpenRGB ativo
+        self.order = list(range(len(ctrl.zones)))
         self._build_zones()
 
     @property
@@ -449,6 +469,23 @@ class OpenRGBDevice(Device):
                 self._maps.append(None)
             start += z.leds_count
         self.total_leds = start
+        if sorted(self.order) != list(range(len(self._zones))):
+            self.order = list(range(len(self._zones)))
+        self._zones = [self._zones[k] for k in self.order]
+        self._maps = [self._maps[k] for k in self.order]
+
+    def _piece_count(self) -> int:
+        return len(self.ctrl.zones)
+
+    def _reorder(self) -> None:
+        with self.lock:
+            self._last = None
+            self._build_zones()
+
+    def can_move(self, i: int, j: int) -> bool:
+        if commander_xt.is_xt(self.ctrl.name) and 0 in (i, j):  # a entrada RGB não é uma porta de fan
+            return False
+        return super().can_move(i, j)
 
     @property
     def zones(self) -> list[Zone]:
@@ -459,7 +496,7 @@ class OpenRGBDevice(Device):
         for z in self.ctrl.zones:
             out.append(start)
             start += z.leds_count
-        return out
+        return [out[k] for k in self.order]
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
         colors = [BLACK] * self.total_leds
@@ -493,6 +530,10 @@ class OpenRGBDevice(Device):
 
     # -- modos do próprio dispositivo (via OpenRGB) ---------------------------
     def hardware_effects(self) -> list[HardwareEffect]:
+        # na Commander Core XT os modos além do direto só existem para gravar: escolher um não muda a luz ao vivo
+        return [] if commander_xt.is_xt(self.name) else self._mode_effects()
+
+    def _mode_effects(self) -> list[HardwareEffect]:
         out = []
         for i, m in enumerate(self.ctrl.modes):
             if m.name.lower() == "direct":
@@ -508,7 +549,8 @@ class OpenRGBDevice(Device):
                                       has_brightness=bool(m.flags & FLAG_HAS_BRIGHTNESS)))
         return out
 
-    def apply_hardware_effect(self, effect_id: str, colors: list[RGB] | None = None, speed: int = 2, direction: int = 1) -> None:
+    def _mode_for(self, effect_id: str, colors: list[RGB] | None, speed: int, direction: int) -> tuple[int, ORGBMode, bool]:
+        """(índice, modo pronto para enviar, se a cor vai LED por LED)."""
         idx = int(effect_id.removeprefix("mode"))
         base = self.ctrl.modes[idx]
         m = ORGBMode(**{**base.__dict__, "colors": list(base.colors)})
@@ -531,6 +573,11 @@ class OpenRGBDevice(Device):
         elif colors and m.flags & FLAG_HAS_PER_LED_COLOR:
             m.color_mode = COLORS_PER_LED
             per_led = True
+        return idx, m, per_led
+
+    def apply_hardware_effect(self, effect_id: str, colors: list[RGB] | None = None, speed: int = 2, direction: int = 1) -> None:
+        idx, m, per_led = self._mode_for(effect_id, colors, speed, direction)
+        colors = [c for c in (colors or []) if c is not None]
         with self.lock:
             self._direct = False
             self._last = None
@@ -538,6 +585,35 @@ class OpenRGBDevice(Device):
             self.client.update_mode(self.ctrl.index, idx, m)
             if per_led:
                 self.client.update_leds(self.ctrl.index, [colors[0]] * self.total_leds)
+
+    def memory_effects(self) -> list[HardwareEffect]:
+        flags = FLAG_MANUAL_SAVE | FLAG_AUTOMATIC_SAVE
+        return [e for e in self._mode_effects() if self.ctrl.modes[int(e.id.removeprefix("mode"))].flags & flags]
+
+    def store_memory(self, effect_id: str, colors: list[RGB], speed: int = 2, direction: int = 1, brightness: float = 1.0,
+                     zone_colors: dict[int, RGB] | None = None) -> None:
+        if effect_id not in {e.id for e in self.memory_effects()}:
+            raise RuntimeError("este aparelho não guarda esse efeito")
+        idx, m, per_led = self._mode_for(effect_id, colors, speed, direction)
+        level = max(0.0, min(1.0, brightness))
+        if m.flags & FLAG_HAS_BRIGHTNESS:
+            m.brightness = round(m.brightness_min + (m.brightness_max - m.brightness_min) * level)
+        else:
+            m.colors = [c.scaled(level) for c in m.colors]
+        leds = [colors[0].scaled(level)] * self.total_leds if per_led else []
+        if per_led:
+            for zi, start in enumerate(self.zone_offsets()):
+                c = (zone_colors or {}).get(zi)
+                if c is not None:
+                    n = self.ctrl.zones[self.order[zi]].leds_count
+                    leds[start:start + n] = [c.scaled(level)] * n
+        with self.lock:
+            self._direct = False   # o próximo quadro volta ao modo direto, que não mexe no que foi gravado
+            self._last = None
+            self.client.update_mode(self.ctrl.index, idx, m)
+            if per_led:
+                self.client.update_leds(self.ctrl.index, leds)
+            self.client.save_mode(self.ctrl.index)
 
     def on_software_mode(self) -> None:
         self._hw_mode = None
@@ -556,11 +632,13 @@ class OpenRGBDevice(Device):
 
     # -- zonas de tamanho configurável (headers ARGB) ------------------------
     def resizable_zones(self) -> list[tuple[int, int, int]]:
-        return [(i, z.leds_min, z.leds_max) for i, z in enumerate(self.ctrl.zones) if z.leds_min != z.leds_max]
+        zones = [self.ctrl.zones[k] for k in self.order]
+        return [(i, z.leds_min, z.leds_max) for i, z in enumerate(zones) if z.leds_min != z.leds_max]
 
     def resize_zones(self, sizes: dict[int, int]) -> None:
         with self.lock:
-            for zi, size in sizes.items():
+            for pos, size in sizes.items():
+                zi = self.order[pos]
                 z = self.ctrl.zones[zi]
                 size = max(z.leds_min, min(z.leds_max, int(size)))
                 if size != z.leds_count:

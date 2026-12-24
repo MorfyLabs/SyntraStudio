@@ -108,6 +108,32 @@ def open_path(path: str) -> int | None:
     return None if h in (None, ctypes.c_void_p(-1).value) else h
 
 
+def collections(vid: int, pid: int) -> list[tuple[str, HidInfo | None, bool]]:
+    """Todas as coleções HID do aparelho: (caminho, dados ou ``None``, abre para escrita). Só consulta."""
+    if sys.platform != "win32":
+        return []
+    k32 = _libs()[2]
+    key = f"vid_{vid:04x}&pid_{pid:04x}"
+    out = []
+    for path in _paths():
+        if key not in path.lower():
+            continue
+        h = open_path(path)
+        writable = h is not None
+        if not writable:                                   # sem acesso de leitura/escrita: dá ao menos para descrever
+            h = k32.CreateFileW(path, 0, 3, None, 3, 0, None)
+            h = None if h in (None, ctypes.c_void_p(-1).value) else h
+        c = None
+        if h is not None:
+            try:
+                c = caps(h)
+            finally:
+                close(h)
+        info = c and HidInfo(path, c.UsagePage, c.Usage, c.FeatureReportByteLength)
+        out.append((path, info, writable))
+    return out
+
+
 def close(handle) -> None:
     if handle:
         _libs()[2].CloseHandle(handle)

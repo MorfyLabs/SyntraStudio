@@ -11,6 +11,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from typing import TYPE_CHECKING
 
 from .. import __version__, canvas_fx, optimizer
@@ -23,6 +24,7 @@ from ..isengard import selected_values
 from ..keyboard_model import parse_combo
 from ..mobile_server import ActionError
 from . import mobile_panels
+from .battery_watch import STALE
 from .editor import APP_EFFECTS, STUDIO_EFFECTS, mode_info, norm_mode, slider_to_speed, speed_to_slider
 from .fan_icons import default_icon
 from .games_page import is_on, toggle_game
@@ -50,6 +52,12 @@ def _light(win: "MainWindow", d) -> str:
     return s.colors[0] if s.colors else "#ffffff"
 
 
+def _art_light(win: "MainWindow", d) -> str:
+    """Cor do desenho de quem não tem foto: a escolhida, que não muda a cada quadro (a imagem não é refeita à toa)."""
+    s = win.manager.settings(d)
+    return "" if norm_mode(s.mode) == "sw:off" else s.colors[0] if s.colors else "#ffffff"
+
+
 def _entries(win: "MainWindow") -> list[tuple[str, str, str, str]]:
     """Os mesmos aparelhos do Início do PC: (tela, nome, ícone, id). Controles registram a foto aqui também."""
     for pad in win.gamepads.pads():
@@ -62,21 +70,36 @@ def _card_id(key: str, dev_id: str) -> str:
     return dev_id if key.startswith("dev:") else key
 
 
+def _battery(win: "MainWindow", dev_id: str) -> dict | None:
+    """A mesma última leitura do selo do PC (o celular não pergunta nada ao aparelho)."""
+    watch = getattr(win, "battery_watch", None)
+    found = watch.book.items.get(dev_id) if watch is not None else None
+    if found is None:
+        return None
+    return {"level": found["level"], "charging": bool(found.get("charging", False)),
+            "stale": time.time() - found.get("at", 0) > STALE}
+
+
 def _devices(win: "MainWindow") -> list[dict]:
     lights = {d.id: d for d in win.devices}
     out = []
     for key, name, icon, dev_id in _entries(win):
         d = lights.get(dev_id)
+        art_light = ""
         item = {"id": _card_id(key, dev_id), "name": name, "icon": icon, "light": "", "kind": "other",
                 "off": False, "released": False, "memory": False}
         if d is not None:
             s = win.manager.settings(d)
             item.update(light=_light(win, d), off=norm_mode(s.mode) == "sw:off", released=bool(s.released),
                         memory=bool(getattr(d, "static_only", False)))
+            art_light = _art_light(win, d)
             if key.startswith("dev:"):
                 item["kind"] = "light"
+        known = _battery(win, dev_id)
+        if known is not None:
+            item["battery"] = known
         photo = win.photos.image(dev_id)
-        item["image"] = f"photo:{dev_id}:{photo.cacheKey() if photo is not None else item['light']}"
+        item["image"] = f"photo:{dev_id}:{photo.cacheKey() if photo is not None else art_light}"
         out.append(item)
     return out
 
@@ -314,7 +337,7 @@ def _commit_light(win: "MainWindow", d) -> None:
         if not win.included_devices():
             raise ActionError("Nenhum aparelho segue \"Todos\" agora.")
         win.apply_to_all(True)
-    elif getattr(d, "kind", "") == "ucal":  # só rascunho: gravar é o botão "Gravar na memória"
+    elif getattr(d, "kind", "") == "ucal" and d.static_only:  # só rascunho: gravar é o botão "Gravar na memória"
         win._save_timer.start()
         win.ucal_sync.edited(d)
     else:
@@ -345,6 +368,10 @@ def _a_effect(win: "MainWindow", args: dict) -> str:
         native = getattr(d, "native_for_app_effect", None)
         hw_id = native(key) if (native is not None and d is not None) else None
         s.mode = f"hw:{hw_id}" if hw_id else f"sw:{key}"
+        slot = d.app_effect_color_slot(key) if hw_id and hasattr(d, "app_effect_color_slot") else None
+        if slot is not None:
+            _commit_light(win, d)      # a troca de efeito traz a cor guardada no teclado; a escolha vem depois
+            s.color_slot = slot
     _commit_light(win, d)
     return "Efeito enviado ao PC"
 
@@ -404,6 +431,11 @@ def _a_fan_preset(win: "MainWindow", args: dict) -> str:
     return "Perfil das fans aplicado"
 
 
+def _a_fan_rescan(win: "MainWindow", _args: dict) -> str:
+    win.fans_page._look_again()
+    return "Procurando as fans de novo…"
+
+
 def _fill_temps(win: "MainWindow") -> None:
     """A escolha do sensor de uma curva usa as temperaturas da página Fans (que pode nem ter sido aberta)."""
     win.fans_page.temps = [t for t in win.fans.snapshot().temps if t.value is not None and t.value > 0]
@@ -452,6 +484,8 @@ def _a_game(win: "MainWindow", args: dict) -> str:
 def _a_rgb_on_game(win: "MainWindow", args: dict) -> str:
     on = _flag(args)
     win.games.set_rgb_on_game(on)
+    if on:
+        win.ucal_live_for_games()
     win._save_timer.start()
     win.games_page.refresh()
     return "RGB ON GAME " + ("ativado" if on else "desativado")
@@ -575,7 +609,7 @@ def _a_macro(win: "MainWindow", args: dict) -> str:
 
 ACTIONS = {
     "effect": _a_effect, "color": _a_color, "level": _a_level, "lights": _a_lights, "power": _a_power,
-    "fan_preset": _a_fan_preset, "fan_mode": _a_fan_mode, "fan_fixed": _a_fan_fixed,
+    "fan_preset": _a_fan_preset, "fan_mode": _a_fan_mode, "fan_rescan": _a_fan_rescan, "fan_fixed": _a_fan_fixed,
     "game": _a_game, "rgb_on_game": _a_rgb_on_game, "overlay": _a_overlay, "overlay_preset": _a_overlay_preset,
     "optimize": _a_optimize, "scan": _a_scan, "clean": _a_clean, "game_mode": _a_game_mode,
     "profile_apply": _a_profile_apply, "profile_save": _a_profile_save, "pad_light": _a_pad_light,

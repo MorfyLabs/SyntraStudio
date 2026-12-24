@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ..color import RGB
 from ..config import config_dir
+from . import ucal_live
 from .base import Device, HardwareEffect, Zone
 
 log = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ NATIVE_EFFECTS = {
     0: ("Desligado", None, False),
     1: ("Fixo", _effect_offset(1), True),
     2: ("Respiração", _effect_offset(2), True),
-    3: ("Arco-íris", _effect_offset(3), False),
+    3: ("Ciclo de cores", _effect_offset(3), False),
     4: ("Piscante", _effect_offset(4), True),
     5: ("Pingos de chuva", _effect_offset(5), True),
     6: ("Roda de arco-íris", _effect_offset(6), True),
@@ -79,10 +80,10 @@ NATIVE_EFFECTS = {
     18: ("Furacão", _effect_offset(18), True),
 }
 USER_COLOR_EFFECTS = {i for i, (_n, off, has_color) in NATIVE_EFFECTS.items() if has_color and off is not None}
-# Blocos de efeito do app que têm um modo equivalente rodando no próprio teclado (equivalência pelo nome do efeito;
-# a semelhança visual ainda não foi conferida no teclado). Os demais (Gradiente, Ciclo de cores, Onda de cor,
-# Canvas) não têm equivalente conhecido: viram uma imagem por tecla, parada.
-APP_EFFECT_NATIVE = {"off": 0, "static": 1, "breathing": 2, "rainbow": 3, "starlight": 8}
+# Blocos de efeito do app que têm um modo equivalente rodando no próprio teclado, pelo que o dono viu nele
+# (relatório de 24/12/2026): o 3 troca o teclado inteiro de cor junto e o 11 é a onda arco-íris. Os demais
+# (Gradiente, Onda de cor, Canvas) não têm equivalente: viram uma imagem por tecla, parada.
+APP_EFFECT_NATIVE = {"off": 0, "static": 1, "breathing": 2, "rainbow": 11, "spectrum": 3, "starlight": 8}
 MACRO_PAGE_SIZE = 512
 MACRO_MAX_PAGES = 1  # catálogo em uma página de 512 B (OemDrv via OpenAula); mais páginas não provadas
 KEYMAP_LAYERS = 3
@@ -344,6 +345,7 @@ class UcalTransport:
         self.path = path
         self.handle = None
         self.lock = threading.Lock()
+        self.last_used = -10.0      # quando a memória foi lida ou gravada: o envio ao vivo espera
 
     def retarget(self, path: str) -> None:
         """O teclado voltou em outra porta USB (outro caminho HID): solta o handle antigo e passa a abrir o novo."""
@@ -364,6 +366,7 @@ class UcalTransport:
 
     def send(self, reports: list[bytes]) -> None:
         with self.lock:
+            self.last_used = time.monotonic()
             if not reports:
                 raise ValueError("transação HID vazia")
             self._ensure_open_unlocked()
@@ -392,6 +395,7 @@ class UcalTransport:
         if len(request) != LENGTH or request[0] != 0x06 or (request[1] & 0x80) == 0:
             raise ValueError("solicitação HID de leitura inválida")
         with self.lock:
+            self.last_used = time.monotonic()
             for attempt in range(attempts):
                 self._ensure_open_unlocked()
                 if not self.hid.set_feature(self.handle, request):
@@ -426,7 +430,6 @@ class UcalProDevice(Device):
     """
 
     kind = "ucal"
-    static_only = True
     palette_slots = PALETTE_SLOTS  # a página mostra as 7 cores de cada efeito nativo
 
     def __init__(self, transport, mapping: dict[str, int] | None = None) -> None:
@@ -446,6 +449,90 @@ class UcalProDevice(Device):
         self._last_native_snapshot: tuple[bytes, bytes | None] | None = None
         self._last_perkey_snapshot: bytes | None = None
         self._last_stored_reports: list[bytes] | None = None
+        self._live: ucal_live.LiveChannel | None = None    # modo ao vivo (opcional): ver ``ucal_live``
+        self.live_error = ""
+        self.live_sent = [0, 0]                            # quadros aceitos, recusados
+        self._live_fails, self._live_retry = 0, 0.0
+        self.live_listing = ""                             # o que o Windows mostrou quando o canal não apareceu
+
+    # -- modo ao vivo (opcional, desligado por padrão; não grava na memória) ----------------------------------
+    @property
+    def live(self) -> bool:
+        return self._live is not None
+
+    @property
+    def static_only(self) -> bool:
+        """Sem o modo ao vivo a luz só muda gravando na memória."""
+        return self._live is None
+
+    @property
+    def needs_stream(self) -> bool:
+        """O teclado volta ao que está gravado se os quadros pararem: até cor parada é reenviada."""
+        return self._live is not None
+
+    def start_live(self, opener=None) -> bool:
+        if self._live is not None:
+            return True
+        if not self.macro_supported and self.signature is None:
+            try:
+                self.probe_macro_support()      # só leitura
+            except OSError as exc:
+                self.live_error = str(exc)
+                return False
+        if not self.macro_supported:
+            self.live_error = "o teclado não foi identificado como o modelo que tem este canal"
+            return False
+        self.live_listing = ""
+        try:
+            self._live = (opener or ucal_live.open_channel)()
+        except OSError as exc:
+            self.live_error = str(exc)
+            self.live_listing = getattr(exc, "listing", "")
+            log.info("Ucal Pro: modo ao vivo: %s", exc)
+            return False
+        self.live_error, self.live_sent = "", [0, 0]
+        self._live_fails, self._live_retry = 0, 0.0
+        log.info("Ucal Pro: modo ao vivo ligado (quadro de %s bytes)", getattr(self._live, "length", "?"))
+        return True
+
+    def stop_live(self) -> None:
+        channel, self._live = self._live, None
+        if channel is not None:
+            channel.close()
+            log.info("Ucal Pro: modo ao vivo desligado (quadros aceitos %d, recusados %d)", *self.live_sent)
+
+    def _send_live(self, slots: dict[int, RGB]) -> None:
+        """Um quadro. Nunca levanta erro: o motor largaria o teclado."""
+        channel = self._live
+        now = time.monotonic()
+        if channel is None or now < self._live_retry or now - getattr(self.io, "last_used", -10.0) < 0.6:
+            return                      # falhando em série, ou a memória acabou de ser usada: espera
+        lock = getattr(self.io, "lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return                      # lendo ou gravando agora: não atravessa
+        try:
+            ok = channel.send(slots)
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            self.live_error = str(exc)
+        else:
+            if not ok:
+                import ctypes
+
+                self.live_error = f"o teclado recusou as cores (erro {getattr(ctypes, 'get_last_error', int)()})"
+        finally:
+            if lock is not None:
+                lock.release()
+        if ok:
+            self._live_fails, self.live_error = 0, ""
+        else:
+            self._live_fails += 1
+            self.live_error = self.live_error or "o teclado está recusando as cores"
+            if self._live_fails >= 10:          # não prende o motor das outras luzes: tenta de novo daqui a pouco
+                self._live_fails, self._live_retry = 0, time.monotonic() + 5.0
+        if not self.live_sent[not ok]:
+            log.info("Ucal Pro: modo ao vivo: %s", "quadro aceito" if ok else self.live_error)
+        self.live_sent[not ok] += 1
 
     def _read_request(self, command: int, index: int, length: int) -> bytes:
         frame = bytearray(LENGTH)
@@ -549,6 +636,8 @@ class UcalProDevice(Device):
     def hardware_effects(self) -> list[HardwareEffect]:
         if not self.macro_supported:
             return [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
+        if self.live:
+            return []           # ao vivo, quem desenha é o Syntra
         effects = []
         for effect_id, (name, offset, _has_color) in NATIVE_EFFECTS.items():
             effects.append(HardwareEffect(
@@ -559,9 +648,13 @@ class UcalProDevice(Device):
         return effects
 
     def native_for_app_effect(self, effect: str) -> str | None:
-        """Id do modo do teclado que equivale a um efeito do app (ex.: "rainbow" -> "native_3"), se houver."""
+        """Id do modo do teclado que equivale a um efeito do app (ex.: "rainbow" -> "native_11"), se houver."""
         n = APP_EFFECT_NATIVE.get(effect)
-        return f"native_{n}" if n is not None and self.macro_supported else None
+        return f"native_{n}" if n is not None and self.macro_supported and not self.live else None
+
+    def app_effect_color_slot(self, effect: str) -> int | None:
+        """A cor que o modo do teclado precisa para parecer o efeito do app (None: a que já está)."""
+        return MULTICOLOR_SLOT if effect == "rainbow" else None
 
     def app_effect_for_native(self, hw_id: str) -> str | None:
         """O inverso: o bloco do app que representa este modo do teclado (para destacá-lo), se houver."""
@@ -593,10 +686,11 @@ class UcalProDevice(Device):
         self.io.send(build_individual(self.t, self.base, slots))
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
-        """Atualiza apenas a prévia local; nunca grava dados no controlador."""
-        self._preview_slots = {
-            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
-        }
+        """Nunca grava na memória: guarda a prévia e, no modo ao vivo, manda o quadro."""
+        slots = self.slots_for(frame.get(0) or [])
+        self._preview_slots = {n: _quant(c) for n, c in slots.items()}
+        if self._live is not None:
+            self._send_live(slots)
 
     def store_frame(self, frame: dict[int, list[RGB]]) -> int:
         """Grava uma imagem por tecla sem substituir campos desconhecidos da configuração."""
@@ -855,6 +949,7 @@ class UcalProDevice(Device):
             self.io.send(build_individual(self.t, self.base, slots))
 
     def close(self) -> None:
+        self.stop_live()
         self.io.close()
 
 

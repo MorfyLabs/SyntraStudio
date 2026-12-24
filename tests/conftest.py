@@ -33,6 +33,9 @@ def _discard_windows():
 
     Fechar não basta: cada janela nova reaplica o estilo em todas as que ainda existem, e a suíte
     inteira passava de 4 horas.
+
+    Como no app (``gui/gc_guard.py``), o coletor de lixo não roda sozinho: numa thread do teste ele
+    destruiria sobras de janela fora da thread da interface, e o Windows caía no temporizador delas.
     """
     gc.disable()  # como no app (``gui.gc_guard``): coleta em outra thread destrói componentes do Qt e derruba tudo
     yield

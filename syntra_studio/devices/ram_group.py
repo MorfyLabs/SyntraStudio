@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 from ..color import RGB
-from .base import Device, HardwareEffect, Zone
+from .base import Device, HardwareEffect, Zone, ZoneOrder
 from .openrgb import OpenRGBDevice
 
 
-class RamGroup(Device):
+class RamGroup(ZoneOrder, Device):
     kind = "ram"
 
     def __init__(self, sticks: list[OpenRGBDevice]) -> None:
         super().__init__(sticks[0].transport, sticks[0].name)
         self.sticks = sticks
         self.usb_ids = None
-        self._zones: list[Zone] = []
-        self._where: list[tuple[int, int]] = []  # saída do grupo -> (pente, saída do pente)
-        for si, stick in enumerate(sticks):
-            for zi, zone in enumerate(stick.zones):
-                self._zones.append(Zone(f"Pente {si + 1}" if len(stick.zones) == 1 else f"Pente {si + 1} · {zone.name}",
-                                        zone.led_count, zone.matrix, zone.labels, zone.keys, zone.geometry))
-                self._where.append((si, zi))
+        self._pieces = [(si, zi) for si, stick in enumerate(sticks) for zi in range(len(stick.zones))]
+        self.order = list(range(len(self._pieces)))
+        self._reorder()
+
+    def _piece_count(self) -> int:
+        return len(self._pieces)
+
+    def _reorder(self) -> None:
+        # o nome fica na posição ("Pente 1"); os LEDs vêm da peça escolhida para ela
+        where = [self._pieces[k] for k in self.order]  # saída do grupo -> (pente, saída do pente)
+        zones = []
+        for pos, (si, zi) in enumerate(where):
+            zone = self.sticks[si].zones[zi]
+            name = f"Pente {pos + 1}" if len(self._pieces) == len(self.sticks) else f"Pente {si + 1} · {zone.name}"
+            zones.append(Zone(name, zone.led_count, zone.matrix, zone.labels, zone.keys, zone.geometry))
+        self._where, self._zones = where, zones
 
     @property
     def id(self) -> str:
@@ -52,6 +61,19 @@ class RamGroup(Device):
                               direction: int = 1) -> None:
         for stick in self.sticks:
             stick.apply_hardware_effect(effect_id, colors, speed=speed, direction=direction)
+
+    def memory_effects(self) -> list[HardwareEffect]:
+        names = [{e.id: e.name for e in s.memory_effects()} for s in self.sticks]
+        return [e for e in self.sticks[0].memory_effects() if all(n.get(e.id) == e.name for n in names)]
+
+    def store_memory(self, effect_id: str, colors: list[RGB], speed: int = 2, direction: int = 1, brightness: float = 1.0,
+                     zone_colors: dict[int, RGB] | None = None) -> None:
+        parts: list[dict[int, RGB]] = [{} for _ in self.sticks]
+        for gi, (si, zi) in enumerate(self._where):
+            if gi in (zone_colors or {}):
+                parts[si][zi] = zone_colors[gi]
+        for stick, part in zip(self.sticks, parts):
+            stick.store_memory(effect_id, colors, speed, direction, brightness, part)
 
     def invalidate(self) -> None:
         for stick in self.sticks:

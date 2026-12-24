@@ -23,6 +23,8 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
+from patch_commander_xt import PATCHES as COMMANDER_XT_PATCHES
+
 VERSION = "release_1.1"
 URL = f"https://gitlab.com/CalcProgrammer1/OpenRGB/-/archive/{VERSION}/OpenRGB-{VERSION}.tar.gz"
 SHA256 = "5983cd8daf5fd0d56c83e3d0699bdb7429a69702d7147f8883a27c252dcc367d"
@@ -44,8 +46,9 @@ PATCHES = [
 
     if (FAILED(hres) && hres != RPC_E_TOO_LATE)""",
     ),
+    *COMMANDER_XT_PATCHES,
 ]
-PATCH_VERSION = "1"
+PATCH_VERSION = "4"
 
 DEST = Path(__file__).resolve().parent / "third_party" / "OpenRGB"
 STAMP = DEST / ".prisma-version"

@@ -227,7 +227,7 @@ def test_unsaved_draft_is_not_overwritten_by_a_reread_unless_discarded(tmp_path,
     sync.read(device, "teste")
     assert s.mode == "hw:native_6" and s.brightness == 0.25   # o rascunho desta sessão não some em silêncio
     info = sync.info(device)
-    assert info.title == "Alterações pendentes" and "No teclado agora: Arco-íris" in info.detail
+    assert info.title == "Alterações pendentes" and "No teclado agora: Ciclo de cores" in info.detail
     sync.read(device, "teste", discard=True)         # a pessoa pediu para descartar
     assert s.mode == "hw:native_3" and sync.state(device) == sy.SYNCED and not sync.record(device).drafts
 
@@ -371,7 +371,7 @@ def test_routine_refresh_keeps_the_draft_and_updates_what_the_keyboard_has_now(t
     sync.refresh(device, "teste")
     assert s.mode == "hw:native_6" and s.brightness == 0.25      # o rascunho desta sessão não some em silêncio
     info = sync.info(device)
-    assert info.title == "Alterações pendentes" and "No teclado agora: Arco-íris" in info.detail
+    assert info.title == "Alterações pendentes" and "No teclado agora: Ciclo de cores" in info.detail
     assert io.sent == []
 
 

@@ -38,6 +38,36 @@ class HardwareEffect:
     has_brightness: bool = True
 
 
+class ZoneOrder:
+    """Ordem das saídas escolhida pela pessoa: ``order[posição]`` é a peça que aparece nela."""
+
+    order: list[int]
+
+    def _piece_count(self) -> int:
+        raise NotImplementedError
+
+    def _reorder(self) -> None:
+        raise NotImplementedError
+
+    def can_move(self, i: int, j: int) -> bool:
+        n = len(self.order)
+        return i != j and 0 <= i < n and 0 <= j < n
+
+    def set_order(self, order: list[int] | None) -> None:
+        if order and sorted(order) == list(range(self._piece_count())):
+            self.order = list(order)
+            self._reorder()
+
+    def move_zone(self, i: int, j: int) -> list[int]:
+        """Troca duas saídas de lugar e devolve a ordem nova."""
+        if self.can_move(i, j):
+            order = list(self.order)
+            order[i], order[j] = order[j], order[i]
+            self.order = order
+            self._reorder()
+        return list(self.order)
+
+
 class Device(ABC):
     kind: str = "device"
     # True: o aparelho grava a luz na memória a cada envio (não aguenta efeito ao vivo); o motor manda só
@@ -78,6 +108,16 @@ class Device(ABC):
         direction: int = 1,
     ) -> None:
         raise NotImplementedError(f"{self.name} não suporta efeitos de hardware")
+
+    # -- luz guardada no próprio aparelho (o que acende ao ligar o PC, antes do Syntra abrir) --
+    def memory_effects(self) -> list[HardwareEffect]:
+        """Efeitos que o aparelho consegue guardar na memória dele (vazio: não guarda, ou não se sabe como)."""
+        return []
+
+    def store_memory(self, effect_id: str, colors: list[RGB], speed: int = 2, direction: int = 1, brightness: float = 1.0,
+                     zone_colors: dict[int, RGB] | None = None) -> None:
+        """Grava uma vez. ``zone_colors``: cor própria de algumas saídas (só vale nos modos com cor por LED)."""
+        raise NotImplementedError(f"{self.name} não guarda a luz na memória")
 
     @property
     def type_name(self) -> str:

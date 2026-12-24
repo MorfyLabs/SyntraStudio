@@ -120,11 +120,13 @@ def native_preview(effect_id: int, zone: Zone, t: float, palette: list[RGB] | No
         level = 0.5 - 0.5 * math.cos(a * 1.4)
         base = pal[int(a * 1.4 / (2 * math.pi)) % 7] if multi else active
         cells = [base.scaled(level)] * n
-    elif effect_id == 4:  # Piscante
-        for i in lay.cells:
-            turn = a * 0.55 + _hash(i, 3)
-            if turn % 1.0 < 0.5:
-                cells[i] = pick(i, int(turn))
+    elif effect_id == 4 and lay.cells:  # Piscante: a fileira inteira da tecla apertada acende
+        for b, cell, age in _presses(lay, a, 1.5, 2):
+            fade = 1.0 - age / 1.5
+            if fade > 0:
+                for i in lay.cells:
+                    if abs(ys[i] - ys[cell]) * lay.height < 0.5:
+                        cells[i] = pick(b, 3).scaled(fade)
     elif effect_id == 5:  # Pingos de chuva: uma gota por coluna, descendo com o rastro em cima
         for i in lay.cells:
             col = lay.col[i]
@@ -139,21 +141,24 @@ def native_preview(effect_id: int, zone: Zone, t: float, palette: list[RGB] | No
                 cells[i] = _smooth(pal, ang / (2 * math.pi) - a * 0.08)
             else:
                 cells[i] = active.scaled(0.1 + 0.9 * (0.5 + 0.5 * math.cos(ang - a * 0.9)) ** 2)
-    elif effect_id == 7:  # Ondas brilhantes
-        for i in range(n):
-            wave = 0.5 + 0.5 * math.sin(2 * math.pi * (xs[i] * 0.9 + ys[i] * 0.5 - a * 0.12))
-            cells[i] = tint(a * 0.03 + xs[i] * 0.2).scaled(0.08 + 0.92 * wave ** 2)
+    elif effect_id == 7 and lay.cells:  # Ondas brilhantes: uma onda sai da tecla apertada e varre o teclado
+        for _b, cell, age in _presses(lay, a, 0.6, 4):
+            for i in lay.cells:
+                dist = math.hypot((xs[i] - xs[cell]) * lay.width, (ys[i] - ys[cell]) * lay.height)
+                fade = max(0.0, 1.0 - abs(dist - age * 9.0) / 2.0)
+                if fade:
+                    cells[i] = pick(i, _b).scaled(fade)
     elif effect_id == 8:  # Estrelas cintilantes
         for i in lay.cells:
             turn = a * 0.5 / (1.6 + 2.4 * _hash(i, 6)) * 2 + _hash(i, 7)
             fade = max(0.0, 1.0 - (turn % 1.0) / 0.2)
             if fade:
                 cells[i] = pick(i, int(turn)).scaled(fade)
-    elif effect_id == 9:  # Sombra oculta: tudo aceso, com uma sombra que passa
-        sweep = (a * 0.2) % 1.4 - 0.2
-        for i in range(n):
-            shadow = max(0.0, 1.0 - abs(xs[i] - sweep) / 0.22)
-            cells[i] = (_smooth(pal, xs[i]) if multi else active).scaled(1.0 - 0.9 * shadow)
+    elif effect_id == 9 and lay.cells:  # Sombra oculta: tudo aceso; a tecla apertada apaga e reacende devagar
+        for i in lay.cells:
+            cells[i] = pick(i, 12)
+        for _b, cell, age in _presses(lay, a, 2.0, 8):
+            cells[cell] = pick(cell, 12).scaled(min(1.0, age / 4.0))
     elif effect_id == 10:  # Cobra retrô
         total = max(1, len(lay.snake))
         head = (a * 8) % total
@@ -197,6 +202,12 @@ def native_preview(effect_id: int, zone: Zone, t: float, palette: list[RGB] | No
     return cells
 
 
+def _presses(lay: _Layout, a: float, rate: float, keep: int):
+    """Teclas apertadas de mentira, para os efeitos que só reagem ao toque: (número, célula, idade)."""
+    for b in range(int(a * rate) - keep + 1, int(a * rate) + 1):
+        yield b, lay.cells[int(_hash(b, 8) * len(lay.cells)) % len(lay.cells)], a - b / rate
+
+
 def _rainbow(effect_id: int, lay: _Layout, a: float) -> list[RGB]:
     """Arco-íris, moinho, cachoeira e florescer: os efeitos que o fabricante não deixa escolher a cor."""
     out = []
@@ -204,8 +215,8 @@ def _rainbow(effect_id: int, lay: _Layout, a: float) -> list[RGB]:
         x, y = lay.x[i], lay.y[i]
         dx, dy = (x - 0.5) * lay.width, (y - 0.5) * lay.height
         ang, rad = math.atan2(dy, dx), math.hypot(dx, dy)
-        if effect_id == 3:  # Arco-íris
-            out.append(RGB.from_hsv(x - a * 0.12))
+        if effect_id == 3:  # Ciclo de cores: o teclado inteiro junto
+            out.append(RGB.from_hsv(a * 0.08))
         elif effect_id == 15:  # Moinho girando
             blade = max(0.0, math.cos(2 * (ang - a * 0.7))) ** 1.2
             out.append(RGB.from_hsv(ang / (2 * math.pi)).scaled(0.1 + 0.9 * blade))

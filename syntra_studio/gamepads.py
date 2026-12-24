@@ -20,7 +20,10 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import gamepad as gp
-from . import hotplug
+from . import hotplug, pad_learn
+from .gamesir_link import GamesirLink
+from .pad_vibe import VibeMixer
+from .trigger_rumble import TriggerRumble
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +177,13 @@ class GamepadService:
         self._pads: dict[str, Pad] = {}
         self._readers: dict[str, _HidReader] = {}
         self._xslots: dict[int, str] = {}
+        self._battery_raw: dict[int, tuple[int, int]] = {}
+        self._mixers: dict[str, VibeMixer] = {}
+        self._vibe_sent: dict[str, tuple[int, int, int, int]] = {}
+        self._triggers = TriggerRumble()
+        self._trigger_primed = False
+        self.gamesir = GamesirLink()               # ligado só com a página do controle aberta
+        self._vibe_retry: dict[str, float] = {}
         self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
         self._lights: dict[str, object] = {}
@@ -213,6 +223,8 @@ class GamepadService:
         if self._thread is not None:
             self._thread.join(timeout=1.5)
             self._thread = None
+        self._stop_vibration()
+        self.gamesir.stop()
         if self.vpads is not None:
             try:
                 self.vpads.close()
@@ -242,6 +254,11 @@ class GamepadService:
                        ". Sem o HidHide, o jogo também vê o controle real (instale em Ajustes)."))
         err = self.vpads.error if self.vpads is not None else ""
         return f"Controle virtual indisponível: {err}" if err else "Ligando o controle virtual…"
+
+    def xinput_battery_note(self) -> str:
+        """O que o XInput respondeu sobre a bateria, sem interpretação (para o diagnóstico)."""
+        got = "; ".join(f"slot {slot}: tipo {t}, nível {n}" for slot, (t, n) in sorted(self._battery_raw.items()))
+        return f"XInput bateria: {got or 'sem resposta'}"
 
     def _feed_virtual(self, pad: Pad) -> None:
         cfg = self.drift_cfg(pad.id)
@@ -484,13 +501,83 @@ class GamepadService:
                 if bat is not None:
                     btype, level = bat
                     pad.connection = "USB" if btype == 1 else "Sem fio"
-                    s.battery = None if btype == 1 else gp.XINPUT_BATTERY.get(level)
+                    s.battery = gp.xinput_battery(btype, level)
                     s.charging = btype == 1
+                    if self._battery_raw.get(slot) != bat:
+                        self._battery_raw[slot] = bat
+                        log.info("controle no slot %d: bateria tipo %d, nível %d", slot, btype, level)
             else:
                 s.battery, s.charging = pad.state.battery, pad.state.charging
             pad.state = s
+            self._gamesir(pad, pad.state)
             pad.updated = time.monotonic()
             self._feed_virtual(pad)
+            self._vibe(pad, slot)
+
+    @staticmethod
+    def is_gamesir(pad) -> bool:
+        return getattr(pad, "vid", 0) == 0x3537 or "gamesir" in pad.name.lower()
+
+    def _gamesir(self, pad: Pad, state) -> None:
+        """Junta à leitura do XInput o que só o canal da GameSir traz (pás, M, Share, bateria em %)."""
+        if not self.is_gamesir(pad):
+            return
+        now = time.monotonic()
+        down = self.gamesir.signals(now)
+        if down:                                     # botões que a pessoa ensinou (o canal próprio pode estar mudo)
+            state.buttons |= pad_learn.pressed(pad_learn.with_paddles(self.cfg_for(pad.id).get("extras")), down)
+        found = self.gamesir.current(now)
+        if found is None:
+            return
+        state.buttons |= found.buttons
+        if found.battery is not None:
+            state.battery, state.charging = found.battery, found.charging
+
+    def _vibe(self, pad: Pad, slot: int) -> None:
+        """Vibração marcada na página (LT/RT e efeitos por botão). Só escreve quando o valor muda."""
+        cfg = self.cfg_for(pad.id).get("vibe") or {}
+        sent = self._vibe_sent.get(pad.id, (0, 0, 0, 0))
+        if not cfg and not any(sent):
+            return
+        mixer = self._mixers.get(pad.id)
+        if mixer is None:
+            mixer = self._mixers[pad.id] = VibeMixer(self.PATTERNS)
+        now = time.monotonic()
+        values = mixer.mix(cfg, pad.state.buttons, pad.state.lt, pad.state.rt, now)
+        if cfg.get("triggers") and not self._trigger_primed:
+            self._trigger_primed = True
+            self._triggers.gamepads()                # a lista do Windows só enche depois do primeiro pedido
+        key = tuple(round(v * 100) for v in values)
+        if key[0] or key[1]:
+            self._vib[pad.id] = (values[0], values[1], now + .15)
+        retry = self._vibe_retry.get(pad.id)
+        if key == sent and (retry is None or now < retry):
+            return
+        self._vibe_sent[pad.id] = key
+        self._vibe_retry.pop(pad.id, None)
+        left, right, lt, rt = values
+        if key[:2] != sent[:2]:
+            self.xinput.vibrate(slot, left, right)   # os lados sempre pelo XInput, que é o caminho conhecido
+        if key[2] or key[3] or sent[2] or sent[3]:
+            try:
+                done = self._triggers.set(left, right, lt, rt)
+            except (OSError, ValueError):
+                log.exception("vibração dos gatilhos")
+                done = 0
+            if not done and (key[2] or key[3]):
+                self._vibe_retry[pad.id] = now + .5
+
+    def _stop_vibration(self) -> None:
+        """Nenhum motor fica ligado quando o app fecha."""
+        for slot, pad_id in list(self._xslots.items()):
+            sent = self._vibe_sent.pop(pad_id, (0, 0, 0, 0))
+            if any(sent) and self.xinput is not None:
+                self.xinput.vibrate(slot, 0, 0)
+                if sent[2] or sent[3]:
+                    try:
+                        self._triggers.set(0.0, 0.0, 0.0, 0.0)
+                    except (OSError, ValueError):
+                        log.exception("vibração dos gatilhos")
 
     def _lost(self, pad_id: str) -> None:
         with self._lock:
@@ -499,6 +586,8 @@ class GamepadService:
             for slot, pid in list(self._xslots.items()):
                 if pid == pad_id:
                     del self._xslots[slot]
+            self._vibe_sent.pop(pad_id, None)
+            self._mixers.pop(pad_id, None)
             if pad is not None:
                 self.version += 1
                 log.info("controle desconectado: %s", pad.name)

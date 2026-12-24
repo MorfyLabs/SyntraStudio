@@ -7,29 +7,36 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import logging
 import threading
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget,
+from PySide6.QtWidgets import (QBoxLayout, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget,
                                QMessageBox, QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 from . import dialogs
 from .. import config, mouse_hid, mouse_mem, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
+from .mouse_card import MouseCard, m686
 from .pages import section
-from .widgets import pick_color, state_pill, ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
+from .battery import BatteryGauge
+from .widgets import pick_color, ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
 
-NOTE = ("O Syntra grava no mouse só o <b>DPI</b> (valor, cor e quantos estágios ficam ligados), e só quando você aperta "
-        "<b>Gravar no mouse</b>. Luz, botões, polling e macros ficam como rascunho até eu confirmar onde cada um fica na memória. "
-        "Primeiro aperte <b>Ler do mouse</b>: o DPI da tela passa a ser o que o mouse guarda hoje. Vale para o que está ativo no mouse "
-        "(onde ficam os 5 perfis ainda não foi confirmado).")
+BUTTON_NAMES = ("Esquerdo", "Direito", "Roda (clique)", "Lateral 1", "Lateral 2", "Lateral 3", "DPI +", "DPI −")
+NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> leva DPI, luz, luz do DPI, polling e botões. "
+        "Macros e logo ficam guardados aqui como rascunho.")
 
-NOT_READ = "Só o DPI é gravado no mouse (leia o mouse antes)"
+
+log = logging.getLogger(__name__)
+
+NOT_READ = "Leia o mouse antes de gravar DPI, luz e botões"
 
 
 class _DiagBridge(QObject):
     done = Signal(str)
+    event = Signal(bytes)
+    status = Signal(object)
 
 
 def _slider(lo: int, hi: int, val: int, step: int = 1) -> QSlider:
@@ -43,8 +50,8 @@ def _slider(lo: int, hi: int, val: int, step: int = 1) -> QSlider:
 
 
 class MousePanel(QWidget):
-    def __init__(self, win, dev_id: str, photo: QWidget | None = None, extra: list = ()) -> None:
-        """``photo``: a foto do cartão da esquerda. ``extra``: abas a mais, (chave, nome, ícone, conteúdo)."""
+    def __init__(self, win, dev_id: str, extra: list = ()) -> None:
+        """``extra``: abas a mais, (chave, nome, ícone, conteúdo)."""
         super().__init__()
         self.setObjectName("clear")
         self.win, self.dev_id = win, dev_id
@@ -52,8 +59,21 @@ class MousePanel(QWidget):
         self._busy = True
         self._diag = _DiagBridge()
         self._diag.done.connect(self._diag_done)
+        self._diag.event.connect(self._mouse_event)
+        self._diag.status.connect(self._status_done)
+        self._status_busy = False
+        self._live_stage: int | None = None
+        self._events = 0                         # avisos de DPI recebidos (leitura começada antes de um aviso é velha)
+        self._asked_at = 0
+        self._look: tuple | None = None          # cores e efeito da luz do DPI como o mouse guarda (só o desenho usa)
+        self._read_active: int | None = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setInterval(2500)
+        self._status_timer.timeout.connect(self._poll_status)
+        self._listening: threading.Event | None = None
         self._diag_busy = False
         self._base_img: bytes | None = None      # última memória lida e conferida do mouse
+        self._combo_blocks: dict = {}
         self._base_profile = 0                   # perfil do rascunho que recebeu a leitura (só ele pode gravar)
         self._backup_img: bytes | None = None    # a primeira leitura da sessão: o que o mouse tinha antes de tudo
         self._result = None                      # resultado do trabalho em segundo plano (lido na thread da janela)
@@ -62,25 +82,30 @@ class MousePanel(QWidget):
         self._timer.setSingleShot(True)
         self._timer.setInterval(400)
         self._timer.timeout.connect(self._flush)
-        col = QVBoxLayout(self)
-        col.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+        self._outer = QBoxLayout(QBoxLayout.LeftToRight)
+        self._outer.setSpacing(16)
+        side = QVBoxLayout()
+        side.setSpacing(16)
+        side.addWidget(self._build_shot())
+        side.addStretch(1)
+        self._outer.addLayout(side)
+        col = QVBoxLayout()
         col.setSpacing(16)
-        memory = self._build_profile()
+        self._outer.addLayout(col, 1)
+        col.addWidget(self._build_profile())
         self.tabs = SegmentedTabs([("light", "Luz", "sparkles"), ("dpi", "DPI", "pulse"), ("buttons", "Botões", "mouse"),
                                    ("macros", "Macros", "play")] + [e[:3] for e in extra]
                                   + [("more", "Avançado", "settings")], "light")
         self.tabs.changed.connect(self.show_tab)
-        col.addWidget(self.tabs, 0, Qt.AlignLeft)
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        body.addWidget(self._build_side(photo), 0, Qt.AlignTop)
-        pages = QVBoxLayout()
-        body.addLayout(pages, 1)
-        col.addLayout(body)
+        root.addWidget(self.tabs, 0, Qt.AlignLeft)
+        root.addLayout(self._outer)
         self.tab_pages: dict[str, QWidget] = {}
         for key, builders in (("light", (self._build_light,)), ("dpi", (self._build_dpi,)),
                               ("buttons", (self._build_buttons,)), ("macros", (self._build_macros,)),
-                              ("more", (lambda: memory, self._build_polling, self._build_files)),
+                              ("more", (self._build_polling, self._build_files, self._build_diag)),
                               *((key, (lambda w=widget: w,)) for key, _t, _i, widget in extra)):
             page = QWidget()
             page.setObjectName("clear")
@@ -89,12 +114,21 @@ class MousePanel(QWidget):
             pl.setSpacing(16)
             for build in builders:
                 pl.addWidget(build())
-            pages.addWidget(page)
+            pl.addStretch(1)
+            col.addWidget(page)
             self.tab_pages[key] = page
-        pages.addStretch(1)
+        col.addStretch(1)
         self._busy = False
         self.show_tab("light")
         self._load()
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        side_by_side = ev.size().width() >= 860
+        for box in self._side_boxes:
+            box.setMinimumWidth(400 if side_by_side else 0)
+            box.setMaximumWidth(400 if side_by_side else 16777215)
+        self._outer.setDirection(QBoxLayout.LeftToRight if side_by_side else QBoxLayout.TopToBottom)
+        super().resizeEvent(ev)
 
     def show_tab(self, key: str) -> None:
         self.tabs.set_value(key)
@@ -121,7 +155,97 @@ class MousePanel(QWidget):
         self._timer.stop()
         self._flush()
 
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        self._status_timer.start()
+        watch = getattr(self.win, "battery_watch", None)
+        known = watch.level("mouse") if watch is not None else None
+        if known is not None and self.battery.level is None:
+            self.set_battery(*known)                  # o que já foi lido em segundo plano
+        self._poll_status()
+        if self._listening is None:
+            stop = self._listening = threading.Event()
+
+            def heard(payload: bytes) -> None:
+                try:
+                    self._diag.event.emit(payload)
+                except RuntimeError:   # a janela foi destruída no meio
+                    stop.set()
+
+            threading.Thread(target=mouse_hid.listen, args=(stop, heard), name="mouse-events", daemon=True).start()
+
+    def _poll_status(self) -> None:
+        """Bateria e DPI em uso (só leitura), enquanto a página está aberta e nada mais fala com o mouse."""
+        if self._status_busy or self._diag_busy:
+            return
+        self._status_busy = True
+
+        self._asked_at, need_look = self._events, self._look is None
+
+        def work() -> None:
+            try:
+                found = mouse_hid.read_status()
+                if need_look and found[2] is not None:
+                    found = (*found, mouse_hid.read_dpi_look())
+                self._diag.status.emit(found)
+            except RuntimeError:   # a janela foi destruída no meio
+                pass
+            except OSError as e:
+                log.info("estado do mouse: %s", e)
+                self._diag.status.emit((None, None, None))
+
+        threading.Thread(target=work, name="mouse-status", daemon=True).start()
+
+    def _status_done(self, found) -> None:
+        self._status_busy = False
+        level, charging, active = found[:3]
+        if len(found) > 3 and found[3] is not None and self._look is None:
+            self._look = found[3]
+            self._shot_light()               # a rodinha pode animar mesmo com o resto da tela parado
+        if self._asked_at != self._events:   # o mouse avisou outro estágio depois que esta leitura começou
+            active = self._live_stage
+        if level is not None:
+            self.set_battery(level, bool(charging))
+            watch = getattr(self.win, "battery_watch", None)
+            if watch is not None:
+                watch.feed("mouse", level, bool(charging))
+        before = self._live_stage
+        if active is not None and before is not None and active != before:   # reserva caso o mouse não avise
+            self.card.shot.flash("DPI +" if active > before else "DPI −")
+        self.set_live_dpi(active)
+
+    def set_live_dpi(self, active: int | None) -> None:
+        """Mostra o estágio que o mouse está usando agora (só a tela; o rascunho não muda)."""
+        if active is not None:               # uma leitura que falha não muda a cor da rodinha
+            self._live_stage = active
+            self.card.shot.update()
+        else:
+            self.live_dpi.setText("DPI em uso: sem leitura")
+            return
+        stage = self.prof.dpi[active]
+        self.live_dpi.setText(f"<span style='color:{stage.color}'>●</span> DPI em uso: <b>estágio {active + 1}</b> · "
+                              f"{stage.value}")
+
+    def _mouse_event(self, payload: bytes) -> None:
+        """Aviso do mouse. Bit 0 do byte 5 = o botão de DPI mudou o estágio (byte 6); formato da família CompX."""
+        self.diag_out.appendPlainText("aviso do mouse: " + payload.hex(" "))
+        if len(payload) > 6 and payload[5] & 0x01 and payload[6] & 0x0F < len(self.prof.dpi):
+            stage = payload[6] & 0x0F
+            before, self._live_stage = self._live_stage, stage
+            self._events += 1
+            if before is not None and before != stage:
+                self.card.shot.flash("DPI +" if stage > before else "DPI −")
+            else:
+                for name in ("DPI +", "DPI −"):
+                    self.card.shot.flash(name)
+            self.set_live_dpi(stage)
+        self._poll_status()
+
     def hideEvent(self, ev) -> None:  # noqa: N802
+        self._status_timer.stop()
+        if self._listening is not None:
+            self._listening.set()
+            self._listening = None
         if self._timer.isActive():   # a edição não se perde ao sair da página nem ao minimizar/fechar a janela
             self.flush()
         super().hideEvent(ev)
@@ -158,52 +282,86 @@ class MousePanel(QWidget):
         self._busy = False
         self._refresh_sync()
 
-    def _build_side(self, photo: QWidget | None) -> QWidget:
-        """Cartão da esquerda: a foto, a bateria e o perfil que está sendo editado."""
-        card, cl = section()
-        card.setFixedWidth(270)
-        if photo is not None:
-            cl.addWidget(photo, 0, Qt.AlignHCenter)
-        cl.addWidget(self.battery)
-        cl.addWidget(self.battery_btn, 0, Qt.AlignLeft)
-        cl.addWidget(label("Perfil em edição", "field"))
-        cl.addWidget(self.profile_chips)
-        return card
+    # -- desenho e memória --------------------------------------------------------------------------------------
+    def _build_shot(self) -> QWidget:
+        box, bl = section("Redragon M686")
+        self._side_boxes = [box]
+        self.card = MouseCard(m686(), height=228)
+        bl.addWidget(self.card)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(label("Chave embaixo do mouse", "field"))
+        self.eco = ChipGroup([("on", "ON"), ("eco", "ECO")])
+        self.eco.set_value("eco" if self.win.prefs.devices.get(self.dev_id, {}).get("eco") else "on")
+        self.eco.setToolTip("Marque à mão: o Syntra ainda não lê a posição da chave. Em ECO só a rodinha fica acesa.")
+        self.eco.changed.connect(self._eco)
+        row.addWidget(self.eco, 1)
+        bl.addLayout(row)
+        return box
 
-    # -- perfil ------------------------------------------------------------------------------------------------
+    def _eco(self, key: str) -> None:
+        self.eco.set_value(key)
+        self.win.prefs.set_device(self.dev_id, eco=key == "eco")
+        self.win.prefs.save()
+        self._shot_light()
+
     def _build_profile(self) -> QWidget:
-        box, bl = section("Memória do mouse", icon="mouse")
-        self.state_pill = state_pill(NOT_READ)
+        """Memória do mouse num painel pequeno, em cima do conteúdo da aba."""
+        box, bl = section("")
+        bl.setContentsMargins(16, 12, 16, 14)
+        bl.setSpacing(8)
+        head = FlowLayout(spacing=10)
+        head.addWidget(label("Memória do mouse", "field"))
+        self.state_pill = label(NOT_READ, "syncPill")
+        self.state_pill.setProperty("tone", "warn")
         self.state_pill.setAccessibleName("Estado da gravação no mouse")
-        bl.addWidget(label(NOTE, "small", wrap=True))
-        row = FlowLayout(spacing=8)
+        self.state_pill.setToolTip(NOTE)
+        head.addWidget(self.state_pill)
+        bl.addLayout(head)
+        main = FlowLayout(spacing=8)
+        self.diag_read = button("Ler do mouse", "quiet", tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
+        self.diag_read.clicked.connect(self._diag_read)
         self.write_btn = button("Gravar no mouse", "primary")
         self.write_btn.setEnabled(False)
-        self.write_btn.setToolTip("Grava só o DPI. Pede confirmação, grava bloco a bloco e relê o mouse para conferir.")
+        self.write_btn.setToolTip("Grava DPI, luz e polling. Pede confirmação, grava bloco a bloco e relê o mouse para conferir.")
         self.write_btn.clicked.connect(self._write)
-        self.restore_btn = button("Restaurar o que estava no mouse", "quiet",
-                                  tip="Devolve o DPI ao que o mouse tinha na primeira leitura desta sessão.")
+        self.restore_btn = button("Restaurar", "quiet",
+                                  tip="Devolve o mouse ao que ele tinha na primeira leitura desta sessão.")
         self.restore_btn.setEnabled(False)
         self.restore_btn.clicked.connect(self._restore_mouse)
-        self.battery = label(mm.battery_text(None), "small", wrap=True)
-        self.battery.setAccessibleName("Bateria do mouse")
+        for b in (self.diag_read, self.write_btn, self.restore_btn):
+            main.addWidget(b)
+        bl.addLayout(main)
+        status = QHBoxLayout()
+        status.setSpacing(14)
+        self.live_dpi = label("DPI em uso: sem leitura")
+        self.live_dpi.setTextFormat(Qt.RichText)
+        self.battery = BatteryGauge(self.win)
+        status.addWidget(self.live_dpi, 1)
+        bl.addLayout(status)
+        bl.addWidget(self.battery)
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
-        self.battery_btn = button("Ler bateria", "quiet", tip="Pergunta só o nível da bateria (comando de leitura, como o software do fabricante).")
-        self.battery_btn.clicked.connect(self._battery_read)
-        self.diag_read = button("Ler do mouse", tip="Envia ao mouse só comandos de LEITURA (como o software do fabricante faz ao abrir).")
+        bl.addWidget(self.profile_chips)
+        bl.addWidget(label("Aperte Ler do mouse antes de gravar. Vão: DPI, luz, polling e botões. Macros ficam como rascunho.", "small", wrap=True))
+        self.read_note = label("", "small", wrap=True)
+        self.read_note.setVisible(False)
+        bl.addWidget(self.read_note)
+        return box
+
+    def _build_diag(self) -> QWidget:
+        box, bl = section("Diagnóstico", "Só leitura: o que o mouse e o Windows respondem.")
+        row = FlowLayout(spacing=8)
         self.diag_list = button("Listar interfaces HID", "quiet", tip="Só lê o que o Windows enumera; não envia nada.")
         self.diag_copy = button("Copiar resultado", "quiet")
-        self.diag_read.clicked.connect(self._diag_read)
         self.diag_list.clicked.connect(self._diag_list)
         self.diag_copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.diag_out.toPlainText()))
-        for b in (self.restore_btn, self.diag_list, self.diag_copy):
-            row.addWidget(b)
+        row.addWidget(self.diag_list)
+        row.addWidget(self.diag_copy)
         bl.addLayout(row)
         self.diag_out = QPlainTextEdit()
         self.diag_out.setReadOnly(True)
         self.diag_out.setMinimumHeight(140)
-        self.diag_out.setVisible(False)
         self.diag_out.setPlaceholderText("O resultado aparece aqui. Cole no chat para eu conferir.")
         bl.addWidget(self.diag_out)
         return box
@@ -259,7 +417,7 @@ class MousePanel(QWidget):
 
     # -- luz ---------------------------------------------------------------------------------------------------
     def _build_light(self) -> QWidget:
-        box, bl = section("Luz", "Efeito nativo do mouse, brilho, velocidade e cor à sua escolha.", icon="sparkles")
+        box, bl = section("Luz", "Efeito, brilho, velocidade e cor vão para o mouse pelo botão Gravar (Neon e logo ainda não).", icon="sparkles")
         self.effects = EffectTiles([("m:" + k, t) for k, t in mm.LED_EFFECTS], columns=3)
         self.effects.changed.connect(self._effect)
         bl.addWidget(self.effects)
@@ -326,6 +484,7 @@ class MousePanel(QWidget):
     def _logo(self, key: str) -> None:
         self.prof.light.logo_effect = key
         self.logo.set_value(key)
+        self._shot_light()
         self._changed()
 
     def _set_color(self, color: str, store: bool = True) -> None:
@@ -351,11 +510,31 @@ class MousePanel(QWidget):
 
     def _preview(self) -> None:
         self.preview.set_colors(mm.preview_colors(self.prof.light))
+        self._shot_light()
+
+    def _shot_light(self) -> None:
+        """Acende a foto como a tela está configurada: faixas = efeito, símbolo = logo, rodinha = cor do DPI em uso."""
+        eco = bool(self.win.prefs.devices.get(self.dev_id, {}).get("eco"))
+
+        def at(t: float) -> dict:
+            p, li = self.prof, self.prof.light
+            i = p.dpi_active if self._live_stage is None else self._live_stage
+            colors, mode = self._look or ([None] * len(p.dpi), None)      # o que o mouse guarda vale mais que a tela
+            wheel = mm.live_colors(mode or p.dpi_effect, colors[i] or p.dpi[i].color, 100, p.dpi_effect_speed, t, 2)
+            if eco:
+                return {"wheel": wheel}
+            return {"wheel": wheel,"strips": mm.live_colors(li.effect, li.color, li.brightness, li.speed, t),
+                    "logo": mm.live_colors(li.logo_effect, li.color, li.brightness, li.speed, t, 2)}
+
+        p = self.prof
+        wheel = (self._look[1] if self._look else None) or p.dpi_effect
+        moving = (wheel,) if eco else (p.light.effect, p.light.logo_effect, wheel)
+        self.card.shot.set_light(at, any(e in mm.ANIMATED for e in moving))
 
     # -- DPI ---------------------------------------------------------------------------------------------------
     def _build_dpi(self) -> QWidget:
         box, bl = section("DPI", "Cinco estágios, cada um com a sua cor; os desligados são pulados ao trocar de DPI. Valor, cor e quais estágios "
-                          "ficam ligados vão para o mouse; o estágio ao ligar e o efeito da luz do DPI ficam só como rascunho.",
+                          "ficam ligados e o DPI em uso vão para o mouse; o efeito da luz do DPI também (a velocidade dela não).",
                           icon="pulse")
         self.dpi_rows: list[dict] = []
         for i in range(mm.DPI_STAGE_COUNT):
@@ -375,7 +554,7 @@ class MousePanel(QWidget):
             line.addWidget(val)
             bl.addLayout(line)
             self.dpi_rows.append({"on": on, "sw": sw, "sl": sl, "val": val})
-        bl.addWidget(label("Estágio ao ligar", "field"))
+        bl.addWidget(label("DPI em uso (escolha e grave no mouse)", "field"))
         self.dpi_active = ChipGroup([(str(i), f"{i + 1}") for i in range(mm.DPI_STAGE_COUNT)])
         self.dpi_active.changed.connect(self._dpi_active)
         bl.addWidget(self.dpi_active)
@@ -420,6 +599,7 @@ class MousePanel(QWidget):
         self.prof.dpi[i].color = color
         self.dpi_rows[i]["sw"].color = color
         self.dpi_rows[i]["sw"].update()
+        self.card.shot.update()
         self._changed()
 
     def _dpi_active(self, key: str) -> None:
@@ -429,11 +609,13 @@ class MousePanel(QWidget):
             return
         self.prof.dpi_active = i
         self.dpi_active.set_value(key)
+        self.card.shot.update()
         self._changed()
 
     def _dpi_effect(self, key: str) -> None:
         self.prof.dpi_effect = key
         self.dpi_effect.set_value(key)
+        self._shot_light()
         self._changed()
 
     def _dpi_speed(self, v: int) -> None:
@@ -442,14 +624,14 @@ class MousePanel(QWidget):
 
     # -- botões ------------------------------------------------------------------------------------------------
     def _build_buttons(self) -> QWidget:
-        box, bl = section("Botões", "Função de cada botão (1 a 8, na ordem do software do fabricante).", icon="mouse")
+        box, bl = section("Botões", "Função de cada botão. Leia o mouse para ver o que cada um faz hoje.", icon="mouse")
         self.button_rows: list[dict] = []
         for i in range(mm.BUTTON_COUNT):
             line = QHBoxLayout()
-            line.addWidget(label(f"Botão {i + 1}", "field"))
+            line.addWidget(label(BUTTON_NAMES[i], "field"))
             act = QComboBox()
             for k, t in mm.BUTTON_ACTIONS:
-                act.addItem(t, k)
+                act.addItem(t if k == "keep" or k in mouse_mem.BUTTON_CODES else f"{t} (ainda não grava)", k)
             mac = QComboBox()
             mac.setVisible(False)
             act.currentIndexChanged.connect(lambda _=0, i=i: self._button(i))
@@ -457,10 +639,12 @@ class MousePanel(QWidget):
             line.addWidget(act, 1)
             line.addWidget(mac, 1)
             bl.addLayout(line)
-            self.button_rows.append({"act": act, "mac": mac})
-        bl.addWidget(label("Combinação de teclas e multimídia chegam junto com o envio ao mouse. "
-                           "A atribuição inicial dos botões 2 a 8 é uma suposição pela posição, não foi lida do mouse.",
-                           "small", wrap=True))
+            now = label("", "small")
+            now.setVisible(False)
+            bl.addWidget(now)
+            self.button_rows.append({"act": act, "mac": mac, "now": now})
+        bl.addWidget(label("Vai para o mouse pelo botão Gravar no mouse. Combinação de teclas, multimídia e macro ainda "
+                           "não são criados pelo Syntra: o botão que já tem um deles fica como está.", "small", wrap=True))
         return box
 
     def _button(self, i: int) -> None:
@@ -496,9 +680,9 @@ class MousePanel(QWidget):
         bl.addWidget(self.polling)
         return box
 
-    def set_battery(self, level: int | None) -> None:
+    def set_battery(self, level: int | None, charging: bool = False) -> None:
         """Mostra a bateria (0-100) lida do mouse; ``None`` = sem leitura."""
-        self.battery.setText(mm.battery_text(level))
+        self.battery.set_level(level, charging)
 
     def _poll(self, key: str) -> None:
         self.prof.polling = int(key)
@@ -621,9 +805,7 @@ class MousePanel(QWidget):
         self._result = None
         self.diag_list.setEnabled(False)
         self.diag_read.setEnabled(False)
-        self.battery_btn.setEnabled(False)
         self._refresh_sync()
-        self.diag_out.setVisible(True)
         self.diag_out.setPlainText(text)
 
         def run() -> None:
@@ -645,17 +827,24 @@ class MousePanel(QWidget):
         self.diag_out.setPlainText(text)
         kind, res = self._result or (None, None)
         self._result = None
-        self.battery_btn.setEnabled(True)
-        if kind == "battery":
-            self.set_battery(res)
-        elif kind == "read":
+        if kind == "read":
             self.set_battery(res.battery)
-            self.diag_out.appendPlainText("\n" + self._after_read(res))
+            said = self._after_read(res)
+            self.diag_out.appendPlainText("\n" + said)
+            self._say(said)
         elif kind in ("write", "restore"):
             self._after_write(res)
+            self._say(res.message if res is not None else text)
             if kind == "restore" and res is not None and res.ok and res.after is not None:
                 self._adopt_dpi(res.after)
+        if kind is None and not text.startswith(("Nenhuma interface", "Coleç", "Par de")):
+            self._say(text if len(text) < 300 else "O resultado está em Avançado > Diagnóstico.")
         self._refresh_sync()
+
+    def _say(self, text: str) -> None:
+        """A resposta da última ação, no cartão que fica sempre à vista."""
+        self.read_note.setText(text)
+        self.read_note.setVisible(bool(text))
 
     # -- DPI: ler, adotar, gravar, conferir ----------------------------------------------------------------------
     def _dpi_stages(self) -> list[tuple[bool, int, str]]:
@@ -683,14 +872,20 @@ class MousePanel(QWidget):
             self._base_img = None
             return "A memória do mouse está num formato que o Syntra não reconhece: nada foi alterado e a gravação continua desligada."
         self._base_img = img
+        self._set_look(img)
         self._base_profile = self.draft.active
         self._fail = ""
-        msg = ["O DPI da tela passou a ser o que o mouse guarda."]
+        msg = ["O DPI da tela passou a ser o que o mouse guarda.", mouse_mem.light_text(img)]
         if self._backup_img is None:
             self._backup_img = img
             msg.append(self._save_backup(img))
+        self._combo_blocks = dict(dump.blocks)     # o conteúdo das combinações só vem na leitura (o Syntra nunca o escreve)
         self._adopt_dpi(img)
         return " ".join(msg)
+
+    def _set_look(self, img: bytes) -> None:
+        self._look = mouse_mem.dpi_look(img[0x2C:0x40], img[mouse_mem.LED_DPI_ADDR:mouse_mem.LED_DPI_ADDR + 2])
+        self._shot_light()
 
     def _adopt_dpi(self, img: bytes) -> None:
         stages = mouse_mem.adopt_dpi(img)
@@ -698,15 +893,46 @@ class MousePanel(QWidget):
             return
         for st, (on, dpi, color) in zip(self.prof.dpi, stages):
             st.enabled, st.value, st.color = on, dpi, color
+        active = mouse_mem.active_stage(img[mouse_mem.ACTIVE_ADDR:mouse_mem.ACTIVE_ADDR + 2])
+        if active is not None:
+            self.prof.dpi_active = active
+        self._read_active = active
+        found = mouse_mem.read_settings(img)
+        self._adopt_buttons(img)
+        self.prof.polling = found.get("polling", self.prof.polling)
+        self.prof.dpi_effect = found.get("dpi_effect", self.prof.dpi_effect)
+        for key in ("effect", "color", "speed", "brightness"):
+            if key in found:
+                setattr(self.prof.light, key, found[key])
         if not self.prof.dpi[self.prof.dpi_active].enabled:
             self.prof.dpi_active = self.prof.enabled_dpi()[0]
         self.flush()
         self._load()
 
+    def _adopt_buttons(self, img: bytes) -> None:
+        for i, b in enumerate(self.prof.buttons):
+            found = mouse_mem.button_at(img, i)
+            b.action, b.macro = ("keep" if found == "combo" else found), -1
+        self._show_combos(img, self._combo_blocks)
+
+    def _show_combos(self, img: bytes, blocks: dict) -> None:
+        for i, row in enumerate(getattr(self, "button_rows", [])):
+            text = ""
+            if mouse_mem.button_at(img, i) == "combo":
+                base = mouse_mem.combo_address(mouse_mem.BUTTON_SLOTS[i])
+                payload = b"".join(blocks.get(base + o) or b"" for o in (0, 10, 20))
+                text = "No mouse: " + (mouse_mem.combo_text(payload) or "combinação de teclas ou multimídia")
+            row["now"].setText(text)
+            row["now"].setVisible(bool(text))
+
     def _after_write(self, res) -> None:
         if res is None:
             return
         self._base_img = res.after            # sem releitura não dá para saber o que o mouse tem: pede nova leitura
+        if res.after is not None:
+            self._set_look(res.after)
+        else:
+            self._look = None
         if res.before is not None and self._backup_img is None:
             self._backup_img = res.before
             self._save_backup(res.before)
@@ -718,13 +944,19 @@ class MousePanel(QWidget):
         if self._base_img is not None and self._base_profile != self.draft.active:
             tone, text = "warn", "Leia o mouse com este perfil selecionado para poder gravar"
         elif self._base_img is not None:
-            ops, problem = mouse_mem.plan_dpi(self._base_img, self._dpi_stages())
+            ops, problem = self._plan(self._base_img, *self._wanted())
             if problem:
-                tone, text = "warn", f"Não dá para gravar o DPI: {problem}"
+                tone, text = "warn", f"Não dá para gravar: {problem}"
             elif ops:
-                tone, text, can = "info", f"{len(ops)} alteração(ões) de DPI para gravar", True
+                tone, text, can = "info", f"{len(ops)} alteração(ões) para gravar", True
             else:
-                tone, text = "ok", "Valores e cores do DPI sincronizados com o mouse"
+                tone, text = "ok", "Tudo igual ao que está no mouse"
+        left_out = [f"{BUTTON_NAMES[i]}: {dict(mm.BUTTON_ACTIONS)[b.action]}" for i, b in enumerate(self.prof.buttons)
+                    if b.action != "keep" and b.action not in mouse_mem.BUTTON_CODES]
+        if self.prof.light.effect == "neon":
+            left_out.append("luz Neon")
+        if left_out and self._base_img is not None:
+            text += " · ainda não vai para o mouse: " + ", ".join(left_out)
         if self._fail:
             tone, text = "error", "Falha: " + self._fail
         self.state_pill.setText(text)
@@ -745,11 +977,37 @@ class MousePanel(QWidget):
     def _write(self) -> None:
         self._ask_and_run(self.write_request())
 
+    def _wanted(self) -> tuple:
+        """O que a tela quer no mouse: estágios de DPI, o em uso, luz, luz do DPI e polling."""
+        p, light = self.prof, self.prof.light
+        # o estágio em uso só vai se a pessoa escolheu outro (ou o que o mouse usa vai ser desligado): o botão de DPI
+        # do próprio mouse muda esse valor a toda hora
+        base, active = self._base_img, p.dpi_active
+        if base is not None:
+            count = sum(1 for on, *_ in self._dpi_stages() if on)
+            current = mouse_mem.active_stage(base[mouse_mem.ACTIVE_ADDR:mouse_mem.ACTIVE_ADDR + 2])
+            if active == self._read_active and current is not None and current < count:
+                active = None
+        return (self._dpi_stages(), active, (light.effect, light.color, light.brightness, light.speed),
+                p.dpi_effect, p.polling, [b.action for b in p.buttons])
+
+    @staticmethod
+    def _plan(img: bytes, stages, active, light, dpi_effect, polling, buttons):
+        ops, problem = mouse_mem.plan_dpi(img, stages, active)
+        if problem:
+            return ops, problem
+        keys, problem = mouse_mem.plan_buttons(img, buttons)
+        if problem:
+            return [], problem
+        names = [mouse_mem.Op(o.addr, o.data, f"botão {BUTTON_NAMES[mouse_mem.BUTTON_SLOTS.index((o.addr - 0x60) // 4)]}")
+                 for o in keys]
+        return ops + mouse_mem.plan_settings(img, light, dpi_effect, polling) + names, None
+
     def write_request(self):
         if self._base_img is None or self._diag_busy or self._base_profile != self.draft.active:
             return None
-        base, stages = self._base_img, self._dpi_stages()
-        ops, problem = mouse_mem.plan_dpi(base, stages)
+        base, wanted = self._base_img, self._wanted()
+        ops, problem = self._plan(base, *wanted)
         if problem or not ops:
             return None
         ask = ("O Syntra vai gravar na memória do mouse:\n\n" + "\n".join("• " + o.label for o in ops)
@@ -759,14 +1017,19 @@ class MousePanel(QWidget):
         def plan(img: bytes):
             if not mouse_mem.same_blocks(img, base):   # só grava o que a pessoa viu e confirmou
                 return [], "o mouse mudou desde a leitura; leia de novo"
-            return mouse_mem.plan_dpi(img, stages)
+            return self._plan(img, *wanted)
 
         def work() -> str:
             res = mouse_hid.write_and_verify(plan)
             self._result = ("write", res)
-            return res.message
+            detail = ["gravado: " + o.label for o in res.done]
+            if res.after is not None:
+                detail += ["como o mouse ficou:", *mouse_mem.summary(res.after)]
+            return "\n".join([res.message, *detail])
 
-        return "Gravar DPI no mouse", ask, lambda: self._diag_start("Gravando…", work)
+        if self.prof.light.effect == "neon":
+            ask += "\n\nO efeito Neon ainda não sei gravar: a luz fica como está."
+        return "Gravar no mouse", ask, lambda: self._diag_start("Gravando…", work)
 
     def _restore_mouse(self) -> None:
         self._ask_and_run(self.restore_request())
@@ -778,7 +1041,7 @@ class MousePanel(QWidget):
         ops = mouse_mem.plan_restore(base, backup)
         if not ops:
             return None
-        ask = ("Devolver ao mouse o DPI que ele tinha na primeira leitura desta sessão?\n\n"
+        ask = ("Devolver ao mouse o que ele tinha na primeira leitura desta sessão?\n\n"
                + "\n".join("• " + o.label for o in ops))
 
         def work() -> str:
@@ -802,14 +1065,6 @@ class MousePanel(QWidget):
             return "\n".join(lines)
 
         self._diag_start("Listando…", work)
-
-    def _battery_read(self) -> None:
-        def work() -> str:
-            level, msg = mouse_hid.read_battery()
-            self._result = ("battery", level)
-            return f"Bateria: {level}%" if level is not None else msg
-
-        self._diag_start("Perguntando a bateria…", work)
 
     def _diag_read(self) -> None:
         self._ask_and_run(self.read_request())

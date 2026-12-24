@@ -143,18 +143,18 @@ def test_read_failure_is_shown_and_the_page_stays_usable(keyboard):
 
 def test_clicking_a_tile_picks_the_keyboards_own_mode_with_its_stored_values_and_saves_it(keyboard):
     qapp, win, kb, io = keyboard
-    io.config[0x38 + 2 * 3], io.config[0x38 + 2 * 3 + 1] = 4, (1 << 4) | 7     # Arco-íris: brilho máximo, vel. 1
+    io.config[0x38 + 2 * 11], io.config[0x38 + 2 * 11 + 1] = 4, (1 << 4) | 7     # Fluxo neon: brilho máximo, vel. 1
     win.ucal_sync.read(kb, "teste")
     assert _wait(qapp, lambda: win.ucal_sync.state(kb) == "synced")
     page = _open(qapp, win, kb)
     page.editor.chips.buttons["rainbow"].click()
     s = win.manager.settings(kb)
-    assert s.mode == "hw:native_3" and page.editor.hw.currentData() == "hw:native_3"
+    assert s.mode == "hw:native_11" and page.editor.hw.currentData() == "hw:native_11"
     assert page.editor.bright.value() == 100                                  # os valores guardados desse efeito
     assert page.ucal.state_pill.text() == "Alterações pendentes" and io.sent == []
     page.ucal.save_button.click()
     assert _wait(qapp, lambda: page.ucal.state_pill.text() == "Sincronizado")
-    assert io.config[0x0A] == 3 and io.sent == [0x04]
+    assert io.config[0x0A] == 11 and io.sent == [0x04]
     assert [k for k, t in page.editor.chips.buttons.items() if t.isChecked()] == ["rainbow"]
 
 

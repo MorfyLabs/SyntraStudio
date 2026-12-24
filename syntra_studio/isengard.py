@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import subprocess
 import sys
 import threading
 import time
@@ -34,7 +35,14 @@ REG_TEMPERATURE = 0x01
 CMD_KEEPALIVE = bytes((0x02, 0x01, 0x00))
 ACK_WRITE = 0x21
 KEEPALIVE_INTERVAL = 69.0
+# o keepalive público é "tela ligada" (02 01 00); a mesma referência define 02 00 01 como desligar, sem usar: não
+# verificado no display
+CMD_SCREEN_ON = CMD_KEEPALIVE
+CMD_SCREEN_OFF = bytes((0x02, 0x00, 0x01))
+SCREEN_ACTIONS = ("on", "off", "pulse", "usb")
 
+HOLD_SECONDS = 120.0      # leitura que some por um instante: repete o último valor por até este tempo
+MAX_MISSED_ACKS = 5       # a tela respondia e parou: reabre a porta e manda ligar de novo
 DEFAULT_DISPLAY_REFRESH_INTERVAL = 1.0
 MIN_DISPLAY_REFRESH_INTERVAL = 0.5
 MAX_DISPLAY_REFRESH_INTERVAL = 10.0
@@ -97,6 +105,28 @@ def encode_status_packet(temperature: float, pump_rpm: float, fan_rpm: float) ->
         (fan >> 8) & 0xFF,
         fan & 0xFF,
     ))
+
+
+def restart_usb_adapter() -> bool:
+    """Desativa e reativa o CH340 no Windows (o Syntra roda como administrador). Não corta a energia da telinha."""
+    if sys.platform != "win32":
+        return False
+    script = ("$d = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_1A86&PID_7523*' }); "
+              "if (-not $d) { exit 2 }; $code = 0; foreach ($x in $d) { try { "
+              "Disable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false -ErrorAction Stop; Start-Sleep -Seconds 3 "
+              "} catch { Write-Output $_.Exception.Message; $code = 1 } finally { "
+              "Enable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false -ErrorAction SilentlyContinue } }; "
+              "if ($code -ne 0) { foreach ($x in $d) { pnputil /restart-device $x.InstanceId; $code = $LASTEXITCODE } }; "
+              "exit $code")
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                              timeout=40, creationflags=0x08000000)
+    except subprocess.TimeoutExpired:
+        log.warning("Isengard: reinício do USB não terminou em 40 s")
+        return False
+    log.info("Isengard: reinício do USB terminou com código %s: %s", done.returncode,
+             (done.stdout or b"").decode("utf-8", "replace").strip()[:300])
+    return done.returncode == 0
 
 
 class IsengardSerialTransport:
@@ -262,6 +292,7 @@ class IsengardService:
         port_provider=None,
         interval: float = 2.0,
         serial_factory=None,
+        usb_restart=None,
     ) -> None:
         self.fan_service = fan_service
         self.config = config
@@ -273,6 +304,13 @@ class IsengardService:
         self._status = IsengardStatus()
         self._transport = IsengardSerialTransport(serial_factory=serial_factory)
         self._stop = threading.Event()
+        self._command = ""
+        self._held: dict[str, tuple[float, float]] = {}
+        self._acked, self._missed = False, 0
+        self._unanswered = 0
+        self._lost: set[str] = set()
+        self._keepalive_ack: bool | None = None
+        self._usb_restart = usb_restart or restart_usb_adapter
         self._thread: threading.Thread | None = None
         self._tx_thread: threading.Thread | None = None
 
@@ -313,6 +351,80 @@ class IsengardService:
             self._set_transmission_state("Transmissão pausada pelo usuário.")
         with self._display_schedule_lock:
             self._last_display_update = None
+
+    def screen_on(self) -> bool:
+        return bool((getattr(self.config, "isengard", {}) or {}).get("screen_on", True))
+
+    def request(self, action: str) -> None:
+        """Pede ligar, desligar, acordar ou reiniciar o USB; quem fala com a porta é a thread de envio."""
+        if action not in SCREEN_ACTIONS:
+            raise ValueError(f"ação desconhecida: {action}")
+        settings = getattr(self.config, "isengard", None)
+        if not isinstance(settings, dict):
+            settings = {}
+            setattr(self.config, "isengard", settings)
+        settings["screen_on"] = action != "off"
+        self._command = action
+
+    def run_command(self, port: str) -> None:
+        """Executa o pedido pendente (chamado pela thread de envio)."""
+        action, self._command = self._command, ""
+        if not action:
+            return
+        if action == "usb":
+            self._transport.close()
+            self._set_transmission_state("Reiniciando o USB da tela…")
+            if not self._usb_restart():
+                raise OSError("O Windows não reiniciou o USB da tela.")
+            self._stop.wait(3.0)
+        else:
+            self._transport.open(port)
+            if action == "off":
+                self._transport.exchange(CMD_SCREEN_OFF)
+            else:
+                if action == "pulse":   # desliga, fecha a porta, reabre e liga
+                    self._transport.exchange(CMD_SCREEN_OFF)
+                    self._stop.wait(1.0)
+                    self._transport.close()
+                    self._stop.wait(0.5)
+                    self._transport.open(port)
+                self._transport.exchange(CMD_SCREEN_ON)
+        with self._display_schedule_lock:
+            self._last_display_update = None
+
+    def hold_values(self, values: dict, now: float | None = None) -> dict:
+        """Uma leitura que falha por um instante não pode deixar a tela sem dados: repete o último valor recente."""
+        current = time.monotonic() if now is None else float(now)
+        out = {}
+        gone = {key for key, value in values.items() if value is None}
+        if gone != self._lost:      # só na virada: serve para achar no registro o momento em que a tela apagou
+            log.info("Isengard: leituras sem valor agora: %s", ", ".join(sorted(gone)) or "nenhuma")
+            self._lost = gone
+        for key, value in values.items():
+            if value is not None:
+                self._held[key] = (value, current)
+            elif key in self._held and current - self._held[key][1] <= HOLD_SECONDS:
+                value = self._held[key][0]
+            out[key] = value
+        return out
+
+    def note_ack(self, ack: bool) -> None:
+        """Se a tela respondia e parou de responder, fecha a porta; o ciclo reabre e manda ligar."""
+        if ack:
+            if self._missed or not self._acked:
+                log.info("Isengard: a tela respondeu")
+            self._acked, self._missed, self._unanswered = True, 0, 0
+            return
+        if not self._acked:
+            self._unanswered += 1
+            if self._unanswered == MAX_MISSED_ACKS:
+                log.warning("Isengard: %s envios e a tela nunca respondeu", self._unanswered)
+            return
+        self._missed += 1
+        if self._missed >= MAX_MISSED_ACKS:
+            log.warning("Isengard: %s envios sem resposta; reabrindo a porta", self._missed)
+            self._acked, self._missed = False, 0
+            self._transport.close()
 
     def display_refresh_interval(self) -> float:
         settings = getattr(self.config, "isengard", {}) or {}
@@ -423,32 +535,40 @@ class IsengardService:
     def _transmit_loop(self) -> None:
         last_keepalive = time.monotonic()
         retry_delay = 0.0
+        logged_failure = ""     # a mesma falha se repete a cada 2 s: só vai uma vez para o registro
         while not self._stop.is_set():
             status = self.status()
-            if not self.transmission_enabled():
-                self._transport.close()
-                self._set_transmission_state("Transmissão pausada pelo usuário.")
-                self._stop.wait(0.25)
-                continue
             if not status.detected or not status.port:
                 self._transport.close()
                 self._set_transmission_state("Aguardando adaptador CH340.")
                 self._stop.wait(0.25)
                 continue
 
-            values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
             try:
+                self.run_command(status.port)
+                if not self.transmission_enabled() or not self.screen_on():
+                    self._transport.close()
+                    self._set_transmission_state("Tela desligada." if not self.screen_on()
+                                                 else "Transmissão pausada pelo usuário.")
+                    self._stop.wait(0.25)
+                    continue
+                if not self._transport.is_open:
+                    # liga a tela assim que a porta abre, sem esperar os sensores (a CPU pode levar 30 s)
+                    self._transport.open(status.port)
+                    log.info("Isengard: porta %s aberta", status.port)
+                    logged_failure = ""
+                    self._transport.exchange(CMD_SCREEN_ON)
+                    last_keepalive = time.monotonic()
+                values = self.hold_values(selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {}))
                 all_values_ready = all(values[key] is not None for key in ("temperature", "pump_rpm", "fan_rpm"))
-                was_open = self._transport.is_open
                 if all_values_ready and self.display_update_due():
                     ack = self.write_display_update(values)
-                    if not was_open and self._transport.is_open:
-                        last_keepalive = time.monotonic()
                     retry_delay = 0.0
                     self._set_transmission_state(
                         f"Dados enviados para {status.port} · " +
                         ("ACK recebido." if ack else "sem ACK (bytes enviados).")
                     )
+                    self.note_ack(ack)
                 elif not all_values_ready:
                     retry_delay = 0.0
                     self._set_transmission_state(
@@ -458,6 +578,9 @@ class IsengardService:
                 # Keepalive continua mesmo quando uma leitura selecionada fica temporariamente indisponível.
                 if self._transport.is_open and time.monotonic() - last_keepalive >= KEEPALIVE_INTERVAL:
                     response = self._transport.exchange(CMD_KEEPALIVE)
+                    if (ACK_WRITE in response) != self._keepalive_ack:
+                        self._keepalive_ack = ACK_WRITE in response
+                        log.info("Isengard: keepalive %s", "com resposta" if self._keepalive_ack else "sem resposta")
                     self._set_transmission_state(
                         "Display conectado · keepalive " +
                         ("com ACK." if ACK_WRITE in response else "enviado sem ACK.")
@@ -473,7 +596,9 @@ class IsengardService:
                     )
                 else:
                     message = f"Falha em {status.port}: {exc}. Nova tentativa em {retry_delay:.0f} s."
-                log.warning("Isengard: %s", message)
+                if message != logged_failure:
+                    logged_failure = message
+                    log.warning("Isengard: %s", message)
                 self._set_transmission_state(message)
                 if self._stop.wait(retry_delay):
                     break

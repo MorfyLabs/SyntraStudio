@@ -207,6 +207,8 @@ QPushButton#square:disabled {{ color: {p.faint}; }}
 QLabel#navGroup {{ color: {p.faint}; font-size: 11px; font-weight: 700; letter-spacing: 2px; }}
 QFrame#conflict {{ background: {p.tint(.14, p.warn)}; border: 1px solid {p.tint(.5, p.warn)}; border-radius: 14px; }}
 
+QFrame#vibeCard {{ background: {field_bg}; border: 1px solid {edge}; border-radius: 16px; }}
+QFrame#vibeCard[on="true"] {{ border: 1px solid {p.accent}; }}
 QComboBox, QLineEdit, QSpinBox {{ background: {field_bg}; border: 1px solid {edge}; border-radius: 12px; padding: 7px 12px; font-size: 13px; }}
 QComboBox:hover, QLineEdit:hover, QSpinBox:hover {{ border: 1px solid {p.tint(.6, p.amber)}; }}
 QComboBox:focus, QLineEdit:focus, QSpinBox:focus {{ border: 2px solid {p.accent}; padding: 6px 11px; }}
@@ -230,6 +232,11 @@ QSlider::handle:horizontal {{ background: #FFFFFF; border: 3px solid {knob}; wid
 QSlider::handle:horizontal:focus {{ background: {p.accent}; }}
 QSlider::sub-page:horizontal:disabled {{ background: {p.faint}; }}
 QSlider::handle:horizontal:disabled {{ border: 3px solid {p.faint}; }}
+
+QSlider#eqBand:vertical {{ min-height: 320px; min-width: 24px; }}
+QSlider#eqBand::groove:vertical {{ width: 8px; background: {edge}; border-radius: 4px; }}
+QSlider#eqBand::add-page:vertical, QSlider#eqBand::sub-page:vertical {{ background: transparent; }}
+QSlider#eqBand::handle:vertical {{ background: #FFFFFF; border: 3px solid {knob}; height: 12px; width: 12px; margin: 0 -5px; border-radius: 9px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {edge}; border-radius: 3px; min-height: 32px; }}

@@ -6,10 +6,11 @@ import logging
 import time
 from pathlib import Path
 
+from . import memory_light
 from .color import BLACK, RGB, calibrate
 from .config import Config, DeviceSettings, config_dir
 from .devices import Device
-from .devices import openrgb
+from .devices import commander_xt, openrgb
 from .effects import EFFECTS_BY_ID, DeviceJob, EffectEngine
 from .layers import parse_layers
 
@@ -49,6 +50,7 @@ class Manager:
         self.openrgb = openrgb_backend
         self.openrgb_error = ""
         self._seen_version = -1
+        self.corsair_off = False    # o núcleo abriu com os detectores Corsair desligados (Corsair pelo iCUE)
 
         def on_error(device: Device, exc: Exception) -> None:
             self.errors.append(f"{device.name}: {exc}")
@@ -99,8 +101,14 @@ class Manager:
             config_path = getattr(self.openrgb, "config_dir", None)
             if config_path is not None:
                 # Todos os detectores ligados (versões antigas desligavam Razer e Nollie)
-                openrgb.write_openrgb_settings(Path(config_path), [],
-                                               corsair_off=bool(getattr(self.config, "icue_enabled", False)))
+                use_icue = bool(getattr(self.config, "icue_enabled", False))
+                if use_icue:
+                    from .devices import icue
+
+                    use_icue = icue.installed()   # iCUE desinstalado: o Syntra volta a procurar a Corsair sozinho
+                # o núcleo lê isto uma vez por abertura do app
+                self.corsair_off = use_icue
+                openrgb.write_openrgb_settings(Path(config_path), [], corsair_off=use_icue)
             self.openrgb.start()
             self.openrgb_error = ""
 
@@ -127,6 +135,9 @@ class Manager:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
         self.corsair_conflict = False
+        log.info("Corsair: opção do iCUE %s; busca direta pelo Syntra %s",
+                 "ligada" if getattr(self.config, "icue_enabled", False) else "desligada",
+                 "desligada" if self.corsair_off else "ligada")
         kb = self._find_ucal()  # Ucal Pro: sempre procurado no USB
         if kb is not None:
             self.devices.append(kb)
@@ -186,6 +197,11 @@ class Manager:
         for ctrl in ctrls:
             dev = openrgb.OpenRGBDevice(self.openrgb, ctrl)
             saved = self._saved_zones(dev)
+            if commander_xt.is_xt(ctrl.name):
+                saved = commander_xt.sizes(saved, len(ctrl.zones),
+                                           self.config.xt_ports >= commander_xt.PORTS_VERSION)
+                self.config.zone_sizes[dev.id] = list(saved)
+                self.config.xt_ports = commander_xt.PORTS_VERSION
             if saved and dev.resizable_zones():
                 try:
                     dev.resize_zones({i: n for i, n in enumerate(saved) if i < len(ctrl.zones)})
@@ -194,7 +210,10 @@ class Manager:
             # diagnóstico: saídas e quantos LEDs cada uma tem (0 LEDs = a cor não vai a lugar nenhum)
             log.info("%s: %s", dev.name, ", ".join(f"{z.name}={z.led_count}" for z in dev.zones) or "sem zonas")
             result.append(dev)
-        return self._group_ram(result)
+        result = self._group_ram(result)
+        for dev in result:  # ordem das saídas escolhida pela pessoa (pentes, fans, saídas da placa)
+            dev.set_order(self.config.zone_order.get(dev.id))
+        return result
 
     @staticmethod
     def _group_ram(devices: list[Device]) -> list[Device]:
@@ -240,8 +259,14 @@ class Manager:
         # a inicialização e as mudanças do editor não devem escrever no controlador:
         # a pessoa confirma a gravação pelo botão próprio da página do teclado.
         if getattr(device, "kind", "") == "ucal":
-            self.engine.set_job(device, None)
-            return
+            # a exceção é o modo ao vivo, que a pessoa liga na página do teclado: cores na hora, sem gravar
+            if self.config.ucal_live:
+                device.start_live()
+            else:
+                device.stop_live()
+            if not device.live:
+                self.engine.set_job(device, None)
+                return
         s = self.settings(device)
         if getattr(s, "released", False):
             # liberado: nada é enviado, o software do fabricante assume
@@ -293,6 +318,28 @@ class Manager:
             )
         self.engine.set_job(device, job)
 
+    def store_memory(self, device: Device, choice: str) -> None:
+        """Grava na memória do aparelho a luz que acende ao ligar o PC (só pelo botão) e volta ao efeito de agora.
+
+        ``choice``: id de ``memory_effects`` ou "off". Cores, velocidade e brilho são os escolhidos na página."""
+        s = self.settings(device)
+        colors = _parse_colors(s.colors) or [RGB(255, 255, 255)]
+        own = {}
+        for key, z in (s.zones or {}).items():
+            if key.isdigit() and str(z.get("mode", "sw:static")) in ("sw:static", "static"):
+                own.update({int(key): c for c in _parse_colors(z.get("colors"))[:1]})
+        if choice == "off":
+            choice, colors, own = memory_light.solid(device.memory_effects()), [BLACK, BLACK], {}
+        gains = device.calibration
+        own = {k: calibrate([c], gains)[0] for k, c in own.items()}
+        self.engine.set_job(device, None)
+        try:
+            device.store_memory(choice, calibrate(colors, gains), speed=round(s.speed * 2) or 1, direction=s.direction,
+                                brightness=s.brightness, zone_colors=own)
+            log.info("memória do aparelho: %s gravou %s", device.name, choice)
+        finally:
+            self.apply(device)
+
     def identify(self, device: Device, zone: int | None = None, seconds: float = 3.0) -> None:
         """Pisca o dispositivo (ou uma zona) em branco; depois reaplica o que estava."""
         def restore() -> None:
@@ -312,12 +359,20 @@ class Manager:
 
     def resize_zones(self, device: Device, sizes: dict[int, int]) -> None:
         self.engine.set_job(device, None)
+        if commander_xt.is_xt(device.name):
+            sizes = {i: n if i == 0 else commander_xt.port_size(n) for i, n in sizes.items()}
         device.resize_zones(sizes)
         if isinstance(device, openrgb.OpenRGBDevice):
             self.config.zone_sizes[device.id] = [z.leds_count for z in device.ctrl.zones]
         else:
             self.config.zone_sizes[device.id] = [z.led_count for z in device.zones]
         self.apply(device)
+
+    def restore_zones(self, device: Device, saved: list[int]) -> None:
+        """Volta aos LEDs guardados por saída (``zone_sizes`` segue a ordem do aparelho, não a da tela)."""
+        order = getattr(device, "order", None) or list(range(len(saved)))
+        movable = {zi for zi, _lo, _hi in device.resizable_zones()}
+        self.resize_zones(device, {pos: saved[k] for pos, k in enumerate(order) if pos in movable and k < len(saved)})
 
     def move_zone(self, device: Device, i: int, j: int) -> None:
         """Troca a ordem de duas saídas (pentes, fans) e salva."""

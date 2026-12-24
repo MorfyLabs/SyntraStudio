@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QBoxLayout,
 from ..color import RGB
 from ..devices.base import Zone
 from . import art, glass
+from . import aorus_art
 from .smooth_buttons import SoftButton
 from .theme import SYNTRA, Palette
 
@@ -283,7 +284,9 @@ DEVICE_ICONS = [("keyboard", "Teclado"), ("mouse", "Mouse"), ("motherboard", "Pl
                 ("cooler", "Radiador / cooler"), ("strip", "Fita de LED"), ("case", "Gabinete"), ("headset", "Headset"),
                 ("speaker", "Caixa de som"), ("light", "Luminária"), ("generic", "Outro")]
 ZONE_KINDS = [("strip", "Fita de LED"), ("fan", "Fan"), ("pump", "Bomba do water cooler"), ("cooler", "Radiador / cooler"),
-              ("case", "Gabinete"), ("light", "Luminária"), ("generic", "Outro")]
+              ("case", "Gabinete"), ("light", "Luminária"),
+              ("aorus", "Letreiro AORUS"), ("eagle", "Águia AORUS"), ("ramslot", "Slots de memória"),
+              ("pcie", "Slot PCI Express"), ("generic", "Outro")]
 ICON_NAMES = dict(DEVICE_ICONS)
 
 
@@ -300,6 +303,11 @@ def _draw_icons() -> None:
                 for q in pts[1:]:
                     p.lineTo(*q)
         return fn
+
+    add("aorus", lambda p: p.addPath(aorus_art.name(QRectF(1, 7, 22, 10))))
+    add("eagle", lambda p: p.addPath(aorus_art.eagle(QRectF(2, 2, 20, 20))))
+    add("ramslot", lines([(5, 4), (5, 20)], [(10, 4), (10, 20)], [(14, 4), (14, 20)], [(19, 4), (19, 20)]))
+    add("pcie", lines([(3, 9), (18, 9), (18, 15), (3, 15), (3, 9)], [(7, 12), (15, 12)], [(20, 7), (20, 17)]))
 
     def user(p):
         p.addEllipse(QPointF(12, 8), 4, 4)
@@ -1916,6 +1924,7 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.photo = None  # função que devolve a foto do aparelho, quando houver
         self.colors: list[RGB] = []
         self.subtitle = ""
+        self.battery: tuple[int, bool, bool] | None = None     # ver ``paint_battery``
         self._thumb: tuple[tuple, QPixmap] | None = None
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
@@ -1936,6 +1945,8 @@ class DeviceTile(QAbstractButton, ThemedWidget):
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = QFontMetrics(self._font())
         extra = fm.horizontalAdvance(self.subtitle) + 10 if self.subtitle else 0
+        if self.battery:
+            extra += BATTERY_W + 8
         return QSize(self.THUMB.width() + 36 + extra + min(230, fm.horizontalAdvance(self.text()) + 4), self.HEIGHT)
 
     def set_text(self, text: str) -> None:
@@ -1988,12 +1999,17 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         fm = g.fontMetrics()
         x = self.THUMB.width() + 18
         note = fm.horizontalAdvance(self.subtitle) + 10 if self.subtitle else 0
-        text = fm.elidedText(self.text(), Qt.ElideRight, int(r.right() - x - 14 - note))
+        pile = BATTERY_W + 8 if self.battery else 0
+        text = fm.elidedText(self.text(), Qt.ElideRight, int(r.right() - x - 14 - note - pile))
         g.setPen(QColor(p.text))
         g.drawText(QRectF(x, 0, r.right() - x, self.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
         if note:
             g.setPen(QColor(p.muted))
-            g.drawText(QRectF(r.right() - note - 4, 0, note, self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.subtitle)
+            g.drawText(QRectF(r.right() - note - pile - 4, 0, note, self.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                       self.subtitle)
+        if self.battery:   # na linha baixa da faixa o selo entra ao lado do nome, sem cobrir a miniatura
+            paint_battery(g, p, QRectF(r.right() - BATTERY_W - 17, (self.height() - 18) / 2 - 7, BATTERY_W, 18),
+                          self.battery)
         if self.err.text():
             g.setPen(Qt.NoPen)
             g.setBrush(QColor(p.error))
@@ -2013,13 +2029,41 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         super().leaveEvent(ev)
 
 
+BATTERY_W = 58  # largura do selo de bateria
+
+
+def paint_battery(g: QPainter, p: Palette, r: QRectF, battery: tuple) -> None:
+    """Selo pequeno no canto esquerdo do card: pilha e porcentagem; cinza quando a leitura é velha."""
+    level, charging, stale = battery
+    g.save()
+    x, y = r.left() + 7, r.top() + 7
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor(0, 0, 0, 130))                        # legível por cima da foto
+    g.drawRoundedRect(QRectF(x, y, 58, 18), 9, 9)
+    body = QRectF(x + 7, y + 4.5, 18, 9)
+    g.setPen(QPen(QColor("#b9bfd6"), 1.1))
+    g.setBrush(Qt.NoBrush)
+    g.drawRoundedRect(body, 2.5, 2.5)
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor("#b9bfd6"))
+    g.drawRect(QRectF(body.right() + 1.2, y + 7, 1.8, 4))
+    color = "#8b90a8" if stale else p.ok if charging or level > 50 else "#ffb020" if level > 20 else "#ff4d5e"
+    g.setBrush(QColor(color))
+    g.drawRoundedRect(QRectF(body.left() + 1.8, body.top() + 1.8, max(1.5, 14.4 * level / 100), 5.4), 1, 1)
+    font = g.font()
+    font.setPixelSize(11)
+    font.setBold(True)
+    g.setFont(font)
+    g.setPen(QColor("#b9bfd6" if stale else "#ffffff"))
+    g.drawText(QRectF(x + 30, y, 28, 18), Qt.AlignVCenter | Qt.AlignLeft, f"{level}%")
+    g.restore()
 class DeviceHead(QWidget):
     """A linha de identificação de um aparelho: nome, estado e as ações à direita."""
 
     def __init__(self, name: QWidget, pill: QWidget | None = None, actions: list[QWidget] = ()) -> None:
         super().__init__()
         self.setObjectName("clear")
-        row = QHBoxLayout(self)
+        row = self._row = QBoxLayout(QBoxLayout.LeftToRight, self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         left = QWidget()
@@ -2036,8 +2080,27 @@ class DeviceHead(QWidget):
             flow.addWidget(holder)
         name.setMinimumHeight(34)
         row.addWidget(left, 1)
+        self._name, self._actions = name, list(actions)
+        buttons = QWidget()
+        buttons.setObjectName("clear")
+        bl = QHBoxLayout(buttons)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
         for w in actions:
-            row.addWidget(w, 0, Qt.AlignTop)
+            bl.addWidget(w, 0, Qt.AlignTop)
+        row.addWidget(buttons, 0, Qt.AlignTop | Qt.AlignRight)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        """Sem largura para o nome e os botões na mesma linha, os botões descem (nada é cortado)."""
+        need = self._name.sizeHint().width() + sum(w.sizeHint().width() + 8 for w in self._actions)
+        wanted = QBoxLayout.TopToBottom if ev.size().width() < need else QBoxLayout.LeftToRight
+        if self._row.direction() != wanted:
+            self._row.setDirection(wanted)
+        super().resizeEvent(ev)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        widest = max([sum(w.sizeHint().width() + 8 for w in self._actions), 200])
+        return QSize(widest, super().minimumSizeHint().height())
 
 
 def state_pill(text: str, tone: str = "warn") -> QLabel:
@@ -2057,6 +2120,8 @@ def paint_device_card(widget, g: QPainter, r: QRectF, p: Palette, name: str, ico
         art.draw_ring(g, area, colors)
     else:
         art.draw_device(g, area, icon, colors)
+    if getattr(widget, "battery", None) is not None:
+        paint_battery(g, p, r, widget.battery)
     font = QFont(widget.font())
     font.setPixelSize(13)
     font.setWeight(QFont.DemiBold)

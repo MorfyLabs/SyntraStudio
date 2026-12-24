@@ -9,18 +9,20 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QScrollArea, QSizePolicy,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from .. import __version__, autostart, canvas_fx, elevation, updater
 from ..config import DeviceSettings
 from ..devices.base import Device
+from ..devices import commander_xt
 from .dialogs import NameDialog
 from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
 from .mobile_card import MobileBox
+from . import memory_box, outputs
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -333,6 +335,7 @@ class AllPage(QWidget):
         self.columns.addWidget(self.right, 0, 1)
         self.columns.setColumnStretch(1, 1)
         self._narrow = None
+        self._built: tuple = ()
         self._tab("fx")
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
@@ -363,8 +366,21 @@ class AllPage(QWidget):
         self.win.apply_to_all(True)
         self.refresh()
 
+    def _include(self, d, on: bool) -> None:
+        if on and getattr(d, "static_only", False) and not self.win.set_ucal_live(d, True):
+            QTimer.singleShot(0, self, self.rebuild)   # não ligou: a chave volta
+            return
+        self.win.set_included(d.id, on)
+        if on and getattr(d, "kind", "") == "ucal":    # entra já com o efeito dos outros
+            self.win.follow_all(d)
+        self._summary()
+
+    def _memory_state(self) -> tuple:
+        return tuple((d.id, getattr(d, "static_only", False)) for d in self.win.devices)
+
     def rebuild(self) -> None:
         win = self.win
+        self._built = self._memory_state()
         clear_layout(self.rows)
         clear_layout(self.paint_buttons)
         for d in win.devices:
@@ -387,16 +403,15 @@ class AllPage(QWidget):
             pw.setAccessibleName(f"Ligar ou desligar {name}")
             pw.clicked.connect(lambda _=False, d=d: win.toggle_device_power(d))
             rl.addWidget(pw)
-            memory = getattr(d, "static_only", False)  # Ucal: a luz fica na memória do teclado, não segue "Todos"
+            memory = getattr(d, "static_only", False)  # Ucal fora do modo ao vivo: não segue "Todos"
             sw = ToggleSwitch("", d.id not in win.prefs.all_excluded and not memory)
             sw.setAccessibleName(f"Incluir {name} no efeito de todos")
-            sw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele" if memory
+            sw.setToolTip("Ligar o modo ao vivo do teclado e seguir o efeito de todos" if memory
                           else "Segue o efeito de todos")
-            sw.setEnabled(not memory)
             if memory:
                 pw.setEnabled(False)
                 pw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele")
-            sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
+            sw.toggled.connect(lambda on, d=d: self._include(d, on))
             win.theme_widget(sw)
             rl.addWidget(sw)
             self.rows.addWidget(row)
@@ -432,6 +447,8 @@ class AllPage(QWidget):
         self._summary()
 
     def tick(self) -> None:
+        if self._built != self._memory_state():   # o modo ao vivo do teclado ligou ou desligou
+            self.rebuild()
         cols: list = []
         for d in self.win.included_devices():
             frame = self.win.frames.get(d.id)
@@ -441,6 +458,19 @@ class AllPage(QWidget):
 
 
 # ================================================================== Dispositivo
+def fan_type_combo(leds: int, name: str, chosen) -> QComboBox:
+    """Tipo de fan de uma porta da Commander Core XT; ``chosen`` recebe os LEDs do tipo escolhido pela pessoa."""
+    box = QComboBox()
+    for n, text in commander_xt.FAN_TYPES:
+        box.addItem(text, n)
+    box.setCurrentIndex(box.findData(commander_xt.port_size(leds)) if leds >= 0 else -1)
+    box.setAccessibleName(name)
+    box.setToolTip("O mesmo que escolher a série da ventoinha no iCUE. Fan comum com adaptador: LL; se não acender, "
+                   "tente 8 LEDs, HD ou QL")
+    box.activated.connect(lambda i: chosen(box.itemData(i)))
+    return box
+
+
 class ZoneRow(QFrame):
     """Uma saída do dispositivo (ex.: canal da Nollie): nome, tipo, LEDs, efeito próprio."""
 
@@ -471,13 +501,12 @@ class ZoneRow(QFrame):
         if src is None or src == self.zi:
             return
         ev.acceptProposedAction()
-        step = 1 if self.zi > src else -1
-        for i in range(src, self.zi - step, step):  # desloca a peça até o lugar onde foi solta
-            self.win.manager.move_zone(self.device, i, i + step)
-        QTimer.singleShot(0, lambda: self.win.move_zone(self.device, self.zi - step, self.zi))
+        QTimer.singleShot(0, lambda: self.win.move_zone(self.device, src, self.zi))
 
-    def __init__(self, page: "DevicePage", zi: int, first: bool) -> None:
+    def __init__(self, page: "DevicePage", zi: int, first: bool, card: outputs.OutputCard | None = None) -> None:
+        """``card``: a saída aparece como cartão e esta linha é só o painel de ajustes dela."""
         super().__init__()
+        self.card = card
         self.setObjectName("row")
         self.setProperty("first", first)
         self.page = page
@@ -491,14 +520,14 @@ class ZoneRow(QFrame):
         lay.setSpacing(8)
         top = QHBoxLayout()
         top.setSpacing(10)
-        if hasattr(d, "move_zone") and len(d.zones) > 1:  # alça para arrastar a saída para outra posição
+        if card is None and hasattr(d, "move_zone") and len(d.zones) > 1:  # alça para arrastar a saída
             grip = label("⠿", "channel")
             grip.setToolTip("Arraste para mudar a ordem")
             grip.setCursor(Qt.CursorShape.OpenHandCursor)
             grip.mousePressEvent = self._start_drag
             top.addWidget(grip)
             self.setAcceptDrops(True)
-        num = label(str(zi + 1), "channel")
+        num = label(card.number if card else str(zi + 1), "channel")
         num.setFixedWidth(18)
         num.setToolTip(f"Saída {zi + 1} ({zone.name})")
         top.addWidget(num)
@@ -512,14 +541,17 @@ class ZoneRow(QFrame):
         top.addWidget(self.kind)
         self.name = QLineEdit(meta.get("name", ""))
         self.name.setObjectName("inline")
-        self.name.setPlaceholderText(zone.name)
+        self.name.setPlaceholderText(page.output_name(zi) if card else zone.name)
         self.name.setAccessibleName(f"Nome da saída {zi + 1}")
         self.name.setToolTip("Dê um nome para esta saída (ex.: Bomba do water cooler)")
         self.name.editingFinished.connect(self._rename)
         top.addWidget(self.name, 1)
         resizable = {z: (lo, hi) for z, lo, hi in d.resizable_zones()}
         self.spin = None
-        if zi in resizable:
+        if zi in resizable and commander_xt.is_xt(d.name) and zone.name != commander_xt.HEADER:
+            top.addWidget(fan_type_combo(zone.led_count, f"Tipo de fan da saída {zi + 1}",
+                                         lambda n: n != d.zones[zi].led_count and win.resize_zones(d, {zi: n})))
+        elif zi in resizable:
             lo, hi = resizable[zi]
             self.spin = Stepper(lo, hi, zone.led_count, "LEDs", f"Quantidade de LEDs da saída {zi + 1}")
             self.spin.setToolTip(f"Quantos LEDs estão ligados nesta saída ({lo} a {hi})")
@@ -530,11 +562,13 @@ class ZoneRow(QFrame):
         else:
             top.addWidget(label(f"{zone.led_count} LEDs", "value"))
         if hasattr(d, "move_zone") and len(d.zones) > 1:  # trocar a ordem: a saída 1 passa a ser a peça certa
-            for text, delta, tip in (("↑", -1, "Subir esta saída"), ("↓", 1, "Descer esta saída")):
+            for text, delta, tip in ((("◀", -1, "Trocar com a da esquerda"), ("▶", 1, "Trocar com a da direita")) if card else
+                                     (("↑", -1, "Subir esta saída"), ("↓", 1, "Descer esta saída"))):
                 mv = button(text, "square", tip=tip)
                 mv.setFixedSize(30, 30)
                 to = zi + delta
-                mv.setEnabled(0 <= to < len(d.zones))
+                mv.setAccessibleName(tip)
+                mv.setEnabled(outputs.can_move(d, zi, to))
                 mv.clicked.connect(lambda _=False, to=to: win.move_zone(d, zi, to))
                 top.addWidget(mv)
         blink = button("", "icon", tip="Piscar só esta saída", size=34, icon=make_icon("light", win.palette.text, 18))
@@ -557,13 +591,18 @@ class ZoneRow(QFrame):
         bl.setContentsMargins(28, 0, 0, 0)
         bl.addWidget(self.bar)
         lay.addLayout(bl)
+        if card is not None:  # a luz já está no cartão
+            self.bar.hide()
+            lay.setContentsMargins(0, 0, 0, 0)
         self.editor_box = None
         self._update_kind()
         self._build_editor()
         self._sync_power()
 
     def _update_kind(self) -> None:
-        kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind", "strip")
+        meta = self.win.prefs.zone_meta(self.device.id, self.zi)
+        kind = (outputs.card_kind(self.device, self.zi, meta, meta.get("name") or self.page.output_name(self.zi))
+                if self.card is not None else meta.get("kind") or "strip")
         self.kind.setIcon(make_icon(kind, self.win.palette.text, 20))
         self.kind.setToolTip(f"Tipo: {dict(ZONE_KINDS).get(kind, 'Outro')} (clique para mudar)")
 
@@ -571,11 +610,34 @@ class ZoneRow(QFrame):
         self.win.prefs.set_zone(self.device.id, self.zi, kind=kind)
         self.win.save_prefs()
         self._update_kind()
+        self._update_card()
 
     def _rename(self) -> None:
         self.win.prefs.set_zone(self.device.id, self.zi, name=self.name.text().strip())
         self.win.save_prefs()
+        self._update_card()
+        self._update_kind()
         self.win.canvas_page.refresh()
+
+    def _update_card(self) -> None:
+        """Nome, situação e desenho do cartão desta saída."""
+        if self.card is None:
+            return
+        d, zi = self.device, self.zi
+        n = d.zones[zi].led_count
+        meta = self.win.prefs.zone_meta(d.id, zi)
+        if not n:
+            state = "Nada ligado"
+        elif self._is_off():
+            state = "Desligada"
+        elif self.own.isChecked():
+            state = "Efeito próprio"
+        elif commander_xt.is_xt(d.name) and zi:
+            state = dict(commander_xt.FAN_TYPES).get(n, f"{n} LEDs").split(" (")[0]
+        else:
+            state = f"{n} LED{'s' if n != 1 else ''}"
+        name = meta.get("name") or self.page.output_name(zi)
+        self.card.set_info(name, state, outputs.card_kind(d, zi, meta, name), not n or self._is_off())
 
     def _resize(self) -> None:
         if self.spin.value() != self.device.zones[self.zi].led_count:
@@ -626,6 +688,7 @@ class ZoneRow(QFrame):
         self.win.request_apply([self.device], f"zone:{self.device.id}", final=True, quiet=True)
 
     def _build_editor(self) -> None:
+        self._update_card()
         if self.editor_box is not None:
             self.editor_box.hide()
             self.editor_box.deleteLater()
@@ -706,13 +769,14 @@ class DevicePage(QWidget):
         self.title = QLineEdit(win.device_name(d))
         self.title.setCursorPosition(0)  # nome comprido aparece do começo
         self.title.setObjectName("title")
-        self.title.setPlaceholderText(d.name)
+        self.title.setPlaceholderText(win.factory_name(d))
         self.title.setAccessibleName("Nome do dispositivo")
         self.title.setToolTip("Clique para renomear; apague o nome para voltar ao original")
         self.title.editingFinished.connect(self._rename)
         self.title.textChanged.connect(self._fit_title)
         n = led_count(d)
-        self.sub = (f"{d.name}, " if win.device_name(d) != d.name else "") + f"{n} LED{'s' if n != 1 else ''}"
+        self.sub = ((f"{win.factory_name(d)}, " if win.device_name(d) != win.factory_name(d) else "")
+                    + f"{n} LED{'s' if n != 1 else ''}" + (f" em {len(d.zones)} saídas" if len(d.zones) > 1 else ""))
         name = QWidget()
         name.setObjectName("clear")
         name_row = QHBoxLayout(name)
@@ -799,12 +863,17 @@ class DevicePage(QWidget):
         stack.setSpacing(16)
         stack.addWidget(effects, 1)
         self.is_mouse = getattr(d, "type_name", "") == "Mouse"
+        # várias saídas (pentes, fans, placa-mãe): cartões no alto e os ajustes só da saída escolhida
+        self.cards: list[outputs.OutputCard] = []
+        self.use_cards = len(d.zones) > 1 and not has_matrix and not self.is_mouse
         self.calibration = None
         if not getattr(d, "static_only", False):  # o Ucal grava na memória interna: sem correção ao vivo
             from .calibration_box import CalibrationBox
 
             if self.is_mouse:   # mouse: linha só com o resumo, depois de cores e controles
                 self.calibration = CalibrationBox(win, d, collapsed=True)
+            elif self.use_cards:
+                stack.addWidget(CalibrationBox(win, d, collapsed=True))
             else:
                 stack.addWidget(CalibrationBox(win, d))
         self.columns.addWidget(left, 0, 0)
@@ -859,12 +928,22 @@ class DevicePage(QWidget):
 
         self.zone_rows: list[ZoneRow] = []
         empty = [d.zones[zi].name for zi, _lo, _hi in d.resizable_zones() if zi < len(d.zones) and not d.zones[zi].led_count]
+        if commander_xt.is_xt(d.name):  # porta vazia ali é normal: a pessoa escolhe "Nada ligado"
+            empty = []
+        if self.use_cards and led_count(d):  # o cartão da saída vazia já diz "Nada ligado"
+            empty = []
         if empty:  # a cor não chega a lugar nenhum até a pessoa informar os LEDs
             warn = label(f"⚠ {len(empty)} saída(s) com 0 LEDs ({', '.join(empty[:4])}{'…' if len(empty) > 4 else ''}). "
                          "Este dispositivo não informa sozinho quantos LEDs há em cada saída: preencha o número de LEDs "
                          "em Saídas, logo abaixo, senão a luz não muda.", "error", wrap=True)
             lay.insertWidget(lay.indexOf(self.main), warn)
-        if len(d.zones) > 1 or d.resizable_zones():
+        if self.use_cards:
+            zs = self._outputs_section()
+            lay.insertWidget(lay.indexOf(self.main), zs)
+            self._controlled.append(zs)
+            self._controlled.remove(self.bar)  # a luz ao vivo já está nos cartões
+            self.bar.hide()
+        elif len(d.zones) > 1 or d.resizable_zones():
             zs, zl = section("Saídas", "Dê nome e tipo a cada saída (fan, bomba, fita…). Cada uma pode seguir o dispositivo ou ter efeito próprio.")
             for zi in range(len(d.zones)):
                 if d.zones[zi].matrix and has_matrix and zi == 0:
@@ -874,6 +953,11 @@ class DevicePage(QWidget):
                 zl.addWidget(r)
             lay.addWidget(zs)
             self._controlled.append(zs)
+        self.memory = None
+        if memory_box.available(d):  # luz guardada no próprio aparelho (RAM, placa-mãe)
+            self.memory = memory_box.MemoryBox(win, d)
+            lay.addWidget(self.memory)
+            self._controlled.append(self.memory)
         self.ucal = None
         if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
             from .ucal_page import UcalCalibration
@@ -885,6 +969,7 @@ class DevicePage(QWidget):
             lay.insertWidget(lay.indexOf(self.main), self.ucal.memory_box)
             self.ucal_macros = UcalMacroPanel(win, d)
             lay.addWidget(self.ucal_macros.box)
+            lay.addWidget(self.ucal.report_box)
             lay.addWidget(self.ucal.calibration_box)
             self._controlled.extend([
                 self.ucal.memory_box, self.ucal_macros.box, self.ucal.calibration_box
@@ -911,6 +996,61 @@ class DevicePage(QWidget):
             win.ucal_sync.attach(d)  # perfil/Todos podem ter mexido nas configurações: isso também é rascunho
             self.sync_changed(False)
         self.refresh()
+
+    def output_name(self, zi: int) -> str:
+        from .device_photos import board_name
+
+        return outputs.output_name(self.device, zi, board_name())
+
+    def _outputs_section(self) -> QFrame:
+        d, win = self.device, self.win
+        xt, ram = commander_xt.is_xt(d.name), d.type_name == "Memória RAM"
+        every = None
+        if xt:
+            ports = list(range(1, len(d.zones)))
+            counts = {d.zones[i].led_count for i in ports}
+            every = QWidget()
+            every.setObjectName("clear")
+            line = QHBoxLayout(every)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(10)
+            line.addWidget(label("Tipo em todas", "field"))
+            box = fan_type_combo(counts.pop() if len(counts) == 1 else -1, "Tipo das fans em todas as portas",
+                                 lambda n: win.resize_zones(d, {i: n for i in ports}))
+            box.setPlaceholderText("Vários tipos")
+            line.addWidget(box)
+        title = "Pentes" if ram else "Fans" if xt else "Saídas"
+        hint = ("Clique para ajustar só um. Arraste um sobre o outro para trocar os dois de lugar."
+                if hasattr(d, "move_zone") else "Clique para ajustar só uma.")
+        frame, lay = section(title, hint, every, icon="ram" if ram else "fan" if xt else "motherboard")
+        order = [*range(1, len(d.zones)), 0] if xt else list(range(len(d.zones)))
+        for k, zi in enumerate(order):
+            card = outputs.OutputCard(d, zi, "" if xt and zi == 0 else str(k + 1))
+            card.swapped.connect(lambda i, j: QTimer.singleShot(0, lambda: win.move_zone(d, i, j)))
+            card.clicked.connect(lambda _=False, zi=zi: self.pick_output(zi))
+            self.cards.append(card)
+        lay.addWidget(outputs.OutputGrid(self.cards))
+        panel = QFrame()
+        panel.setObjectName("zoneEditor")
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(16, 10, 16, 10)
+        by_zone = {c.zi: c for c in self.cards}
+        for zi in range(len(d.zones)):
+            row = ZoneRow(self, zi, True, card=by_zone[zi])
+            self.zone_rows.append(row)
+            pl.addWidget(row)
+        lay.addWidget(panel)
+        self.pick_output(win.picked_output.get(d.id, order[0]))
+        return frame
+
+    def pick_output(self, zi: int) -> None:
+        if not 0 <= zi < len(self.zone_rows):
+            zi = self.cards[0].zi
+        self.win.picked_output[self.device.id] = zi
+        for row in self.zone_rows:
+            row.setVisible(row.zi == zi)
+        for card in self.cards:
+            card.setChecked(card.zi == zi)
 
     def _mouse_layout(self, lay: QVBoxLayout) -> None:
         """Mouse: cartão com a foto (contorno nos botões, luz no logo) e abas Luz | Ponteiro e rolagem."""
@@ -1035,14 +1175,14 @@ class DevicePage(QWidget):
     def _rename(self) -> None:
         name = self.title.text().strip()
         if not name:
-            self.title.setText(self.device.name)
+            self.title.setText(self.win.factory_name(self.device))
         self.title.setCursorPosition(0)
-        self.win.prefs.set_device(self.device.id, name=None if name in ("", self.device.name) else name)
+        self.win.prefs.set_device(self.device.id, name=None if name in ("", self.win.factory_name(self.device)) else name)
         self.win.save_prefs()
         self.win.device_meta_changed()
 
     def _changed(self, final: bool) -> None:
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)  # só rascunho: troca de efeito traz os valores dele do teclado
         else:
@@ -1076,7 +1216,7 @@ class DevicePage(QWidget):
         custom = self._custom()
         if custom[led] != s.colors[0]:
             custom[led] = s.colors[0]
-            if getattr(self.device, "kind", "") == "ucal":
+            if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
                 self.win._save_timer.start()
                 self.win.ucal_sync.edited(self.device)
             else:
@@ -1085,7 +1225,7 @@ class DevicePage(QWidget):
     def _fill(self) -> None:
         s = self.win.manager.settings(self.device)
         s.custom = [s.colors[0]] * len(self._custom())
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)
         else:
@@ -1093,7 +1233,7 @@ class DevicePage(QWidget):
 
     def _clear(self) -> None:
         self.win.manager.settings(self.device).custom = ["#000000"] * len(self._custom())
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)
         else:
@@ -1136,7 +1276,7 @@ class DevicePage(QWidget):
             self.keys.colors = frame.get(0, [])
             self.keys.update()
         for r in self.zone_rows:
-            r.bar.set_colors(frame.get(r.zi, []))
+            (r.card or r.bar).set_colors(frame.get(r.zi, []))
 
 
 # =================================================================== Perfis
@@ -1412,6 +1552,15 @@ class SettingsPage(QWidget):
                      self.autostart)
         sl.addStretch()
 
+        power, pl = _card("Bateria", "bolt")
+        pl.addWidget(label("Controles, mouse e fone sem fio: o nível aparece no Início e na bandeja. Avisar quando "
+                           "chegar em:", "small", wrap=True))
+        self.battery_low = ChipGroup([("0", "Não avisar"), ("10", "10%"), ("15", "15%"), ("20", "20%"), ("30", "30%")],
+                                     str(win.prefs.battery_low))
+        self.battery_low.changed.connect(win.set_battery_low)
+        pl.addWidget(self.battery_low)
+        pl.addStretch()
+
         keys, kl = _card("Atalhos e controle", "keyboard")
         self.overlay_key = label("", "keycap")
         _setting(keys, kl, "Alternar o Overlay", "Mostra ou oculta o overlay durante o jogo.", self.overlay_key)
@@ -1447,7 +1596,7 @@ class SettingsPage(QWidget):
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{updater.REPO}")))
         al.addLayout(_buttons(notes, site))
         al.addStretch()
-        panel("general", [start, logs_card] if autostart.supported() else [logs_card], [keys, about])
+        panel("general", [start, power, logs_card] if autostart.supported() else [power, logs_card], [keys, about])
 
         # ------------------------------------------------------------ Aparência
         theme_card, tl = _card("Tema", "palette")
@@ -1549,9 +1698,10 @@ class SettingsPage(QWidget):
         sl.addStretch()
 
         corsair, sl = _card("Corsair pelo iCUE", "puzzle")
-        sl.addWidget(label("Aparelhos Corsair (ex.: Commander Core XT) que não respondem pelo OpenRGB podem ser "
-                           "controlados pelo iCUE SDK oficial. O iCUE fica aberto, com \"Habilitar SDK\" ligado nas "
-                           "configurações dele, e o Syntra manda as cores através dele.", "small", wrap=True))
+        sl.addWidget(label("Desligado, o Syntra controla a Corsair (ex.: Commander Core XT) sozinho, sem o iCUE. "
+                           "Ligue só se quiser que as cores passem pelo iCUE: aí ele precisa ficar aberto, com "
+                           "\"Habilitar SDK\" ligado, e sem ele os aparelhos Corsair não aparecem.",
+                           "small", wrap=True))
         self.icue = ToggleSwitch("", cfg.icue_enabled)
         self.icue.setAccessibleName("Controlar aparelhos Corsair pelo iCUE")
         self.icue.toggled.connect(self._icue_toggled)

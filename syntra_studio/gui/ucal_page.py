@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit
 
+from .. import __version__, ucal_report
 from ..color import RGB
+from ..config import config_dir
 from ..devices.ucal import SLOTS
 from .pages import section
-from .widgets import KeyMap, button, label, repolish
+from .widgets import KeyMap, ToggleSwitch, button, label, repolish
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -41,6 +45,17 @@ class UcalCalibration:
         ml.addLayout(pill_row)
         self.memory_status = label("", "muted", wrap=True)
         ml.addWidget(self.memory_status)
+        live_row = QHBoxLayout()
+        self.live_switch = ToggleSwitch()
+        self.live_switch.setChecked(bool(win.manager.config.ucal_live))
+        self.live_switch.setAccessibleName("Modo ao vivo")
+        self.live_switch.toggled.connect(self._toggle_live)
+        live_row.addWidget(label("Modo ao vivo"))
+        live_row.addWidget(self.live_switch)
+        live_row.addStretch()
+        ml.addLayout(live_row)
+        ml.addWidget(label("Efeitos animados, camadas, pintura e \"Todos\" na hora, como nos outros aparelhos. Não grava "
+                           "na memória e só funciona com o Syntra aberto (pode ficar na bandeja).", "muted", wrap=True))
         controls = QHBoxLayout()
         self.save_button = button("Gravar na memória do teclado", "primary")
         self.save_button.setEnabled(False)
@@ -52,6 +67,9 @@ class UcalCalibration:
         controls.addWidget(self.read_button)
         controls.addStretch()
         ml.addLayout(controls)
+        ml.addWidget(label("Bateria: o teclado mostra nele mesmo. Aperte Fn + Alt e veja as teclas de 1 a 0 (0 a 100%). "
+                           "O Syntra ainda não consegue ler esse número.", "muted", wrap=True))
+        self._build_report()
         self.calibration_box, lay = section(
             "Calibrar teclas",
             "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em branco; clique no "
@@ -84,17 +102,99 @@ class UcalCalibration:
         self._restore_snapshot_ready = False
         self._refresh()
 
+    def _toggle_live(self, on: bool) -> None:
+        """Liga ou desliga o envio na hora; a página é refeita porque as opções do teclado mudam."""
+        win, d = self.win, self.d
+        if on:
+            self.finish()                       # calibração em andamento grava na memória: encerra antes
+        if not win.set_ucal_live(d, on):
+            self.live_switch.blockSignals(True)
+            self.live_switch.setChecked(False)
+            self.live_switch.blockSignals(False)
+            return
+        QTimer.singleShot(0, win, lambda: win.go(f"dev:{d.id}"))
+
     def set_sync(self, info) -> None:
         """Mostra o estado de sincronização (``ucal_sync.SyncInfo``); o editor só trava enquanto grava ou confere."""
         self.state_pill.setText(info.title)
         if self.state_pill.property("tone") != info.tone:
             self.state_pill.setProperty("tone", info.tone)
             repolish(self.state_pill)
-        self.memory_status.setText(info.detail)
-        self.save_button.setEnabled(info.can_save)
+        live = self.d.live
+        self.state_pill.setText("Ao vivo" if live else info.title)
+        self.memory_status.setText("Modo ao vivo ligado: o que você muda aqui aparece no teclado sem gravar. Para "
+                                   "gravar na memória ou calibrar, desligue." + (f" Problema: {self.d.live_error}."
+                                   if self.d.live_error else "") if live else info.detail)
+        self.save_button.setEnabled(info.can_save and not live)
         self.read_button.setEnabled(info.can_read)
         for widget in self.editable_sections:
-            widget.setEnabled(not info.busy)
+            widget.setEnabled(live or not info.busy)
+        self.calibration_box.setEnabled(not live)     # calibrar grava na memória e o envio ao vivo cobriria o LED
+
+    # -- relatório: o que o teclado diz x o que a pessoa vê (só leitura) -------------------------------------
+    def _build_report(self) -> None:
+        self.notes: list[str] = []
+        self._effect_text = ""
+        self.report_box, rl = section(
+            "Conferir efeitos e gerar relatório",
+            "Troque o efeito no próprio teclado (Fn + Ins), clique em Ler efeito atual, escreva o que está vendo e "
+            "clique em Anotar. No fim, Copiar relatório e cole na conversa. Nada é gravado no teclado.",
+        )
+        self.report_state = label("Nenhum efeito lido ainda.", "muted", wrap=True)
+        rl.addWidget(self.report_state)
+        row = QHBoxLayout()
+        read = button("Ler efeito atual", "primary")
+        read.clicked.connect(self._read_effect)
+        row.addWidget(read)
+        self.seen = QLineEdit()
+        self.seen.setPlaceholderText("O que você vê (ex.: onda da esquerda para a direita)")
+        self.seen.setAccessibleName("O que o teclado está mostrando")
+        self.seen.returnPressed.connect(self._note)
+        row.addWidget(self.seen, 1)
+        self.note_button = button("Anotar")
+        self.note_button.setEnabled(False)
+        self.note_button.clicked.connect(self._note)
+        row.addWidget(self.note_button)
+        rl.addLayout(row)
+        self.copy_report = button("Copiar relatório", "quiet")
+        self.copy_report.clicked.connect(self._copy_report)
+        rl.addWidget(self.copy_report, 0, Qt.AlignLeft)
+
+    def _read_effect(self) -> None:
+        def done(res, exc) -> None:
+            if exc is not None:
+                self._effect_text = ""
+                self.report_state.setText(f"Não consegui ler: {exc}")
+            else:
+                self._effect_text = res[1]
+                self.report_state.setText(f"O teclado diz: {res[1]}")
+            self.note_button.setEnabled(exc is None)
+        self.win.worker.submit(lambda: ucal_report.current_effect(self.d), done)
+
+    def _note(self) -> None:
+        if not self._effect_text:
+            return
+        seen = self.seen.text().strip() or "igual ao nome"
+        self.notes.append(f"- {self._effect_text} -> visto: {seen}")
+        self.seen.clear()
+        self.report_state.setText(f"Anotado ({len(self.notes)}). Troque o efeito no teclado e leia de novo.")
+        self._effect_text = ""
+        self.note_button.setEnabled(False)
+
+    def _copy_report(self) -> None:
+        notes = list(self.notes)
+
+        def done(text, exc) -> None:
+            if exc is not None:
+                self.win.toast(f"Ucal Pro: {exc}", "error")
+                return
+            QGuiApplication.clipboard().setText(text)
+            try:
+                (config_dir() / "ucal-relatorio.txt").write_text(text, encoding="utf-8")
+            except OSError:
+                pass   # a cópia na área de transferência já basta
+            self.win.toast("Relatório copiado: é só colar na conversa.", "success")
+        self.win.worker.submit(lambda: ucal_report.build(self.d, notes, __version__), done)
 
     def _store(self) -> None:
         if self.on_store is not None and self.save_button.isEnabled():

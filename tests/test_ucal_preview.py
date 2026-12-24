@@ -68,7 +68,7 @@ def test_animated_effects_change_over_time(device, effect):
     assert len(frames) > 1
 
 
-@pytest.mark.parametrize("effect", [3, 15, 16, 17])
+@pytest.mark.parametrize("effect", [15, 16, 17])
 def test_effects_without_color_selector_are_rainbow_whatever_the_palette(device, effect):
     zone = device.zones[0]
     frame = native_preview(effect, zone, 1.3, PALETTE, 0)
@@ -128,3 +128,10 @@ def test_window_clock_animates_native_effects_of_the_ucal_and_keeps_images_still
     frames = {tuple(preview_frame(native, device, preview_time(native, device, t / 2), EffectState())[0])
               for t in range(8)}
     assert len(frames) > 1
+
+
+def test_color_cycle_lights_the_whole_keyboard_the_same_and_changes(device):
+    """O que o dono viu no teclado: todas as teclas na mesma cor, trocando devagar."""
+    zone = device.zones[0]
+    first, later = (_lit(native_preview(3, zone, t, PALETTE, 0)) for t in (1.0, 4.0))
+    assert len(set(first)) == 1 and len(set(later)) == 1 and first[0] != later[0]

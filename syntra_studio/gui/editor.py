@@ -357,6 +357,9 @@ class LightingEditor(QWidget):
             native = getattr(self.device, "native_for_app_effect", None)
             hw_id = native(key) if (native is not None and self.hw is not None) else None
             self._set_mode(f"hw:{hw_id}" if hw_id else f"sw:{key}")  # o teclado roda sozinho o que ele sabe rodar
+            slot = self.device.app_effect_color_slot(key) if hw_id and hasattr(self.device, "app_effect_color_slot") else None
+            if slot is not None:
+                self._put({"color_slot": slot}, True)  # depois da troca: a troca traz a cor guardada no teclado
             return
         source = key[3:]
         canvas = self.win.manager.canvas

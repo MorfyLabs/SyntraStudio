@@ -57,6 +57,8 @@ class UiPrefs:
     optimizer: dict = field(default_factory=dict)
     # Syntra Mobile: a ponte na rede local só liga se a pessoa pedir
     mobile: bool = False
+    # Aviso de bateria fraca (%); 0 = sem aviso
+    battery_low: int = 20
     # Luzes apagadas pelo botão (Todos ou um aparelho) e o que cada aparelho mostrava antes:
     # {id: {"mode", "zones"}}. Em disco, para "Acender" devolver tudo mesmo depois de reabrir o app
     lights_off: bool = False
@@ -85,6 +87,7 @@ class UiPrefs:
             active_profile=str(raw.get("active_profile") or ""),
             profile_dirty=bool(raw.get("profile_dirty", False)),
             mobile=raw.get("mobile") is True,
+            battery_low=low if (low := raw.get("battery_low")) in (0, 10, 15, 20, 30) else 20,
             lights_off=raw.get("lights_off") is True,
             lights_before={str(k): v for k, v in (raw.get("lights_before") or {}).items() if isinstance(v, dict)},
         )
@@ -117,6 +120,14 @@ class UiPrefs:
                 z.pop(k, None)
             else:
                 z[k] = v
+
+    def swap_zones(self, dev_id: str, i: int, j: int) -> None:
+        zones = self.devices.get(dev_id, {}).get("zones", {})
+        a, b = zones.pop(str(i), None), zones.pop(str(j), None)
+        if a:
+            zones[str(j)] = a
+        if b:
+            zones[str(i)] = b
 
     def save(self, path: Path | None = None) -> None:
         _write_json(path or config_dir() / "ui.json", asdict(self))
@@ -364,7 +375,7 @@ class ProfileStore:
                 zones = d.resizable_zones()
                 if saved.zones is not None and zones and saved.zones != _current_zones(manager, d):
                     # zone_sizes guarda todas as zonas, na ordem do dispositivo
-                    manager.resize_zones(d, {zi: saved.zones[zi] for zi, _lo, _hi in zones if zi < len(saved.zones)})
+                    manager.restore_zones(d, saved.zones)
                 else:
                     manager.apply(d)
                 report.applied.append(d.name)

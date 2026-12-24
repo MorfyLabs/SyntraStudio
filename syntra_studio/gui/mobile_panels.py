@@ -15,12 +15,17 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QTimer
 
 from .. import gamepad as gp
+from .. import jbl_proto
+from .. import pad_vibe
 from .. import keyboard_model as km
 from .. import winmouse
 from ..color import RGB
 from ..isengard import fan_rpm_options, pump_rpm_options, selected_values, temperature_options
 from ..mobile_server import ActionError
 from .editor import APP_EFFECTS, mode_info, norm_mode, slider_to_speed, speed_to_slider
+from ..devices import commander_xt
+from . import outputs
+from .device_photos import board_name
 from .widgets import DEVICE_ICONS, ZONE_KINDS
 
 if TYPE_CHECKING:
@@ -171,6 +176,7 @@ def _light(win: "MainWindow", d) -> list[dict]:
     if ucal:
         out.append(_ucal_memory(win, d))
     out += _outputs(win, d)
+    out += _stored_light(win, d)
     if not getattr(d, "static_only", False):
         out.append(_calibration(win, d))
     kind = getattr(d, "type_name", "")
@@ -179,6 +185,20 @@ def _light(win: "MainWindow", d) -> list[dict]:
     if kind == "Teclado" or ucal:
         out += _keyboard(win, key)
     return out
+
+
+def _stored_light(win: "MainWindow", d) -> list[dict]:
+    """Luz ao ligar o PC, na memória do aparelho (RAM, placa-mãe); um botão por efeito, com confirmação."""
+    from .. import memory_light
+    from . import memory_box
+
+    fields = []
+    for key, name in memory_light.options(d.memory_effects()):
+        def save(key=key) -> str:
+            memory_box.store(win, d, key)
+            return "Gravando na memória do aparelho…"
+        fields.append(press(f"mem.{key}", f"Gravar: {name}", save, confirm=memory_box.store_request(win, d, key)[1]))
+    return [section("Luz ao ligar o PC", fields, "chip")] if fields else []
 
 
 def _ucal_memory(win: "MainWindow", d) -> dict:
@@ -194,12 +214,19 @@ def _ucal_memory(win: "MainWindow", d) -> dict:
         sync.read(d, "celular", discard=discard)
         return "Lendo o teclado…"
 
-    fields = [info(f"{status.title}. {status.detail}")]
+    def live(on: bool) -> str:
+        if not win.set_ucal_live(d, on):
+            raise ActionError(f"Modo ao vivo: {d.live_error}")
+        _rebuild_if_open(win, f"dev:{d.id}")
+        return "Modo ao vivo ligado" if on else "Modo ao vivo desligado"
+
+    fields = [info(f"{status.title}. {status.detail}"),
+              toggle("ucal.live", "Modo ao vivo (segue os efeitos do Syntra)", getattr(d, "live", False), live)]
     if status.can_read:
         fields.append(press("ucal.read", "Ler do teclado", read,
                             confirm="Há alterações que ainda não foram gravadas. Ler o teclado descarta esse rascunho. "
                                     "Continuar?" if discard else ""))
-    if status.can_save:
+    if status.can_save and not getattr(d, "live", False):   # ao vivo, o PC também só grava com o modo desligado
         fields.append(press("ucal.save", "Gravar na memória do teclado", save, primary=True,
                             confirm="Gravar na memória do teclado a luz escolhida aqui?"))
     return section("Memória do teclado", fields, "keyboard")
@@ -290,9 +317,16 @@ def _outputs(win: "MainWindow", d) -> list[dict]:
             return "Ordem trocada"
 
         p = f"zone.{zi}"
-        fields = [text(f"{p}.name", "Nome", meta.get("name", ""), set_name, placeholder=zone.name),
-                  choice(f"{p}.kind", "Tipo", meta.get("kind", "strip"), ZONE_KINDS, set_kind)]
-        if zi in resizable:
+        kind = meta.get("kind") or outputs.default_kind(d, zi)
+        kind = kind if kind in dict(ZONE_KINDS) else "generic"
+        factory = outputs.output_name(d, zi, board_name())
+        fields = [text(f"{p}.name", "Nome", meta.get("name", ""), set_name, placeholder=factory),
+                  choice(f"{p}.kind", "Tipo", kind, ZONE_KINDS, set_kind)]
+        if commander_xt.is_xt(d.name) and zi:
+            fields.append(choice(f"{p}.fan", "Tipo de fan", str(commander_xt.port_size(zone.led_count)),
+                                 [(str(n), t) for n, t in commander_xt.FAN_TYPES],
+                                 lambda v, set_leds=set_leds: set_leds(int(v))))
+        elif zi in resizable:
             lo, hi = resizable[zi]
             fields.append(slider(f"{p}.leds", "Quantidade de LEDs", zone.led_count, lo, hi, set_leds))
         else:
@@ -314,12 +348,12 @@ def _outputs(win: "MainWindow", d) -> list[dict]:
                 ]
         fields.append(press(f"{p}.identify", "Piscar só esta saída", identify))
         if hasattr(d, "move_zone") and len(d.zones) > 1:
-            if zi > 0:
+            if outputs.can_move(d, zi, zi - 1):
                 fields.append(press(f"{p}.up", "Subir esta saída", lambda move=move, to=zi - 1: move(to)))
-            if zi < len(d.zones) - 1:
+            if outputs.can_move(d, zi, zi + 1):
                 fields.append(press(f"{p}.down", "Descer esta saída", lambda move=move, to=zi + 1: move(to)))
-        name = meta.get("name") or zone.name
-        out.append(section(f"Saída {zi + 1}: {name} ({zone.led_count} LEDs)", fields, meta.get("kind", "strip")))
+        name = meta.get("name") or factory
+        out.append(section(f"Saída {zi + 1}: {name} ({zone.led_count} LEDs)", fields, kind))
     return out
 
 
@@ -411,9 +445,58 @@ def _peripheral(win: "MainWindow", periph) -> list[dict]:
         if periph.name == inventory.K619_NAME:
             out += _k619(win, periph)
         out += _keyboard(win, key)
+    elif jbl_proto.USB_ID in periph.ids:
+        out += _jbl(win, periph)
     else:
         out.append(section("Fone", [info("O Syntra ainda não controla este fone: não há o que ajustar.")], "headset"))
     return out
+
+
+def _jbl(win: "MainWindow", periph) -> list[dict]:
+    """Luz do logo, tom lateral e desligamento do JBL Quantum 610: o envio é o mesmo da página do PC, que se abre."""
+    key = f"periph:{periph.key}"
+    light = jbl_proto.Light.from_dict(win.prefs.devices.get(periph.key, {}).get("jbl_light"))
+    first = light.keys[0] if light.keys else jbl_proto.Key("#ff6a00", "solid", 0)
+
+    def panel():
+        return _pc_page(win, key).panel
+
+    def change(**values) -> str:
+        p = panel()
+        p._change(**values)
+        p.flush()
+        return ""
+
+    def block(method: str, value: str) -> str:
+        p = panel()
+        p.block = 0
+        getattr(p, method)(value)
+        p.flush()
+        return ""
+
+    def head(method: str, value: str, done: str) -> str:
+        if not value:
+            return ""
+        p = panel()
+        p._write(lambda h: getattr(h, method)(int(value)))
+        return done
+
+    presets = [(k, v[0]) for k, v in jbl_proto.PRESETS.items()] + [("custom", "Personalizado")]
+    lights = [toggle("jbl.on", "Luz do logo", light.on, lambda v: change(on=v)),
+              choice("jbl.preset", "Estilo", light.preset, presets, lambda v: change(preset=v))]
+    if light.preset == "custom":
+        lights += [color("jbl.color", "Cor", first.color, lambda v: block("_color", v)),
+                   choice("jbl.effect", "Efeito", first.effect, [(k, n) for k, n, _v in jbl_proto.EFFECTS],
+                          lambda v: block("_effect", v))]
+    now = min((v for _n, v in jbl_proto.SPEEDS), key=lambda v: abs(v - light.frames()[0]))
+    lights.append(choice("jbl.speed", "Velocidade", now, [(v, n) for n, v in jbl_proto.SPEEDS],
+                         lambda v: block("_speed", v)))   # como no PC: o estilo pronto vira personalizado
+    pick = [("", "Escolher…")]
+    sound = [choice("jbl.sidetone", "Retorno do microfone", "", pick + list(jbl_proto.SIDETONE),
+                    lambda v: head("set_sidetone", v, "Retorno do microfone enviado")),
+             choice("jbl.autooff", "Desligar sozinho", "", pick + list(jbl_proto.AUTO_OFF_CHOICES),
+                    lambda v: head("set_auto_off", v, "Tempo para desligar enviado"))]
+    return [section("Iluminação", lights, "sparkles"), section("Fone", sound, "headset")]
 
 
 def _pc_page(win: "MainWindow", key: str):
@@ -670,6 +753,29 @@ def _pad(win: "MainWindow", pad) -> list[dict]:
         for name, label in (("rumble_l", "Força nos jogos: motor esquerdo"), ("rumble_r", "Força nos jogos: motor direito")):
             fields.append(slider(name, label, cfg.get(name, 100), 0, 100, lambda v, name=name: save(**{name: v}), unit="%"))
         out.append(section("Vibração", fields, "bolt"))
+    if pad.family == "xbox":
+        vibe = dict(cfg.get("vibe") or {})
+
+        def set_vibe(field: str, value) -> str:
+            return save(vibe={**vibe, field: value})
+
+        def set_fx(effect: str, **values) -> str:
+            fx = dict(vibe.get("fx") or {})
+            fx[effect] = {**fx.get(effect, {}), **values}
+            return set_vibe("fx", fx)
+
+        fields = [toggle("vibe.triggers", "Vibrar os gatilhos conforme LT e RT", vibe.get("triggers"),
+                         lambda v: set_vibe("triggers", v)),
+                  toggle("vibe.sides", "Vibrar os lados (LT no direito, RT no esquerdo)", vibe.get("sides"),
+                         lambda v: set_vibe("sides", v))]
+        for name, (label, _steps) in pads.PATTERNS.items():
+            on = (vibe.get("fx") or {}).get(name, {}).get("on")
+            fields.append(toggle(f"vibe.{name}.on", f"{label} ao apertar um botão", on,
+                                 lambda v, name=name: set_fx(name, on=v)))
+            if on:
+                fields.append(choice(f"vibe.{name}.button", f"{label}: botão", pad_vibe.effect_button(vibe, name),
+                                     pad_vibe.BUTTONS.items(), lambda v, name=name: set_fx(name, button=v)))
+        out.append(section("Vibração nos botões e gatilhos", fields, "bolt"))
     if pad.family == "ps5":
         h = dict(cfg.get("haptic") or {})
 
@@ -783,7 +889,15 @@ def _isengard(win: "MainWindow") -> list[dict]:
         win.isengard_page.display_refresh_interval.setValue(float(value))
         return ""
 
-    fields = [toggle("isen.enabled", "Enviar dados para o display", win.isengard.transmission_enabled(), transmit)]
+    def screen(action: str, done: str) -> str:
+        win.isengard.request(action)
+        saved()
+        return done
+
+    fields = [toggle("isen.screen", "Tela ligada", win.isengard.screen_on(),
+                     lambda on: screen("on" if on else "off", "Tela " + ("ligada" if on else "desligada"))),
+              press("isen.wake", "Acordar a tela", lambda: screen("pulse", "Acordando a tela")),
+              toggle("isen.enabled", "Enviar dados para o display", win.isengard.transmission_enabled(), transmit)]
     for name, title, options, current in (
             ("temperature_sensor", "Temperatura", temperature_options(snap, win.manager.config.fans), values["temperature"]),
             ("pump_rpm_sensor", "Bomba (RPM)", pump_rpm_options(snap, win.manager.config.fans), values["pump_rpm"]),

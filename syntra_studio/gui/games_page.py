@@ -1287,6 +1287,8 @@ class GamesPage(QWidget):
         self.win.games.set_rgb_on_game(on)
         self.win._save_timer.start()
         self.win.toast("RGB ON GAME " + ("ativado" if on else "desativado"))
+        if on:
+            self.win.ucal_live_for_games()
         self.refresh()
 
     def refresh(self, source=None) -> None:

@@ -27,8 +27,20 @@ UninstallDisplayIcon={app}\SyntraStudio.exe
 UninstallDisplayName=Syntra Studio
 Compression=lzma2/max
 SolidCompression=yes
+; o Syntra roda como administrador: o fechamento automático do Windows não o alcança e dava erro. Ver [Code].
+CloseApplications=no
+; tema escuro do Syntra (Inno Setup 6.7 ou mais novo; num mais antigo sai o visual claro de sempre)
+#if Ver >= 0x06070000
+WizardStyle=modern dark includetitlebar
+WizardBackColor=#0C0E17
+WizardImageFile=wizard-large.png
+WizardImageBackColor=#0C0E17
+WizardSmallImageFile=wizard-small.png
+WizardSmallImageBackColor=#0C0E17
+DisableWelcomePage=no
+#else
 WizardStyle=modern
-CloseApplications=force
+#endif
 RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -67,7 +79,73 @@ Filename: "{app}\SyntraStudio.exe"; Description: "{cm:LaunchProgram,Syntra Studi
 ; atualização silenciosa (vinda do próprio app): reabre sozinho
 Filename: "{app}\SyntraStudio.exe"; Flags: nowait shellexec; Check: WizardSilent
 
+[Messages]
+brazilianportuguese.WelcomeLabel1=Syntra Studio
+brazilianportuguese.WelcomeLabel2=Versão [ver]%n%nO RGB, as fans e os sensores do seu PC num lugar só.%n%nSe o Syntra estiver aberto, ele é fechado sozinho e volta depois.
+
 [Code]
+{ --- fechar o Syntra aberto ------------------------------------------------------------------------------ }
+function AppRunning(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'), '/C tasklist /NH /FI "IMAGENAME eq SyntraStudio.exe" | find /I "SyntraStudio.exe"',
+                 '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function WaitClosed(Tries: Integer): Boolean;
+begin
+  while (Tries > 0) and AppRunning() do
+  begin
+    Sleep(500);
+    Tries := Tries - 1;
+  end;
+  Result := not AppRunning();
+end;
+
+{ Primeiro pede (o app devolve fans e controle ao normal e sai), depois força, e só então pede administrador.
+  Sem /T: na atualização pelo app, este instalador é filho do Syntra e seria morto junto. }
+function CloseApp(): Boolean;
+var
+  Code: Integer;
+  Flag: String;
+begin
+  Result := True;
+  if not AppRunning() then
+    exit;
+  Flag := ExpandConstant('{userappdata}\syntra-studio\quit.request');
+  ForceDirectories(ExtractFileDir(Flag));
+  SaveStringToFile(Flag, 'setup', False);
+  Log('Syntra aberto: pedindo para fechar');
+  if not WaitClosed(20) then
+  begin
+    Log('Syntra não fechou sozinho: forçando');
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SyntraStudio.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if not WaitClosed(6) then
+    begin
+      Log('Sem permissão para fechar: pedindo administrador');
+      ShellExec('runas', ExpandConstant('{sys}\taskkill.exe'), '/F /IM SyntraStudio.exe', '', SW_HIDE,
+                ewWaitUntilTerminated, Code);
+      WaitClosed(10);
+    end;
+  end;
+  DeleteFile(Flag);
+  Result := not AppRunning();
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not CloseApp() then
+    Result := 'Não foi possível fechar o Syntra Studio. Feche pelo ícone perto do relógio (Sair) e tente de novo.';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CloseApp();
+end;
+
 { Baixa o instalador oficial do PawnIO (github.com/namazso/PawnIO.Setup) e o abre.
   O próprio instalador do PawnIO pede permissão de administrador. Não roda em
   atualizações silenciosas feitas pelo app. }
@@ -98,6 +176,3 @@ begin
     end;
   end;
 end;
-
-[UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM SyntraStudio.exe /F"; Flags: runhidden; RunOnceId: "KillApp"

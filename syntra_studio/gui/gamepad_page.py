@@ -5,12 +5,17 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
-from .pad_view import MotionView, PadView
+from .. import pad_learn, pad_vibe
+from ..config import config_dir
+from .battery import BatteryGauge
+from .vibe_card import MotorIcon, VibeCard, Wave
+from .pad_view import MotionView, PadView, photo_model
 from .pages import page_scroll, section
+from .raw_mouse import GAMESIR_IDS, MouseKeys, key_event
 from .widgets import SegmentedTabs, AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
 
 
@@ -114,6 +119,13 @@ class GamepadPage(QWidget):
             tabs.append(("movimento", "Movimento", [box]))
         if pad is not None and pad.edge:
             tabs.append(("extras", "Botões extras", [self._edge_section(cfg)]))
+        real = pad is not None and photo_model(pad) is not None
+        self.link = win.gamepads.gamesir if real else None
+        self.pad_keys = MouseKeys(None, GAMESIR_IDS, self._pad_key) if real else None
+        self._learner: pad_learn.Learner | None = None
+        self._learn_queue: list[str] = []
+        if real:
+            tabs.append(("extras", "Botões extras", [self._learn_section()]))
         if pad is not None:
             tabs.append(("drift", "Correção de drift", [self._drift_section(cfg.get("drift") or {})]))
         if pad is not None and pad.family == "ps5":
@@ -128,14 +140,28 @@ class GamepadPage(QWidget):
         outer.addWidget(self.tab_bar, 0, Qt.AlignLeft)
 
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
-        stage, sl = section("Ao vivo", "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram "
-                                       "quanto estão apertados/inclinados.")
+        hint = ("Os botões acendem na foto de frente, inclusive LB e RB; LT e RT na de costas. L4, R4, L5, R5, M, "
+                "Share e a bateria dependem do modo do controle: veja a aba Botões extras." if real else
+                "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram quanto estão "
+                "apertados/inclinados.")
+        stage, sl = section("Ao vivo", hint)
+        self.battery = BatteryGauge(self.win, width=160, low=35, middle=70)
+        self.battery.setVisible(False)
+        sl.addWidget(self.battery, 0, Qt.AlignHCenter)
         self.view = PadView()
-        self.view.setMinimumHeight(430)
+        self.view.setMinimumHeight(350 if real else 430)
         sl.addWidget(self.view, 1)
+        self.diag = label("", "muted", wrap=True)
+        self.diag.setVisible(self.link is not None)
+        self.diag.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.diag_copy = button("Copiar diagnóstico", "quiet")
+        self.diag_copy.setVisible(self.link is not None)
+        self.diag_copy.clicked.connect(self._copy_diag)
         self.pressed = label("Nenhum botão apertado", "muted")
         self.pressed.setAlignment(Qt.AlignHCenter)
         sl.addWidget(self.pressed)
+        sl.addWidget(self.diag)
+        sl.addWidget(self.diag_copy, 0, Qt.AlignHCenter)
         self.editing = label("", "muted", wrap=True)
         self.editing.setVisible(bool(self.edit_game))
         if self.edit_game:
@@ -171,6 +197,8 @@ class GamepadPage(QWidget):
 
         body = AdaptiveRow(18)
         body.add(stage, 5)
+        if real:
+            body.box.setAlignment(stage, Qt.AlignTop)     # sem esticar até o fim das opções
         body.add(right, 4)
         outer.addWidget(body, 1)
 
@@ -256,6 +284,40 @@ class GamepadPage(QWidget):
         """Ajustes mostrados: os do padrão ou, editando um perfil de jogo, o perfil por cima do padrão."""
         return gp.effective_cfg(self._root(), self.edit_game)
 
+    def _vibe_rows(self, rl: QVBoxLayout, vibe: dict) -> None:
+        """Um cartão por opção: LT/RT conforme a pressão e um efeito por botão."""
+        rl.addWidget(label("Conforme a pressão de LT e RT", "h2"))
+        self.vibe_checks: dict[str, ToggleSwitch] = {}
+        for key, title, hint, spots in (
+                ("triggers", "Vibrar os gatilhos", "LT no gatilho esquerdo, RT no direito.", ((14, 8), (40, 8))),
+                ("sides", "Vibrar os lados do controle", "LT vibra o lado direito, RT o esquerdo.", ((12, 27), (42, 27)))):
+            card = VibeCard(title, hint, bool(vibe.get(key)), MotorIcon(self.win, spots))
+            card.toggled.connect(lambda on, k=key: self._set_vibe(k, on))
+            self.vibe_checks[key] = card.switch
+            rl.addWidget(card)
+        rl.addWidget(label("Efeitos ao apertar um botão", "h2"))
+        self.vibe_buttons: dict[str, QComboBox] = {}
+        for key, (title, steps) in self.win.gamepads.PATTERNS.items():
+            card = VibeCard(title, "", bool((vibe.get("fx") or {}).get(key, {}).get("on")), Wave(self.win, steps))
+            card.toggled.connect(lambda on, k=key: self._set_fx(k, on=on))
+            combo, test = card.add_effect_row(pad_vibe.BUTTONS, pad_vibe.effect_button(vibe, key))
+            combo.currentIndexChanged.connect(lambda _i, k=key, c=combo: self._set_fx(k, button=c.currentData()))
+            test.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
+            self.vibe_checks[key], self.vibe_buttons[key] = card.switch, combo
+            rl.addWidget(card)
+        rl.addWidget(label("Funciona com o Syntra aberto. Os motores costumam só começar a girar com uns 10 a 20% "
+                           "de pressão.", "muted", wrap=True))
+
+    def _set_vibe(self, key: str, value) -> None:
+        vibe = dict(self._cfg().get("vibe") or {})
+        vibe[key] = value
+        self._set(vibe=vibe)
+
+    def _set_fx(self, key: str, **values) -> None:
+        fx = dict((self._cfg().get("vibe") or {}).get("fx") or {})
+        fx[key] = {**fx.get(key, {}), **values}
+        self._set_vibe("fx", fx)
+
     def _rumble_section(self, pad, cfg: dict) -> QWidget:
         box, rl = section("Vibração", "Teste os motores e ajuste a força da vibração que os jogos mandam.")
         tests = []
@@ -265,13 +327,16 @@ class GamepadPage(QWidget):
             b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
             tests.append(b)
         rl.addWidget(_flow(tests))
-        rl.addWidget(label("Padrões", "field"))
-        patterns = []
-        for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
-            b = button(text)
-            b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
-            patterns.append(b)
-        rl.addWidget(_flow(patterns))
+        if pad.family == "xbox":
+            self._vibe_rows(rl, cfg.get("vibe") or {})
+        else:
+            rl.addWidget(label("Padrões", "field"))
+            patterns = []
+            for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
+                b = button(text)
+                b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
+                patterns.append(b)
+            rl.addWidget(_flow(patterns))
         rl.addWidget(label("Força da vibração dos jogos", "h2"))
         for key, text in (("rumble_l", "Motor esquerdo (forte)"), ("rumble_r", "Motor direito (fraco)")):
             r = QHBoxLayout()
@@ -532,6 +597,94 @@ class GamepadPage(QWidget):
             el.addLayout(row)
         return box
 
+    # -- GameSir: ensinar os botões extras ----------------------------------------------------
+    def _learn_section(self) -> QWidget:
+        box, el = section("Botões extras",
+                          "O Windows não diz qual é L4, R4, L5, R5, M ou Share. L4 e R4 já vêm reconhecidos pelas teclas de "
+                          "trocar de música que mandam; nos outros, clique em ensinar e aperte o botão: o "
+                          "Syntra guarda o que ele manda e passa a acender na foto com esta página aberta.")
+        self.learn_rows: dict[str, tuple] = {}
+        for name, title in pad_learn.BUTTONS.items():
+            row = QHBoxLayout()
+            lab = label(title)
+            lab.setMinimumWidth(56)
+            info = label("", "muted", wrap=True)
+            teach = button("Ensinar", "quiet")
+            teach.clicked.connect(lambda _=False, n=name: self._learn([n]))
+            row.addWidget(lab)
+            row.addWidget(info, 1)
+            row.addWidget(teach)
+            el.addLayout(row)
+            self.learn_rows[name] = (info, teach)
+        row = QHBoxLayout()
+        self.learn_all = button("Ensinar todos", "primary")
+        self.learn_all.clicked.connect(self._learn_all_clicked)
+        forget = button("Esquecer", "quiet")
+        forget.clicked.connect(lambda: self._set(extras=None) or self._show_learned())
+        row.addWidget(self.learn_all)
+        row.addWidget(forget)
+        row.addStretch()
+        el.addLayout(row)
+        self.mode_note = label("", "muted", wrap=True)
+        self.mode_note.setVisible(False)
+        el.addWidget(self.mode_note)
+        self._show_learned()
+        return box
+
+    def _show_learned(self) -> None:
+        taught = self._cfg().get("extras") or {}
+        saved = pad_learn.with_paddles(taught)
+        waiting = self._learner.target if self._learner else ""
+        names = NAMES["xbox"]
+        for name, (info, teach) in self.learn_rows.items():
+            signal = saved.get(name)
+            text = "ainda não ensinado" if signal is None else pad_learn.describe(signal, names)
+            if signal and signal != taught.get(name):
+                text += " (reconhecido sozinho; se os lados estiverem trocados, ensine de novo)"
+            if signal and pad_learn.usable(signal) and list(saved.values()).count(signal) > 1:
+                text += " (o mesmo de outro botão: não dá para separar)"
+            info.setText(f"Aperte {pad_learn.BUTTONS[name]} agora…" if name == waiting else text)
+            teach.setEnabled(not waiting)
+        self.learn_all.setText("Parar" if waiting else "Ensinar todos")
+
+    def _learn_all_clicked(self) -> None:
+        if self._learner:
+            self._stop_learning()
+        else:
+            self._learn(list(pad_learn.BUTTONS))
+
+    def _learn(self, names: list[str]) -> None:
+        self._learn_queue = list(names)
+        self._next_lesson()
+
+    def _next_lesson(self) -> None:
+        now = time.monotonic()
+        self._learner = (pad_learn.Learner(self._learn_queue.pop(0), self._down_now(now), now)
+                         if self._learn_queue else None)
+        self._show_learned()
+
+    def _stop_learning(self) -> None:
+        self._learner, self._learn_queue = None, []
+        self._show_learned()
+
+    def _down_now(self, now: float) -> frozenset:
+        pad = self.win.gamepads.pad(self.pad_id)
+        common = {f"pad:{b}" for b in pad.state.buttons if b not in pad_learn.BUTTONS} if pad else set()
+        return self.link.signals(now) | common
+
+    def _learn_tick(self, now: float) -> None:
+        if self._learner is None:
+            return
+        signal = self._learner.feed(self._down_now(now), now)
+        if signal is not None:
+            self._set(extras={**(self._cfg().get("extras") or {}), self._learner.target: signal})
+            self._next_lesson()
+
+    def _pad_key(self, packet: bytes) -> None:
+        event = key_event(packet)
+        if event is not None:
+            self.link.hold(f"tecla:{event[0]}", event[1], time.monotonic())
+
     def _set_remap(self, src: str, action: str) -> None:
         remap = dict(self._cfg().get("remap") or {})
         if action:
@@ -708,6 +861,20 @@ class GamepadPage(QWidget):
         return gp.apply_drift(pad.state, d) if d.get("on") else pad.state
 
     # -- ao vivo (chamado pelo relógio de 40 ms da janela) ------------------------------------
+    def _diag_text(self) -> str:
+        saved = self._cfg().get("extras") or {}
+        taught = ", ".join(f"{pad_learn.BUTTONS[n]}={saved[n]}" for n in pad_learn.BUTTONS if n in saved) or "nenhum"
+        return f"{self.link.status()}\n{self.win.gamepads.xinput_battery_note()}\nbotões ensinados: {taught}"
+
+    def _copy_diag(self) -> None:
+        text = self._diag_text()
+        QGuiApplication.clipboard().setText(text)
+        try:
+            (config_dir() / "gamesir-diagnostico.txt").write_text(text, encoding="utf-8")
+        except OSError:
+            pass   # a cópia na área de transferência já basta
+        self.win.toast("Diagnóstico copiado: é só colar na conversa.", "success")
+
     def tick(self) -> None:
         self._tick()
 
@@ -726,6 +893,17 @@ class GamepadPage(QWidget):
             if time.monotonic() >= self._cal_until:
                 self._finish_calibration()
         now = time.monotonic()
+        self._learn_tick(now)
+        # 1x por segundo e nunca por cima de um texto selecionado (senão não dá para copiar à mão)
+        if self.link is not None and now - getattr(self, "_diag_at", 0) > 1.0 and not self.diag.hasSelectedText():
+            self._diag_at = now
+            self.diag.setText(self._diag_text())
+            self.mode_note.setVisible(self.link.silent)
+            if self.link.silent and not self.mode_note.text():
+                self.mode_note.setText(
+                    "O controle está no modo PC, e nele não informa a bateria. Para trocar para o modo Xbox, segure os "
+                    "botões Xbox + Share por 3 segundos (instrução da GameSir) e deixe esta página aberta: a porcentagem "
+                    "aparece aqui. A mesma combinação volta ao modo PC.")
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now
             self._update_virtual_info()
@@ -778,11 +956,20 @@ class GamepadPage(QWidget):
         bits = [{"ps5": "PlayStation 5", "ps4": "PlayStation 4", "xbox": "Modo Xbox", "generic": "Genérico"}[pad.family],
                 pad.connection]
         s = pad.state
-        if s.battery is not None:
-            bits.append(f"Bateria {s.battery}%" + (" · carregando" if s.charging else ""))
-        elif s.charging:
-            bits.append("Com fio")
         self.sub.setText(" · ".join(bits))
+        self._update_battery(pad)
+
+    def _update_battery(self, pad) -> None:
+        """Só o desenho e a porcentagem (pedido do usuário). No XInput o Windows informa degraus: 5, 30, 65 ou 100;
+        quando não informa o nível, aparece "Sem leitura"."""
+        s = pad.state
+        self.battery.set_level(s.battery, s.charging, "Com fio" if s.battery is None and s.charging else "")
+        known = pad.family == "xbox" or s.battery is not None or s.charging
+        if photo_model(pad):                     # no G7 Pro a bateria vai no desenho, em cima dos dois controles
+            self.view.set_battery(self.battery)
+            self.battery.setVisible(False)
+        else:
+            self.battery.setVisible(known)
 
     def refresh(self, source=None) -> None:
         pad = self.win.gamepads.pad(self.pad_id)
@@ -790,6 +977,19 @@ class GamepadPage(QWidget):
             self.title.setText(self.win.prefs.device_name(self.pad_id, pad.name))
             self._draw(pad)
             self._update_sub(pad)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self.link is not None:
+            self.link.start()
+            self.pad_keys.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self.link is not None:
+            self.link.stop()
+            self.pad_keys.stop()
+            self._stop_learning()
 
     def set_theme(self, p) -> None:
         self.view.set_theme(p)

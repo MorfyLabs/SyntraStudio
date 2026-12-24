@@ -6,9 +6,11 @@ tudo de novo para comparar. A lógica fica separada do transporte (``Transport``
 """
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
@@ -40,6 +42,44 @@ class Collection:
     def line(self) -> str:
         return (f"{self.vid:04X}:{self.pid:04X}  página 0x{self.usage_page:04X} uso 0x{self.usage:02X}  "
                 f"entrada {self.in_len} / saída {self.out_len} / feature {self.feature_len} bytes")
+
+
+_TALK = threading.RLock()    # uma conversa com o mouse por vez: as respostas chegam a todos os que estão ouvindo
+
+
+_seen: dict[str, set[bytes]] = {}
+
+
+def _log_change(what: str, payload: bytes) -> None:
+    """Registra cada resposta diferente do mouse uma vez (para comparar, por exemplo, ON e ECO).
+
+    A bateria alterna entre dois valores a cada leitura: registrar toda troca enchia o arquivo."""
+    seen = _seen.setdefault(what, set())
+    if payload not in seen and len(seen) < 60:
+        seen.add(payload)
+        log.info("mouse, %s: %s", what, payload.hex(" "))
+
+
+def _log_event(payload: bytes) -> None:
+    """Todo aviso que não é do DPI vai para o registro, mesmo repetido: é assim que se descobre o que a chave ECO/ON e o
+    botão Mode mandam. Os do DPI continuam uma vez só."""
+    global _events_left
+    if len(payload) > 5 and payload[5] & 0x01:
+        _log_change("aviso", payload)
+    elif _events_left > 0:
+        _events_left -= 1
+        log.info("mouse, aviso: %s", payload.hex(" "))
+
+
+_events_left = 300
+
+
+def _exclusive(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _TALK:
+            return fn(*args, **kwargs)
+    return run
 
 
 def list_collections(vids: tuple[int, ...] = MOUSE_VIDS) -> list[Collection]:
@@ -91,6 +131,7 @@ class Dump:
     blocks: dict[int, bytes | None] = field(default_factory=dict)   # endereço -> dados (None = sem resposta ou status != 0)
     raw: dict[int, bytes] = field(default_factory=dict)             # endereço -> os 16 bytes de dados da resposta, como vieram
     events: list[bytes] = field(default_factory=list)
+    battery_raw: bytes | None = None    # resposta inteira do comando 4: serve para comparar o mouse em ON e em ECO
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
@@ -99,6 +140,8 @@ class Dump:
             raw = self.raw.get(a)
             shown = " ".join(f"{b:02x}" for b in d) if d is not None else ("status diferente de 0" if raw else "sem resposta")
             rows.append(f"{a:04x}: {shown}" + (f"   [bruto: {' '.join(f'{b:02x}' for b in raw)}]" if raw else ""))
+        if self.battery_raw:
+            rows.append("bateria (bruto): " + " ".join(f"{b:02x}" for b in self.battery_raw))
         if self.events:
             rows.append(f"{len(self.events)} evento(s) do mouse durante a leitura")
         return "\n".join(rows + self.errors)
@@ -128,6 +171,10 @@ def dump(t: Transport, ranges=DEFAULT_RANGES, timeout_ms: int = 300, progress: C
                 continue
             if rep.cmd != mp.CMD_READ:
                 continue
+            p = rep.payload
+            # descarta só o que tem cara de eco de OUTRO bloco (tamanho de leitura válido e endereço baixo)
+            if len(p) > 4 and 1 <= p[4] <= mp.READ_CHUNK and p[2] == 0 and (p[3], p[4]) != (addr, length):
+                continue
             out.raw[addr] = rep.payload
             data = mp.parse_read_reply(rep, length)
             break   # resposta de leitura recebida (com status 0 ou não): não espera outra
@@ -148,6 +195,7 @@ class WinTransport:
         from .devices import hidwin
         from .gamepad_win import HidHandle, HidPad
         self._hidwin = hidwin
+        self.dead = False
         self._fh = hidwin.open_path(send.path)
         if self._fh is None:
             raise OSError("não abriu a interface de envio do mouse (outro programa pode estar usando)")
@@ -162,9 +210,12 @@ class WinTransport:
         return self._hidwin.set_feature(self._fh, report)
 
     def recv(self, timeout_ms: int) -> bytes | None:
+        if self.dead:
+            return None
         try:
             return self._ih.read(timeout_ms)
         except OSError as e:
+            self.dead = True    # desconectado (erro 1167): continuar lendo só repete o erro
             log.info("leitura do mouse: %s", e)
             return None
 
@@ -173,7 +224,7 @@ class WinTransport:
         self._hidwin.close(self._fh)
 
 
-def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
+def query_battery(t: Transport, timeout_ms: int = 500, raw_out: list | None = None) -> int | None:
     """Pergunta a bateria ao mouse (comando 4, só leitura). ``None`` se não houver resposta válida."""
     for _ in range(DRAIN_LIMIT):
         if t.recv(1) is None:
@@ -186,10 +237,13 @@ def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
         rep = mp.parse_reply(raw) if raw else None
         if rep is None or rep.is_event or rep.cmd != mp.CMD_BATTERY:
             continue
+        if raw_out is not None:
+            raw_out.append(rep.payload)
         return mp.parse_battery(rep)
     return None
 
 
+@_exclusive
 def read_battery(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                  collections: Callable[[], list[Collection]] = list_collections) -> tuple[int | None, str]:
     """Abre o mouse só para perguntar a bateria. Devolve (percentual, mensagem)."""
@@ -207,6 +261,96 @@ def read_battery(open_transport: Callable[[Collection, Collection], Transport] =
     return level, "ok" if level is not None else "O mouse não respondeu à consulta de bateria (desligado ou fora de alcance?)."
 
 
+@_exclusive
+def read_status(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
+                collections: Callable[[], list[Collection]] = list_collections) -> tuple[int | None, bool | None, int | None]:
+    """(bateria %, carregando, estágio de DPI em uso) sem gravar nada; ``None`` no que o mouse não respondeu."""
+    send, recv = pick(collections())
+    if send is None or recv is None:
+        return None, None, None
+    try:
+        t = open_transport(send, recv)
+    except OSError as e:
+        log.info("estado do mouse: %s", e)
+        return None, None, None
+    try:
+        level, charging = None, None
+        for _ in range(DRAIN_LIMIT):
+            if t.recv(1) is None:
+                break
+        if t.send(mp.build_battery()):
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                raw = t.recv(max(1, int((deadline - time.monotonic()) * 1000)))
+                rep = mp.parse_reply(raw) if raw else None
+                if rep is None or rep.is_event or rep.cmd != mp.CMD_BATTERY:
+                    continue
+                _log_change("bateria", rep.payload)
+                level, charging = mp.parse_battery(rep), mp.parse_charging(rep)
+                break
+        data = dump(t, ((mouse_mem.ACTIVE_ADDR, 2),)).blocks.get(mouse_mem.ACTIVE_ADDR)
+        return level, charging, mouse_mem.active_stage(data) if data else None
+    finally:
+        t.close()
+
+
+def read_dpi_look(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
+                  collections: Callable[[], list[Collection]] = list_collections):
+    """Cores dos estágios e efeito da luz do DPI guardados no mouse (só leitura); ``None`` se ele não respondeu."""
+    send, recv = pick(collections())
+    if send is None or recv is None:
+        return None
+    try:
+        t = open_transport(send, recv)
+    except OSError as e:
+        log.info("luz do DPI do mouse: %s", e)
+        return None
+    try:
+        blocks = dump(t, ((0x2C, 20), (mouse_mem.LED_DPI_ADDR, 2))).blocks
+    finally:
+        t.close()
+    colors = b"".join(blocks.get(a) or b"" for a in (0x2C, 0x36))
+    return mouse_mem.dpi_look(colors, blocks.get(mouse_mem.LED_DPI_ADDR) or b"") if len(colors) == 20 else None
+
+
+def listen(stop, on_event: Callable[[bytes], None]) -> None:
+    """Fica ouvindo os avisos que o mouse manda sozinho (botão de DPI etc.) até ``stop``.
+
+    Se o mouse for desconectado, fecha e tenta abrir de novo, cada vez com mais intervalo."""
+    delay = 1.0
+    while not stop.is_set():
+        delay = 1.0 if _listen_once(stop, on_event) else min(delay * 2, 30.0)
+        stop.wait(delay)
+
+
+def _listen_once(stop, on_event: Callable[[bytes], None]) -> bool:
+    """Uma abertura. ``True`` se as interfaces abriram (o mouse estava lá)."""
+    send, recv = pick(list_collections())
+    if send is None or recv is None:
+        return False
+    try:
+        t = WinTransport(send, recv)
+    except OSError as e:
+        _log_change("avisos", str(e).encode())
+        return False
+    try:
+        with _TALK:
+            _go_online(t)    # sem isto o mouse pode não mandar os avisos
+        while not stop.is_set() and not getattr(t, "dead", False):
+            raw = t.recv(200)
+            if raw is None:
+                stop.wait(0.02)
+                continue
+            rep = mp.parse_reply(raw)
+            if rep is not None and rep.is_event:
+                _log_event(rep.payload)
+                on_event(rep.payload)
+    finally:
+        t.close()
+    return True
+
+
+@_exclusive
 def read_memory(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                 collections: Callable[[], list[Collection]] = list_collections, progress=None) -> tuple[Dump | None, str]:
     """Achou as interfaces, abriu, leu. Devolve (dump, mensagem); ``dump`` é ``None`` se nem abriu."""
@@ -225,10 +369,27 @@ def read_memory(open_transport: Callable[[Collection, Collection], Transport] = 
         return None, str(e)
     try:
         d = dump(t, progress=progress)
-        d.battery = query_battery(t)
+        _dump_combos(t, d, progress)
+        raw: list = []
+        d.battery = query_battery(t, raw_out=raw)
+        d.battery_raw = raw[0] if raw else None
         return d, "ok"
     finally:
         t.close()
+
+
+def _dump_combos(t: Transport, d: Dump, progress=None) -> None:
+    """Botão com combinação de teclas/multimídia: lê (só leitura) o que ele envia."""
+    img = mouse_mem.image_from_blocks(d.blocks)
+    if img is None:
+        return
+    for slot in mouse_mem.BUTTON_SLOTS:
+        if img[mouse_mem.BUTTON_ADDR + 4 * slot] != 5:
+            continue
+        base = mouse_mem.combo_address(slot)
+        extra = dump(t, ranges=tuple((base + i, mp.READ_CHUNK) for i in (0, 10, 20)), progress=progress)
+        d.blocks.update(extra.blocks)
+        d.raw.update(extra.raw)
 
 
 # --- gravação ---------------------------------------------------------------------------------------------------
@@ -251,6 +412,7 @@ def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WR
     Sem resposta a tempo reenvia o mesmo bloco (até ``tries`` vezes); resposta com status diferente de 0 é recusa e para na hora."""
     if not mouse_mem.allowed(op.addr, op.data):
         return f"bloco {op.addr:04x} fora da lista permitida; nada foi enviado"
+    busy = False
     for _ in range(tries):
         for _ in range(DRAIN_LIMIT):
             if t.recv(1) is None:
@@ -263,8 +425,26 @@ def _write_one(t: Transport, op, timeout_ms: int = WRITE_ACK_MS, tries: int = WR
             rep = mp.parse_reply(raw) if raw else None
             if rep is None or rep.is_event or rep.cmd != mp.CMD_WRITE:
                 continue
-            return None if mp.write_acked(rep) else f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+            if mp.write_acked(rep):
+                return None
+            if len(rep.payload) > 1 and rep.payload[1] == 1:     # 1 = ocupado: espera um pouco e reenvia
+                busy = True
+                break
+            return f"o mouse recusou o bloco {op.addr:04x} (status diferente de 0)"
+        if busy:
+            busy = False
+            time.sleep(0.02)
     return f"o mouse não confirmou o bloco {op.addr:04x} (tentei {tries} vezes)"
+
+
+def _go_online(t: Transport) -> None:
+    """Avisa o mouse que o programa está conectado antes de gravar, como o software do fabricante (comando 2 visto no
+    OemDrv.exe; o aperto de mão do comando 1 vem do projeto OpenMouse, mesma família). Sem resposta não é erro."""
+    for cmd, args in ((0x01, bytes([0, 0, 0, 4, 0x17, 0x2A, 0x3D, 0x50])), (0x02, bytes([0, 0, 0, 1, 1]))):
+        t.send(mp.build_command(cmd, args))
+        for _ in range(DRAIN_LIMIT):
+            if t.recv(60) is None:
+                break
 
 
 def _read_image(t: Transport) -> tuple[bytes | None, str]:
@@ -277,6 +457,7 @@ def _read_image(t: Transport) -> tuple[bytes | None, str]:
     return img, "ok"
 
 
+@_exclusive
 def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
                      open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
                      collections: Callable[[], list[Collection]] = list_collections, timeout_ms: int = 300,
@@ -302,6 +483,7 @@ def write_and_verify(plan: Callable[[bytes], tuple[list, str | None]],
         if not ops:
             return WriteResult(True, "O mouse já está com esses valores; nada a gravar.", before=before, after=before)
         done, failure = [], None
+        _go_online(t)
         for op in ops:
             failure = _write_one(t, op, ack_ms)
             if failure:

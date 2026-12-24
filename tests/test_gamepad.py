@@ -1,3 +1,5 @@
+import threading
+import time
 import zlib
 
 from syntra_studio import gamepad as gp
@@ -275,3 +277,154 @@ def test_virtual_slot_never_steals_the_real_pad_and_loop_guard():
     svc.vpads.t["xbox:0"] = FakeTarget("xbox:0")
     svc._lost("xbox:0")
     assert "xbox:0" in svc._drift_blocked
+
+
+def test_xinput_battery_level_only_counts_for_a_known_battery():
+    assert [gp.xinput_battery(k, 0) for k in (0, 1, 2, 3, 255)] == [None, None, 5, 5, None]
+    assert [gp.xinput_battery(255, n) for n in (1, 2, 3)] == [30, 65, 100]
+    assert [gp.xinput_battery(3, n) for n in (0, 1, 2, 3)] == [5, 30, 65, 100]
+
+
+def test_probe_journal_logs_only_changes_and_stops_at_the_limit():
+    from syntra_studio.gamesir_link import Journal
+
+    j = Journal(limit=3)
+    assert j.note("a", b"\x01", 0.0)
+    assert not j.note("a", b"\x01", 1.0)          # igual ao anterior
+    assert not j.note("a", b"\x02", 0.1)          # cedo demais
+    assert j.note("a", b"\x02", 1.0) and j.note("b", b"\x02", 1.0)
+    assert not j.note("a", b"\x03", 9.0)          # acabou o limite
+
+
+def test_vibe_mixer_follows_pressure_and_fires_effects_on_press():
+    from syntra_studio.pad_vibe import VibeMixer
+
+    mixer = VibeMixer(GamepadService.PATTERNS)
+    assert mixer.mix({}, {"south"}, 1.0, 1.0, 0.0) == (0.0, 0.0, 0.0, 0.0)          # nada marcado, nada vibra
+    assert mixer.mix({"triggers": True}, set(), .01, .2, 0.0) == (0.0, 0.0, .01, .2)
+    assert mixer.mix({"sides": True}, set(), .3, .0, 0.0) == (0.0, .3, 0.0, 0.0)    # LT vibra o lado direito
+    assert mixer.mix({"sides": True}, set(), .0, .4, 0.0) == (.4, 0.0, 0.0, 0.0)    # RT vibra o esquerdo
+
+    cfg = {"fx": {"pulse": {"on": True, "button": "east"}}}
+    assert mixer.mix(cfg, set(), 0, 0, 1.0)[:2] == (0.0, 0.0)
+    assert mixer.mix(cfg, {"east"}, 0, 0, 1.0)[:2] == (1.0, 1.0)                    # apertou o B
+    assert mixer.mix(cfg, set(), 0, 0, 1.25)[:2] == (0, 0)                          # intervalo do pulso
+    assert mixer.mix(cfg, set(), 0, 0, 1.40)[:2] == (1.0, 1.0)
+    assert mixer.mix(cfg, set(), 0, 0, 9.0)[:2] == (0.0, 0.0)                       # acabou
+    assert mixer.mix(cfg, {"south"}, 0, 0, 10.0)[:2] == (0.0, 0.0)                  # outro botão não dispara
+
+
+def test_service_writes_the_marked_vibration_only_when_it_changes(monkeypatch):
+    calls, triggers = [], []
+    cfg = {"vibe": {"sides": True}}
+    service = GamepadService(lambda _id: cfg)
+    service.xinput = type("X", (), {"vibrate": lambda self, *a: calls.append(a)})()
+    service._triggers = type("T", (), {"set": lambda self, *a: triggers.append(a) or 1})()
+    pad = Pad("xbox:0", "GameSir-G7 Pro", "xbox", "XInput")
+    service._triggers.gamepads = lambda: 1
+    service._xslots = {0: "xbox:0"}
+    pad.state = gp.PadState(lt=.5)
+    service._vibe(pad, 0)
+    service._vibe(pad, 0)
+    assert calls == [(0, 0.0, .5)] and not triggers
+    cfg["vibe"] = {"triggers": True}
+    service._vibe(pad, 0)
+    assert triggers == [(0.0, 0.0, .5, 0.0)] and calls[-1] == (0, 0.0, 0.0)          # os lados desligam pelo XInput
+    cfg["vibe"] = {}
+    service._vibe(pad, 0)                                                           # desmarcou: para os motores
+    assert triggers[-1] == (0.0, 0.0, 0.0, 0.0)
+    cfg["vibe"] = {"sides": True, "triggers": True}
+    service._vibe(pad, 0)
+    service._stop_vibration()                                                       # fechou o app
+    assert calls[-1] == (0, 0, 0) and triggers[-1] == (0.0, 0.0, 0.0, 0.0)
+
+
+def test_trigger_rumble_is_harmless_without_a_controller():
+    from syntra_studio.trigger_rumble import TriggerRumble
+
+    found = []                                             # no Windows do CI chama a API de verdade, sem controle;
+    worker = threading.Thread(target=lambda: found.append(TriggerRumble().set(0.0, 0.0, 0.0, 0.0)))   # thread à parte:
+    worker.start()                                         # o COM não pode mudar a thread do Qt
+    worker.join(10)
+    assert found == [0]
+
+
+def test_gamesir_vendor_frames_give_paddles_and_battery():
+    from syntra_studio import gamesir_link as gs
+
+    body = bytearray(60)
+    body[0], body[28], body[29], body[53], body[54] = 0xE0, 1, 96, 0x02 | 0x08 | 0x20, 0x02
+    found = gs.parse_vendor(bytes(body))
+    assert found.buttons == {"share", "l4", "m", "r5"} and found.battery == 96 and found.charging
+    body[29] = 0
+    assert gs.parse_vendor(bytes(body)).battery is None                      # sem valor não vira 0%
+    assert gs.parse_vendor(b"\x0a" + bytes(59)) is None and gs.parse_vendor(b"\xe0") is None
+
+    report = bytearray(64)
+    report[0], report[35], report[36], report[60], report[61] = 0x12, 0, 87, 0x10, 0x01
+    assert gs.parse_hid(bytes(report)) is None                              # quadro vazio (bytes 1-4 zerados)
+    report[1], report[63] = 0x80, 0xFF                                      # 63 é gatilho fora dos 8K
+    found = gs.parse_hid(bytes(report), pid=0x6701)
+    assert found.buttons == {"r4", "l5"} and found.battery == 87 and not found.charging
+    report[63] = 0x02
+    assert gs.parse_hid(bytes(report), pid=0x10C8).buttons == {"r4", "r5"}
+    assert gs.parse_hid(b"\x01" + bytes(63)) is None
+
+    message = gs.gip_message(7, gs.GIP_VENDOR_OUT, 3, b"\xf2\x00")
+    assert len(message) == 22 and message[8] == 0x0F and message[10] == 3 and message[12] == 2
+    assert gs.parse_gip(message) == (7, 0x0F, b"\xf2\x00") and gs.parse_gip(b"123") is None
+
+
+def test_gamesir_reading_joins_the_xinput_state():
+    from syntra_studio import gamesir_link as gs
+
+    service = GamepadService(lambda _id: {})
+    pad = Pad("xbox:0", "GameSir-G7 Pro", "xbox", "XInput")
+    service.gamesir.reading = gs.Reading(frozenset({"l4"}), 93, False, time.monotonic())
+    state = gp.PadState(buttons={"south"})
+    service._gamesir(pad, state)
+    assert state.buttons == {"south", "l4"} and state.battery == 93
+    service.gamesir.reading = gs.Reading(frozenset({"l4"}), 93, False, time.monotonic() - 5)
+    state = gp.PadState()
+    service._gamesir(pad, state)
+    assert not state.buttons and state.battery == 93                         # botão velho cai, bateria fica
+    other = gp.PadState()
+    service._gamesir(Pad("xbox:1", "Controle Xbox", "xbox", "XInput"), other)
+    assert other.battery is None
+
+
+def test_copy_diagnostics_button_really_copies():
+    """O botão dava erro (faltava o import) e nada ia para a área de transferência."""
+    from types import SimpleNamespace
+
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
+    from syntra_studio.gui.gamepad_page import GamepadPage
+
+    qapp = QApplication.instance() or QApplication([])
+    toasts = []
+    page = SimpleNamespace(_diag_text=lambda: "Diagnóstico GameSir", win=SimpleNamespace(toast=lambda *a: toasts.append(a)))
+    GamepadPage._copy_diag(page)
+    assert QGuiApplication.clipboard().text() == "Diagnóstico GameSir" and toasts
+
+
+def test_gamesir_diagnostics_separate_collections_and_report_ids():
+    from syntra_studio.gamesir_link import GamesirLink
+
+    link = GamesirLink()
+    for report, page in ((b"\x00\xf8\x7e", "0001"), (b"\x00\x10\x20", "0001"), (b"\x02\x01\x00", "FFF0"),
+                         (b"\x02\x02\x00", "FFF0")):
+        link._count(report, page)
+    text = link.status()
+    assert "0001 id 00 ×2: 00 10 20" in text and "FFF0 id 02 ×2: 02 01 | 02 02" in text
+
+
+def test_gamesir_native_hid_mode_streams_the_battery_in_report_10():
+    from syntra_studio.gamesir_link import parse_hid
+
+    r = bytearray(64)
+    r[0], r[3], r[4], r[32], r[33], r[57] = 0x10, 0x3C, 0xE0, 1, 87, 0x08
+    found = parse_hid(bytes(r), 1.0, 0x1022)
+    assert (found.battery, found.charging, found.buttons) == (87, True, {"l4"})
+    r[4] = 0x05                                            # resposta de configuração: não é o quadro de entrada
+    assert parse_hid(bytes(r), 1.0, 0x1022) is None

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import gzip
 import json
 import logging
 import secrets
@@ -216,6 +217,10 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+        if (len(body) > 1024 and not content_type.startswith("image/")
+                and "gzip" in self.headers.get("Accept-Encoding", "")):
+            body = gzip.compress(body, 5)  # o estado vai a cada 2 s: cabe em um quarto do tamanho
+            extra = {**(extra or {}), "Content-Encoding": "gzip"}
         self.send_response(status)
         for name, value in (extra or {}).items():
             self.send_header(name, value)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 from collections import deque
 from typing import TYPE_CHECKING
 
@@ -40,6 +41,7 @@ class DeviceCard(QAbstractButton, ThemedWidget):
         self.name = name
         self.icon_name = icon
         self.colors: list = []
+        self.battery: tuple[int, bool, bool] | None = None     # (nível, carregando, leitura velha)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(name)
@@ -605,6 +607,8 @@ class HomePage(QWidget):
         self.count_btn.setText(f"{total} aparelho{'s' if total != 1 else ''}, {lit} com luz  \u203a")
         self.no_devices.setVisible(not entries)
         self.no_devices.setText("Procurando dispositivos…" if win.scanning else "Nenhum dispositivo encontrado.")
+        if getattr(self.win, "battery_watch", None) is not None:
+            self.win.battery_watch.apply()
         self._refresh_game()
         self._refresh_sensors()
 

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 
+#include "CorsairCommanderCoreController.h"
 #include "DetectionManager.h"
 #include "RGBController.h"
 #include "ResourceManager.h"
@@ -231,6 +232,25 @@ PRISMA_API int prisma_orgb_update_mode(int index, uint32_t protocol, const uint8
     }
     c->SetActiveMode(mode_idx);   /* já chama UpdateMode() */
     return 0;
+}
+
+PRISMA_API int prisma_orgb_save_mode(int index)
+{
+    RGBController* c = controller_at(index);
+    if(!c)
+    {
+        return -1;
+    }
+    /* trocar modo e cores vai para a fila do aparelho; gravar antes disso guardaria a luz antiga */
+    c->WaitForDeviceUpdate();
+    unsigned int flags = c->GetModeFlags(c->GetActiveMode());
+    if(flags & MODE_FLAG_MANUAL_SAVE)
+    {
+        syntra_save_result = 0;      /* quem relê o que gravou (Commander Core XT) diz se conferiu */
+        c->SaveMode();
+        return syntra_save_result;
+    }
+    return (flags & MODE_FLAG_AUTOMATIC_SAVE) ? 0 : -2;
 }
 
 PRISMA_API int prisma_orgb_resize_zone(int index, int zone, int size)

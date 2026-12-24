@@ -37,7 +37,7 @@ from ..config import config_dir
 from ..devices.base import Device
 from ..effects import EffectState
 from ..manager import Manager
-from . import glass
+from . import glass, outputs
 from . import theme as themes
 from .editor import norm_mode, preview_frame, preview_time
 from ..fans import FanService
@@ -53,6 +53,8 @@ from .isengard_page import IsengardPage
 from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
+from .battery_watch import BatteryWatch
+from .jbl_panel import JblKeeper
 from .periph_page import KIND_ICON, PeriphPage
 from .store import ProfileStore, UiPrefs
 from .ucal_sync import UcalSync
@@ -68,6 +70,16 @@ log = logging.getLogger("syntra_studio")
 
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
 INSTANCE_KEY = "syntra-studio-single-instance"
+QUIT_REQUEST = "quit.request"   # o instalador cria este arquivo em config_dir() (ver packaging/windows/installer.iss)
+
+
+def take_quit_request() -> bool:
+    """Há um pedido de saída? Consome o pedido. Vale entre níveis de privilégio, ao contrário de janela ou pipe."""
+    try:
+        (config_dir() / QUIT_REQUEST).unlink()
+    except OSError:
+        return False
+    return True
 SIDE_WIDE, SIDE_ICONS = 272, 68  # lateral normal e só com ícones
 NARROW = 1000  # abaixo desta largura a lateral vira ícones
 EDGE = 5  # borda para redimensionar a janela sem moldura
@@ -264,6 +276,9 @@ class ConflictBar(QFrame):
         """Aviso com botão para reabrir o app (ex.: o OpenRGB precisa soltar os aparelhos Corsair)."""
         if self.found == "restart":
             return
+        for b in self.buttons:
+            b.deleteLater()
+        self.buttons = []
         self.found = "restart"
         self.text.setText(f"⚠ {text}")
         b = button("Reiniciar o Syntra", "primary")
@@ -480,6 +495,7 @@ class MainWindow(QMainWindow):
         self.games.start()
         self.gamepads.running_games = lambda: self.games.snapshot().running  # perfis do controle por jogo
         self._games_seen: set[str] = set()
+        self._corsair_offer = False
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
         self.canvas_page = CanvasPage(self)
@@ -510,6 +526,7 @@ class MainWindow(QMainWindow):
         self.photos.register("round5", "ROUND5 Zephyro", "")  # o WC e o Isengard aparecem fora da lista de OpenRGB
         self.photos.register("isengard", "SuperFrame Isengard", "")
         self.device_page: DevicePage | None = None
+        self.picked_output: dict[str, int] = {}   # saída escolhida na página de cada aparelho
         for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
                   self.round5_page, self.overlay_page, self.optimize_page,
                   self.profiles_page, self.settings_page):
@@ -538,6 +555,8 @@ class MainWindow(QMainWindow):
         self._hotplug_timer.timeout.connect(self.ucal_sync.recheck)
         self._hotplug_timer.timeout.connect(self.refresh_peripherals)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
+        self.jbl_keeper = JblKeeper(self)
+        self.battery_watch = BatteryWatch(self)
         self._setup_tray()
         self.go("home")
         self.mobile.start()
@@ -800,6 +819,7 @@ class MainWindow(QMainWindow):
         log.info("mouse/fone: %s", [f"{p.name} [{p.ids}]" for p in self.peripherals] or "nenhum")
         self._rebuild_periph_nav()
         self.home_page.rebuild()
+        self.battery_watch.peripherals_changed()
         if self.current.startswith("periph:") and not any(f"periph:{p.key}" == self.current for p in self.peripherals):
             self.go("all")
         self._mark_nav()
@@ -830,6 +850,8 @@ class MainWindow(QMainWindow):
             if not self.scanning:
                 self.scan()
         self._rebuild_pad_nav()
+        if getattr(self, "battery_watch", None) is not None:
+            self.battery_watch.apply()
         self._update_status()
         self.dev_empty.setVisible(not self.devices and not self.gamepads.pads()
                                   and not (self.isengard.status().detected))
@@ -840,7 +862,13 @@ class MainWindow(QMainWindow):
 
     # ======================================================== personalização
     def device_name(self, d: Device) -> str:
-        return self.prefs.device_name(d.id, d.name)
+        return self.prefs.device_name(d.id, self.factory_name(d))
+
+    @staticmethod
+    def factory_name(d: Device) -> str:
+        from .device_photos import board_name
+
+        return outputs.device_title(d, board_name())
 
     def device_icon(self, d: Device) -> str:
         return self.prefs.device_icon(d.id, default_icon(d.type_name))
@@ -1185,6 +1213,10 @@ class MainWindow(QMainWindow):
             self.toast(f"Não foi possível salvar a configuração: {exc}", "error")
 
     # ======================================================= notificações
+    def set_battery_low(self, value: str) -> None:
+        self.prefs.battery_low = int(value)
+        self.prefs.save()
+
     def toast(self, text: str, kind: str = "info") -> None:
         self.toast_box.show_message(text, kind)
 
@@ -1295,6 +1327,7 @@ class MainWindow(QMainWindow):
             devices = list(self.manager.devices)
         self.devices = devices or []
         self._devices_updated()
+        self._offer_native_corsair()
         if getattr(self.manager, "corsair_conflict", False):
             self.restart_bar.need_restart("Os aparelhos Corsair ainda estão abertos pelo núcleo do OpenRGB e ele briga "
                                           "com o iCUE (as fans não acendem). Reinicie o Syntra para o iCUE assumir.")
@@ -1349,6 +1382,40 @@ class MainWindow(QMainWindow):
         seguir "Todos" só mudaria a prévia na tela, sem o teclado acompanhar."""
         return [d for d in self.devices if d.id not in self.prefs.all_excluded
                 and not self.manager.settings(d).released and not getattr(d, "static_only", False)]
+
+    def set_ucal_live(self, device: Device, on: bool) -> bool:
+        """Liga ou desliga o modo ao vivo do Ucal Pro; falso (com aviso) se o teclado não abriu o canal."""
+        if on:
+            s = self.manager.settings(device)
+            mode = s.mode
+            if mode.startswith("hw:"):          # modo do próprio teclado: ao vivo vale o efeito equivalente do app
+                mode = f"sw:{device.app_effect_for_native(mode[3:]) or 'rainbow'}"
+            if not device.start_live():
+                extra = ""
+                if device.live_listing:         # para a pessoa colar na conversa de suporte
+                    QApplication.clipboard().setText("Ucal Pro, canal ao vivo não encontrado\n" + device.live_listing)
+                    extra = " (copiei a lista de canais: cole para quem for ajustar)"
+                self.toast(f"Modo ao vivo: {device.live_error}{extra}", "error")
+                return False
+            s.mode = mode
+        self.manager.config.ucal_live = on
+        self.request_apply([device], f"live:{device.id}", final=True, quiet=True)
+        if not on:
+            device.stop_live()
+            self.ucal_sync.edited(device)       # o que ficou na tela vira rascunho: dá para gravar na memória
+        return True
+
+    def ucal_live_for_games(self) -> None:
+        """RGB ON GAME foi ligado: sem o modo ao vivo o teclado Ucal não recebe as cores do jogo."""
+        for d in self.devices:
+            if getattr(d, "kind", "") == "ucal" and d.static_only:
+                self.set_ucal_live(d, True)
+
+    def follow_all(self, device: Device) -> None:
+        """Copia o efeito de "Todos" para um aparelho que acabou de ser incluído."""
+        g, s = self.manager.config.global_settings, self.manager.settings(device)
+        s.mode, s.colors, s.speed, s.brightness = g.mode, list(g.colors), g.speed, g.brightness
+        self.request_apply([device], f"follow:{device.id}", True, quiet=True)
 
     def set_included(self, dev_id: str, on: bool) -> None:
         ex = set(self.prefs.all_excluded)
@@ -1468,7 +1535,17 @@ class MainWindow(QMainWindow):
 
     def move_zone(self, device: Device, i: int, j: int) -> None:
         """Troca a ordem de duas saídas; pisca a que mudou de lugar para conferir na hora."""
+        if not outputs.can_move(device, i, j):
+            return
         self.manager.move_zone(device, i, j)
+        # nome e ícone são da peça e vão com ela; efeito próprio e lugar no Canvas ficam na posição
+        self.prefs.swap_zones(device.id, i, j)
+        pump = self.manager.config.isengard
+        spots = {f"{device.id}|{i}": f"{device.id}|{j}", f"{device.id}|{j}": f"{device.id}|{i}"}
+        if pump.get("rgb_output") in spots:
+            pump["rgb_output"] = spots[pump["rgb_output"]]
+        self.save_prefs()
+        self.picked_output[device.id] = j
         self._save_timer.start()
         self.canvas_page.rebuild()
         self.go(f"dev:{device.id}")
@@ -1531,6 +1608,8 @@ class MainWindow(QMainWindow):
             if self.stall is not None:
                 self.stall.resume()
             self.fans.on_resume()
+            if self.isengard.screen_on():
+                self.isengard.request("on")   # a tela da bomba pode ter apagado com o PC suspenso
             self.worker.submit(self.manager.resume)
             # USB e SMBus podem demorar a responder depois de acordar
             # com a janela como dona, os avisos atrasados somem junto com ela
@@ -1728,6 +1807,10 @@ class MainWindow(QMainWindow):
             self.go("all")
 
     def _watch_state(self) -> None:
+        if take_quit_request():   # o instalador pediu para fechar (atualização com o app aberto)
+            log.info("o instalador pediu para o Syntra fechar")
+            self.quit()
+            return
         if self.isVisible() and not self.isMinimized():  # janela aberta: acompanha mouse/fone que ligam e desligam
             self.refresh_peripherals(gap=20.0)
         hidden = not self.isVisible() or self.isMinimized()
@@ -1840,6 +1923,27 @@ class MainWindow(QMainWindow):
             "O driver PawnIO não está instalado: sem ele, a memória RAM e partes da placa-mãe não acendem e alguns "
             "sensores e fans não aparecem.", "Instalar o PawnIO", self._install_pawnio)
 
+    def _offer_native_corsair(self) -> None:
+        """O núcleo abriu sem procurar a Corsair (opção do iCUE) e nada veio do iCUE: um clique resolve."""
+        off = bool(getattr(self.manager, "corsair_off", False))
+        if off and not self.manager.config.icue_enabled:
+            self._corsair_offer = False     # já desligou a opção; o núcleo só relê isso ao reabrir
+            self.restart_bar.need_restart("Reinicie o Syntra para ele achar os aparelhos Corsair (só fechar no X "
+                                          "não reinicia).")
+            return
+        blocked = off and not any(getattr(d, "kind", "") == "icue" for d in self.devices)
+        if blocked and not self._corsair_offer:     # quem clicou em "Agora não" não vê de novo a cada busca
+            self.restart_bar.show_action("Corsair (Commander, RAM) só pelo iCUE, e ele não respondeu.",
+                                         "Usar sem o iCUE", self.use_native_corsair)
+        elif self._corsair_offer and not blocked and self.restart_bar.found == "action":
+            self.restart_bar.hide()     # o iCUE abriu
+        self._corsair_offer = blocked
+
+    def use_native_corsair(self) -> None:
+        self.manager.config.icue_enabled = False
+        self._save_config()     # antes de reabrir: o temporizador de salvar pode não chegar a disparar
+        self.restart_app()
+
     def _install_pawnio(self) -> None:
         from .. import drivers
 
@@ -1899,10 +2003,29 @@ class MainWindow(QMainWindow):
         self.overlay.shutdown()
         self.photos.stop()
         self.fans.stop()  # devolve as fans para a placa-mãe/GPU antes de sair
+        guard = _exit_guard()  # depois de devolver as fans e salvar: daqui em diante só o hardware de luz
         self.worker.shutdown()
         self.manager.shutdown()
+        guard.cancel()
         ev.accept()
         QApplication.quit()
+
+
+# Com a detecção do OpenRGB travada, desligar o núcleo demora (ele só desiste após 60 s).
+EXIT_LIMIT = 10.0
+
+
+def _exit_guard(seconds: float | None = None) -> threading.Timer:
+    """Encerra o processo à força se sair demorar demais. ``cancel()`` quando tudo desligou direito."""
+    def force() -> None:
+        log.warning("o desligamento travou: encerrando o processo")
+        logging.shutdown()
+        os._exit(0)
+
+    guard = threading.Timer(EXIT_LIMIT if seconds is None else seconds, force)
+    guard.daemon = True
+    guard.start()
+    return guard
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -2012,6 +2135,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--medir", action="store_true", help=argparse.SUPPRESS)  # anota o consumo no registro
     args = p.parse_args(argv)
+    take_quit_request()   # pedido velho, de uma instalação que já acabou
     if args.after_restart:
         time.sleep(2)
     _setup_logging(args.verbose)
@@ -2074,6 +2198,7 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(4000, lambda: win.updates.check(silent=True))
     try:
         rc = app.exec()
+        _exit_guard()  # threads presas no hardware também não podem segurar o processo (morre junto se sair antes)
         stall.stop()
         if server:
             server.close()
