@@ -104,6 +104,7 @@ class Dump:
     blocks: dict[int, bytes | None] = field(default_factory=dict)   # endereço -> dados (None = sem resposta ou status != 0)
     raw: dict[int, bytes] = field(default_factory=dict)             # endereço -> os 16 bytes de dados da resposta, como vieram
     events: list[bytes] = field(default_factory=list)
+    battery_raw: bytes | None = None    # resposta inteira do comando 4: serve para comparar o mouse em ON e em ECO
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
@@ -112,6 +113,8 @@ class Dump:
             raw = self.raw.get(a)
             shown = " ".join(f"{b:02x}" for b in d) if d is not None else ("status diferente de 0" if raw else "sem resposta")
             rows.append(f"{a:04x}: {shown}" + (f"   [bruto: {' '.join(f'{b:02x}' for b in raw)}]" if raw else ""))
+        if self.battery_raw:
+            rows.append("bateria (bruto): " + " ".join(f"{b:02x}" for b in self.battery_raw))
         if self.events:
             rows.append(f"{len(self.events)} evento(s) do mouse durante a leitura")
         return "\n".join(rows + self.errors)
@@ -190,7 +193,7 @@ class WinTransport:
         self._hidwin.close(self._fh)
 
 
-def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
+def query_battery(t: Transport, timeout_ms: int = 500, raw_out: list | None = None) -> int | None:
     """Pergunta a bateria ao mouse (comando 4, só leitura). ``None`` se não houver resposta válida."""
     for _ in range(DRAIN_LIMIT):
         if t.recv(1) is None:
@@ -203,6 +206,8 @@ def query_battery(t: Transport, timeout_ms: int = 500) -> int | None:
         rep = mp.parse_reply(raw) if raw else None
         if rep is None or rep.is_event or rep.cmd != mp.CMD_BATTERY:
             continue
+        if raw_out is not None:
+            raw_out.append(rep.payload)
         return mp.parse_battery(rep)
     return None
 
@@ -301,7 +306,9 @@ def read_memory(open_transport: Callable[[Collection, Collection], Transport] = 
         return None, str(e)
     try:
         d = dump(t, progress=progress)
-        d.battery = query_battery(t)
+        raw: list = []
+        d.battery = query_battery(t, raw_out=raw)
+        d.battery_raw = raw[0] if raw else None
         return d, "ok"
     finally:
         t.close()
