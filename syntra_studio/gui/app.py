@@ -252,6 +252,9 @@ class ConflictBar(QFrame):
         """Aviso com botão para reabrir o app (ex.: o OpenRGB precisa soltar os aparelhos Corsair)."""
         if self.found == "restart":
             return
+        for b in self.buttons:
+            b.deleteLater()
+        self.buttons = []
         self.found = "restart"
         self.text.setText(f"⚠ {text}")
         b = button("Reiniciar o Syntra", "primary")
@@ -468,6 +471,7 @@ class MainWindow(QMainWindow):
         self.games.start()
         self.gamepads.running_games = lambda: self.games.snapshot().running  # perfis do controle por jogo
         self._games_seen: set[str] = set()
+        self._corsair_offer = False
         self.canvas_feed = CanvasFeed(self)
         self.all_page = AllPage(self)
         self.canvas_page = CanvasPage(self)
@@ -1275,6 +1279,7 @@ class MainWindow(QMainWindow):
             devices = list(self.manager.devices)
         self.devices = devices or []
         self._devices_updated()
+        self._offer_native_corsair()
         if getattr(self.manager, "corsair_conflict", False):
             self.restart_bar.need_restart("Os aparelhos Corsair ainda estão abertos pelo núcleo do OpenRGB e ele briga "
                                           "com o iCUE (as fans não acendem). Reinicie o Syntra para o iCUE assumir.")
@@ -1801,6 +1806,27 @@ class MainWindow(QMainWindow):
         self.driver_bar.show_action(
             "O driver PawnIO não está instalado: sem ele, a memória RAM e partes da placa-mãe não acendem e alguns "
             "sensores e fans não aparecem.", "Instalar o PawnIO", self._install_pawnio)
+
+    def _offer_native_corsair(self) -> None:
+        """O núcleo abriu sem procurar a Corsair (opção do iCUE) e nada veio do iCUE: um clique resolve."""
+        off = bool(getattr(self.manager, "corsair_off", False))
+        if off and not self.manager.config.icue_enabled:
+            self._corsair_offer = False     # já desligou a opção; o núcleo só relê isso ao reabrir
+            self.restart_bar.need_restart("Reinicie o Syntra para ele achar os aparelhos Corsair (só fechar no X "
+                                          "não reinicia).")
+            return
+        blocked = off and not any(getattr(d, "kind", "") == "icue" for d in self.devices)
+        if blocked and not self._corsair_offer:     # quem clicou em "Agora não" não vê de novo a cada busca
+            self.restart_bar.show_action("Corsair (Commander, RAM) só pelo iCUE, e ele não respondeu.",
+                                         "Usar sem o iCUE", self.use_native_corsair)
+        elif self._corsair_offer and not blocked and self.restart_bar.found == "action":
+            self.restart_bar.hide()     # o iCUE abriu
+        self._corsair_offer = blocked
+
+    def use_native_corsair(self) -> None:
+        self.manager.config.icue_enabled = False
+        self._save_config()     # antes de reabrir: o temporizador de salvar pode não chegar a disparar
+        self.restart_app()
 
     def _install_pawnio(self) -> None:
         from .. import drivers

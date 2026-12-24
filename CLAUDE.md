@@ -45,6 +45,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **M686, botões** (24/12/2026, **não testados no mouse**): lidos e gravados em `0x60+4·vaga`, vagas `(0,1,2,8,4,3,10,11)` = os 8 botões do software oficial; tipos do projeto OpenMouse (`mouse_mem.BUTTON_CODES`). O 3º lateral dele guarda combinação/multimídia (tipo 5, conteúdo em `0x100+0x20·vaga`): é lido e descrito, **nunca escrito**; criar combinações e macros ainda não existe. O fim da memória pode vir em branco (`FF`) e isso não é erro. ECO/ON: a memória é igual; a resposta da bateria vai para o registro quando muda (falta comparar). Telinha: o envio repete o último valor por 120 s se um sensor falhar e reabre a porta após 5 envios sem resposta (causa do apagão não comprovada; o programa oficial CpuTemp usa um protocolo enquadrado que não foi decifrado).
 
+- **Corsair sem o iCUE** (24/12/2026): no PC do usuário a Commander Core XT e as 4 Dominator são achadas nativamente (registros de 29/11 a 01/12, com o app como administrador). Sumiam porque a opção do iCUE ficou ligada: ela desliga **todos** os detectores Corsair (`Manager.corsair_off`), e o núcleo só relê isso ao reabrir o app (fechar no X vai para a bandeja). Agora a janela oferece "Usar sem o iCUE" (`MainWindow._offer_native_corsair`: desliga, salva e reinicia). Não trocar para o modo nativo sozinho: o iCUE pode abrir depois do Syntra e os dois brigam. Portas de fan da XT sem tamanho salvo começam com 34 LEDs (modo que o núcleo impõe); "RGB Header" fica em 0. **Luz nativa das fans ainda não conferida no aparelho.**
+
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).

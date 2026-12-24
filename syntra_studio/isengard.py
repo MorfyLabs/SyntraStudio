@@ -535,6 +535,7 @@ class IsengardService:
     def _transmit_loop(self) -> None:
         last_keepalive = time.monotonic()
         retry_delay = 0.0
+        logged_failure = ""     # a mesma falha se repete a cada 2 s: só vai uma vez para o registro
         while not self._stop.is_set():
             status = self.status()
             if not status.detected or not status.port:
@@ -555,6 +556,7 @@ class IsengardService:
                     # liga a tela assim que a porta abre, sem esperar os sensores (a CPU pode levar 30 s)
                     self._transport.open(status.port)
                     log.info("Isengard: porta %s aberta", status.port)
+                    logged_failure = ""
                     self._transport.exchange(CMD_SCREEN_ON)
                     last_keepalive = time.monotonic()
                 values = self.hold_values(selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {}))
@@ -594,7 +596,9 @@ class IsengardService:
                     )
                 else:
                     message = f"Falha em {status.port}: {exc}. Nova tentativa em {retry_delay:.0f} s."
-                log.warning("Isengard: %s", message)
+                if message != logged_failure:
+                    logged_failure = message
+                    log.warning("Isengard: %s", message)
                 self._set_transmission_state(message)
                 if self._stop.wait(retry_delay):
                     break

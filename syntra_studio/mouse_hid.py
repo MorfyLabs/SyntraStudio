@@ -47,13 +47,16 @@ class Collection:
 _TALK = threading.RLock()    # uma conversa com o mouse por vez: as respostas chegam a todos os que estão ouvindo
 
 
-_seen: dict[str, bytes] = {}
+_seen: dict[str, set[bytes]] = {}
 
 
 def _log_change(what: str, payload: bytes) -> None:
-    """Registra uma resposta do mouse só quando muda (para comparar, por exemplo, ON e ECO)."""
-    if _seen.get(what) != payload:
-        _seen[what] = payload
+    """Registra cada resposta diferente do mouse uma vez (para comparar, por exemplo, ON e ECO).
+
+    A bateria alterna entre dois valores a cada leitura: registrar toda troca enchia o arquivo."""
+    seen = _seen.setdefault(what, set())
+    if payload not in seen and len(seen) < 60:
+        seen.add(payload)
         log.info("mouse, %s: %s", what, payload.hex(" "))
 
 
@@ -178,6 +181,7 @@ class WinTransport:
         from .devices import hidwin
         from .gamepad_win import HidHandle, HidPad
         self._hidwin = hidwin
+        self.dead = False
         self._fh = hidwin.open_path(send.path)
         if self._fh is None:
             raise OSError("não abriu a interface de envio do mouse (outro programa pode estar usando)")
@@ -192,9 +196,12 @@ class WinTransport:
         return self._hidwin.set_feature(self._fh, report)
 
     def recv(self, timeout_ms: int) -> bytes | None:
+        if self.dead:
+            return None
         try:
             return self._ih.read(timeout_ms)
         except OSError as e:
+            self.dead = True    # desconectado (erro 1167): continuar lendo só repete o erro
             log.info("leitura do mouse: %s", e)
             return None
 
@@ -274,19 +281,29 @@ def read_status(open_transport: Callable[[Collection, Collection], Transport] = 
 
 
 def listen(stop, on_event: Callable[[bytes], None]) -> None:
-    """Fica ouvindo os avisos que o mouse manda sozinho (botão de DPI etc.) até ``stop``. Não envia nada."""
+    """Fica ouvindo os avisos que o mouse manda sozinho (botão de DPI etc.) até ``stop``.
+
+    Se o mouse for desconectado, fecha e tenta abrir de novo, cada vez com mais intervalo."""
+    delay = 1.0
+    while not stop.is_set():
+        delay = 1.0 if _listen_once(stop, on_event) else min(delay * 2, 30.0)
+        stop.wait(delay)
+
+
+def _listen_once(stop, on_event: Callable[[bytes], None]) -> bool:
+    """Uma abertura. ``True`` se as interfaces abriram (o mouse estava lá)."""
     send, recv = pick(list_collections())
     if send is None or recv is None:
-        return
+        return False
     try:
         t = WinTransport(send, recv)
     except OSError as e:
-        log.info("avisos do mouse: %s", e)
-        return
+        _log_change("avisos", str(e).encode())
+        return False
     try:
         with _TALK:
             _go_online(t)    # sem isto o mouse pode não mandar os avisos
-        while not stop.is_set():
+        while not stop.is_set() and not getattr(t, "dead", False):
             raw = t.recv(200)
             if raw is None:
                 stop.wait(0.02)
@@ -297,6 +314,7 @@ def listen(stop, on_event: Callable[[bytes], None]) -> None:
                 on_event(rep.payload)
     finally:
         t.close()
+    return True
 
 
 @_exclusive

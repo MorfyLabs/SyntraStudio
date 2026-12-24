@@ -2665,3 +2665,45 @@ def test_controller_with_empty_ports_still_shows_as_a_light(qapp, window):
     from PySide6.QtWidgets import QLabel
     texts = " ".join(w.text() for w in window.device_page.findChildren(QLabel))
     assert "0 LEDs" in texts
+
+
+def test_commander_core_xt_fan_ports_start_lit(qapp, window):
+    from syntra_studio.devices import openrgb as o
+    from tests.test_openrgb import FakeBackend as Backend, mode
+
+    zones = [o.ORGBZone("Corsair RGB Header", o.ZONE_LINEAR, 0, 204, 0, None)]
+    zones += [o.ORGBZone(f"Corsair Fan Header {i + 1}", o.ZONE_LINEAR, 0, 34, 0, None) for i in range(6)]
+    ctrl = o.ORGBController(0, 5, "Corsair Commander Core XT", "Corsair", "", "1", "XT1", "HID: x", 0,
+                            [mode("Direct", o.FLAG_HAS_PER_LED_COLOR)], zones, [], [])
+    backend = Backend(controllers_data=[ctrl])
+    backend.start()
+    m = window.manager
+    old, m.openrgb = m.openrgb, backend
+    try:
+        dev = m.build_devices([backend.controller(0)])[0]
+        assert [z.leds_count for z in dev.ctrl.zones] == [0] + [34] * 6
+        m.config.zone_sizes[dev.id] = [16] + [0] * 6     # o que a pessoa escolheu continua valendo
+        dev = m.build_devices([ctrl])[0]
+        assert dev.ctrl.zones[0].leds_count == 16
+    finally:
+        m.openrgb = old
+
+
+def test_corsair_blocked_by_icue_option_is_offered_in_one_click(qapp, window, monkeypatch):
+    from syntra_studio.config import Config
+
+    bar, m = window.restart_bar, window.manager
+    m.corsair_off, m.config.icue_enabled = True, True
+    window._offer_native_corsair()
+    assert not bar.isHidden() and any(b.text() == "Usar sem o iCUE" for b in bar.buttons)
+    bar.hide()                                  # "Agora não"
+    window._offer_native_corsair()
+    assert bar.isHidden()
+
+    restarted = []
+    monkeypatch.setattr(window, "restart_app", lambda: restarted.append(Config.load(m.config_path).icue_enabled))
+    window.use_native_corsair()
+    assert restarted == [False]                 # gravado antes de reabrir
+
+    window._offer_native_corsair()              # opção desligada, núcleo ainda sem a Corsair: falta reiniciar
+    assert not bar.isHidden() and [b.text() for b in bar.buttons] == ["Reiniciar o Syntra"]

@@ -1485,9 +1485,10 @@ class SettingsPage(QWidget):
         sl.addStretch()
 
         corsair, sl = _card("Corsair pelo iCUE", "puzzle")
-        sl.addWidget(label("Aparelhos Corsair (ex.: Commander Core XT) que não respondem pelo OpenRGB podem ser "
-                           "controlados pelo iCUE SDK oficial. O iCUE fica aberto, com \"Habilitar SDK\" ligado nas "
-                           "configurações dele, e o Syntra manda as cores através dele.", "small", wrap=True))
+        sl.addWidget(label("Desligado, o Syntra controla a Corsair (ex.: Commander Core XT) sozinho, sem o iCUE. "
+                           "Ligue só se quiser que as cores passem pelo iCUE: aí ele precisa ficar aberto, com "
+                           "\"Habilitar SDK\" ligado, e sem ele os aparelhos Corsair não aparecem.",
+                           "small", wrap=True))
         self.icue = ToggleSwitch("", cfg.icue_enabled)
         self.icue.setAccessibleName("Controlar aparelhos Corsair pelo iCUE")
         self.icue.toggled.connect(self._icue_toggled)

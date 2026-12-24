@@ -244,3 +244,17 @@ def test_diagnostic_dialog_walks_all_steps(tmp_path, monkeypatch):
     assert fake.sent  # mandou cores em cada passo
     dlg.close()
     assert w.applied  # devolveu o efeito normal
+
+
+def test_leftover_icue_folder_is_not_an_installed_icue(tmp_path, monkeypatch):
+    from syntra_studio import games
+
+    monkeypatch.setattr(icue.sys, "platform", "win32")
+    monkeypatch.setattr(games, "running_processes", lambda *_: set())
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "x86"))
+    folder = tmp_path / "Corsair" / "CORSAIR iCUE 5 Software"
+    folder.mkdir(parents=True)
+    assert icue.installed() is False
+    (folder / "iCUE.exe").write_bytes(b"")
+    assert icue.installed() is True

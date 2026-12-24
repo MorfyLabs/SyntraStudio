@@ -129,3 +129,41 @@ def test_read_memory_open_failure_is_reported():
 def test_list_collections_is_empty_off_windows(monkeypatch):
     monkeypatch.setattr(mh.sys, "platform", "linux")
     assert mh.list_collections() == []
+
+
+def test_unplugged_mouse_stops_the_listening_loop(monkeypatch):
+    """Erro 1167: antes o laço relia a cada 20 ms e enchia o registro."""
+    import threading
+
+    reads = []
+
+    class Gone:
+        dead = False
+
+        def __init__(self, *_):
+            pass
+
+        def send(self, _b):
+            return False
+
+        def recv(self, _ms):
+            reads.append(1)
+            self.dead = len(reads) > 3
+            return None
+
+        def close(self):
+            reads.append("fechou")
+
+    monkeypatch.setattr(mh, "WinTransport", Gone)
+    monkeypatch.setattr(mh, "list_collections", lambda: [])
+    monkeypatch.setattr(mh, "pick", lambda _c: (object(), object()))
+    assert mh._listen_once(threading.Event(), lambda _p: None) is True
+    assert reads[-1] == "fechou" and len(reads) < 50
+
+
+def test_alternating_answers_are_logged_once(caplog):
+    mh._seen.clear()
+    with caplog.at_level("INFO"):
+        for i in range(10):
+            mh._log_change("bateria", bytes([i % 2]))
+    assert len(caplog.records) == 2

@@ -50,10 +50,13 @@ def installed() -> bool:
     if sys.platform != "win32":
         return True
     for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        # só o programa vale: a desinstalação deixa pastas "iCUE" vazias ou com restos para trás
         root = Path(os.environ.get(var, "")) / "Corsair"
-        if root.is_dir() and any("icue" in p.name.lower() for p in root.iterdir()):
+        if root.is_dir() and any("icue" in p.name.lower() and (p / "iCUE.exe").is_file() for p in root.iterdir()):
             return True
-    return False
+    from ..games import running_processes
+
+    return "icue.exe" in running_processes()   # instalado em outra pasta, mas aberto
 
 
 def available() -> bool:

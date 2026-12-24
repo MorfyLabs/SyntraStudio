@@ -49,6 +49,7 @@ class Manager:
         self.openrgb = openrgb_backend
         self.openrgb_error = ""
         self._seen_version = -1
+        self.corsair_off = False    # o núcleo abriu com os detectores Corsair desligados (Corsair pelo iCUE)
 
         def on_error(device: Device, exc: Exception) -> None:
             self.errors.append(f"{device.name}: {exc}")
@@ -104,7 +105,8 @@ class Manager:
                     from .devices import icue
 
                     use_icue = icue.installed()   # iCUE desinstalado: o Syntra volta a procurar a Corsair sozinho
-                    log.info("Corsair: opção do iCUE ligada; iCUE instalado: %s", use_icue)
+                # o núcleo lê isto uma vez por abertura do app
+                self.corsair_off = use_icue
                 openrgb.write_openrgb_settings(Path(config_path), [], corsair_off=use_icue)
             self.openrgb.start()
             self.openrgb_error = ""
@@ -132,6 +134,9 @@ class Manager:
                 log.info("OpenRGB: %s", [c.name for c in ctrls])
         self.devices = self.build_devices(ctrls)
         self.corsair_conflict = False
+        log.info("Corsair: opção do iCUE %s; busca direta pelo Syntra %s",
+                 "ligada" if getattr(self.config, "icue_enabled", False) else "desligada",
+                 "desligada" if self.corsair_off else "ligada")
         kb = self._find_ucal()  # Ucal Pro: sempre procurado no USB
         if kb is not None:
             self.devices.append(kb)
@@ -191,6 +196,10 @@ class Manager:
         for ctrl in ctrls:
             dev = openrgb.OpenRGBDevice(self.openrgb, ctrl)
             saved = self._saved_zones(dev)
+            if saved is None and ctrl.name == "Corsair Commander Core XT" and not any(z.leds_count for z in ctrl.zones):
+                # o núcleo começa com 0 LEDs em cada porta (nada acende) e põe a controladora no modo de 34 por
+                # porta de fan; a entrada "RGB Header" (0) fica para a pessoa, porque depende do que está plugado
+                saved = [0] + [34] * (len(ctrl.zones) - 1)
             if saved and dev.resizable_zones():
                 try:
                     dev.resize_zones({i: n for i, n in enumerate(saved) if i < len(ctrl.zones)})
