@@ -5,11 +5,12 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
 from .. import pad_vibe
+from ..config import config_dir
 from .battery import BatteryGauge
 from .vibe_card import MotorIcon, VibeCard, Wave
 from .pad_view import MotionView, PadView, photo_model
@@ -766,7 +767,12 @@ class GamepadPage(QWidget):
         return f"{self.link.status()}\n{self.win.gamepads.xinput_battery_note()}"
 
     def _copy_diag(self) -> None:
-        QGuiApplication.clipboard().setText(self._diag_text())
+        text = self._diag_text()
+        QGuiApplication.clipboard().setText(text)
+        try:
+            (config_dir() / "gamesir-diagnostico.txt").write_text(text, encoding="utf-8")
+        except OSError:
+            pass   # a cópia na área de transferência já basta
         self.win.toast("Diagnóstico copiado: é só colar na conversa.", "success")
 
     def tick(self) -> None:
@@ -787,7 +793,9 @@ class GamepadPage(QWidget):
             if time.monotonic() >= self._cal_until:
                 self._finish_calibration()
         now = time.monotonic()
-        if self.link is not None:
+        # 1x por segundo e nunca por cima de um texto selecionado (senão não dá para copiar à mão)
+        if self.link is not None and now - getattr(self, "_diag_at", 0) > 1.0 and not self.diag.hasSelectedText():
+            self._diag_at = now
             self.diag.setText(self._diag_text())
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now

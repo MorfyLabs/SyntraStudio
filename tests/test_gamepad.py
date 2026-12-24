@@ -391,3 +391,29 @@ def test_gamesir_reading_joins_the_xinput_state():
     other = gp.PadState()
     service._gamesir(Pad("xbox:1", "Controle Xbox", "xbox", "XInput"), other)
     assert other.battery is None
+
+
+def test_copy_diagnostics_button_really_copies():
+    """O botão dava erro (faltava o import) e nada ia para a área de transferência."""
+    from types import SimpleNamespace
+
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
+    from syntra_studio.gui.gamepad_page import GamepadPage
+
+    qapp = QApplication.instance() or QApplication([])
+    toasts = []
+    page = SimpleNamespace(_diag_text=lambda: "Diagnóstico GameSir", win=SimpleNamespace(toast=lambda *a: toasts.append(a)))
+    GamepadPage._copy_diag(page)
+    assert QGuiApplication.clipboard().text() == "Diagnóstico GameSir" and toasts
+
+
+def test_gamesir_diagnostics_separate_collections_and_report_ids():
+    from syntra_studio.gamesir_link import GamesirLink
+
+    link = GamesirLink()
+    for report, page in ((b"\x00\xf8\x7e", "0001"), (b"\x00\x10\x20", "0001"), (b"\x02\x01\x00", "FFF0"),
+                         (b"\x02\x02\x00", "FFF0")):
+        link._count(report, page)
+    text = link.status()
+    assert "0001 id 00 ×2: 00 10 20" in text and "FFF0 id 02 ×2: 02 01 | 02 02" in text

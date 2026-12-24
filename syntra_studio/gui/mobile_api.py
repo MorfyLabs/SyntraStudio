@@ -345,6 +345,10 @@ def _a_effect(win: "MainWindow", args: dict) -> str:
         native = getattr(d, "native_for_app_effect", None)
         hw_id = native(key) if (native is not None and d is not None) else None
         s.mode = f"hw:{hw_id}" if hw_id else f"sw:{key}"
+        slot = d.app_effect_color_slot(key) if hw_id and hasattr(d, "app_effect_color_slot") else None
+        if slot is not None:
+            _commit_light(win, d)      # a troca de efeito traz a cor guardada no teclado; a escolha vem depois
+            s.color_slot = slot
     _commit_light(win, d)
     return "Efeito enviado ao PC"
 

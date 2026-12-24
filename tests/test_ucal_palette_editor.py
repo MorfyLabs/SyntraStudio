@@ -78,11 +78,14 @@ def test_effect_tiles_choose_the_keyboards_own_mode_when_there_is_an_equivalent(
     s = DeviceSettings(mode="sw:static")
     editor = _editor(s)
     for tile, native in (("off", "hw:native_0"), ("static", "hw:native_1"), ("breathing", "hw:native_2"),
-                         ("rainbow", "hw:native_3"), ("starlight", "hw:native_8")):
+                         ("rainbow", "hw:native_11"), ("spectrum", "hw:native_3"),
+                         ("starlight", "hw:native_8")):
         _pick(editor, tile)
         assert s.mode == native, tile
         assert _lit(editor) == [tile]                            # o bloco continua aceso para o modo equivalente
         assert editor.hw.currentData() == native                 # e o menu do aparelho mostra o mesmo modo
+        if tile == "rainbow":
+            assert s.color_slot == 7                             # arco-íris de verdade, não onda de uma cor
 
 
 def test_effect_tiles_without_an_equivalent_stay_app_effects_with_an_honest_note(qapp):

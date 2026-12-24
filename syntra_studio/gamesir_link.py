@@ -203,6 +203,7 @@ class GamesirLink:
         self.raw: dict[int, int] = {}
         self.empty = 0
         self.last = ""
+        self.by: dict[tuple[str, int], tuple[int, list[str]]] = {}   # (coleção, id) -> quantos e últimos conteúdos
         self._listed: set[str] = set()
         self._stop: threading.Event | None = None
 
@@ -259,24 +260,32 @@ class GamesirLink:
         self.out_len = size
         return ok
 
-    def _count(self, report: bytes) -> None:
+    def _count(self, report: bytes, page: str = "?") -> None:
         """Tudo o que chega pelo HID, válido ou não (sem isto "0 quadros" não diz nada)."""
         rid = report[0]
         self.raw[rid] = self.raw.get(rid, 0) + 1
         if rid == 0x12 and len(report) > 4 and not any(report[1:5]):
             self.empty += 1
         self.last = (report[:8] + (report[34:38] if len(report) > 37 else b"") + report[58:64]).hex(" ")
+        total, seen = self.by.get((page, rid), (0, []))
+        # o relatório do gamepad (FFF0 não) muda o tempo todo com os analógicos: dele basta o último
+        keep = 1 if page == "0001" else 4
+        text = report[:32].rstrip(b"\0").hex(" ") or "00"
+        seen = [v for v in seen if v != text][-(keep - 1):] if keep > 1 else []
+        self.by[(page, rid)] = (total + 1, seen + [text])
 
     def status(self) -> str:
         """Para a página do controle e o botão Copiar: é o que falta para saber por que não lê."""
         hid = "; ".join(f"{pid:04X} ({', '.join(f'{u:04X}' for u in sorted(pages))})"
                         for pid, pages in sorted(self.collections.items())) or "nada"
         got = ", ".join(f"{rid:02X}×{n}" for rid, n in sorted(self.raw.items())) or "nada"
+        detail = "".join(f"\n{page} id {rid:02X} ×{total}: " + " | ".join(seen)
+                         for (page, rid), (total, seen) in sorted(dict(self.by).items()))
         return (f"Diagnóstico GameSir · USB: {hid}\n"
                 f"canal {self.state} · abertos: {self.opened} · saída: {self.out_len} bytes · "
                 f"avisos ok/falha: {self.sent[True]}/{self.sent[False]}\n"
                 f"recebidos: {got} · vazios: {self.empty} · válidos: {self.frames['HID']}/{self.frames['GIP']}\n"
-                f"último: {self.last or '-'}")
+                f"último: {self.last or '-'}{detail}")
 
     def forget(self) -> None:
         self.reading = None
@@ -413,7 +422,7 @@ class GamesirLink:
                         handle.close()
                         continue
                     if report:
-                        self._count(report)
+                        self._count(report, tag.split()[1].split(":")[0])
                         if vendor:
                             found = parse_hid(report, now, pid)
                             self.frames["HID"] += found is not None
