@@ -58,3 +58,18 @@ def test_battery_text_without_reading_and_with_value():
     assert "sem leitura" in mm.battery_text(None)
     assert mm.battery_text(90) == "Bateria: 90%"
     assert mm.battery_text(150) == "Bateria: 100%"
+
+
+def test_live_colors_follow_the_effect():
+    from syntra_studio import mouse_model as mm
+    from syntra_studio.color import RGB
+
+    red = RGB(255, 0, 0)
+    assert mm.live_colors("steady", "#ff0000", 100, 50, 3.0, 4) == [red] * 4
+    assert mm.live_colors("off", "#ff0000", 100, 50, 3.0, 2) == [RGB(0, 0, 0)] * 2
+    assert mm.live_colors("steady", "#ff0000", 0, 50, 3.0, 2) == [RGB(0, 0, 0)] * 2
+    assert mm.live_colors("breathing", "#ff0000", 100, 100, 0.0, 1) == [RGB(0, 0, 0)]      # começo da respiração
+    assert mm.live_colors("breathing", "#ff0000", 100, 100, 0.75, 1) == [red]              # meia volta de 1,5 s
+    flow = mm.live_colors("streaming", "#ff0000", 100, 50, 1.0, 6)
+    assert len(set(flow)) == 6 and flow != mm.live_colors("streaming", "#ff0000", 100, 50, 1.4, 6)
+    assert len(set(mm.live_colors("neon", "#ff0000", 100, 50, 1.0, 6))) == 1

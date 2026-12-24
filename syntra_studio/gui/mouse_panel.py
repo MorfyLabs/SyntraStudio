@@ -198,6 +198,7 @@ class MousePanel(QWidget):
     def set_live_dpi(self, active: int | None) -> None:
         """Mostra o estágio que o mouse está usando agora (só a tela; o rascunho não muda)."""
         self._live_stage = active
+        self.card.shot.update()
         if active is None:
             self.live_dpi.setText("DPI em uso: sem leitura")
             return
@@ -452,6 +453,7 @@ class MousePanel(QWidget):
     def _logo(self, key: str) -> None:
         self.prof.light.logo_effect = key
         self.logo.set_value(key)
+        self._shot_light()
         self._changed()
 
     def _set_color(self, color: str, store: bool = True) -> None:
@@ -477,6 +479,19 @@ class MousePanel(QWidget):
 
     def _preview(self) -> None:
         self.preview.set_colors(mm.preview_colors(self.prof.light))
+        self._shot_light()
+
+    def _shot_light(self) -> None:
+        """Acende a foto como a tela está configurada: faixas = efeito, símbolo = logo, rodinha = cor do DPI em uso."""
+        def at(t: float) -> dict:
+            p, li = self.prof, self.prof.light
+            stage = p.dpi[p.dpi_active if self._live_stage is None else self._live_stage]
+            return {"strips": mm.live_colors(li.effect, li.color, li.brightness, li.speed, t),
+                    "logo": mm.live_colors(li.logo_effect, li.color, li.brightness, li.speed, t, 2),
+                    "wheel": mm.live_colors(p.dpi_effect, stage.color, 100, p.dpi_effect_speed, t, 2)}
+
+        p = self.prof
+        self.card.shot.set_light(at, any(e in mm.ANIMATED for e in (p.light.effect, p.light.logo_effect, p.dpi_effect)))
 
     # -- DPI ---------------------------------------------------------------------------------------------------
     def _build_dpi(self) -> QWidget:
@@ -546,6 +561,7 @@ class MousePanel(QWidget):
         self.prof.dpi[i].color = color
         self.dpi_rows[i]["sw"].color = color
         self.dpi_rows[i]["sw"].update()
+        self.card.shot.update()
         self._changed()
 
     def _dpi_active(self, key: str) -> None:
@@ -555,11 +571,13 @@ class MousePanel(QWidget):
             return
         self.prof.dpi_active = i
         self.dpi_active.set_value(key)
+        self.card.shot.update()
         self._changed()
 
     def _dpi_effect(self, key: str) -> None:
         self.prof.dpi_effect = key
         self.dpi_effect.set_value(key)
+        self._shot_light()
         self._changed()
 
     def _dpi_speed(self, v: int) -> None:

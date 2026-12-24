@@ -11,6 +11,7 @@ usa 3-255 para velocidade, menor = mais rápido) só será definida quando o pro
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -209,6 +210,26 @@ def preview_colors(light: Light, n: int = 24) -> list[RGB]:
     if light.effect in ("neon", "streaming"):
         return [RGB.from_hsv(i / n).scaled(k) for i in range(n)]
     return [light.rgb().scaled(k)] * n
+
+
+ANIMATED = ("breathing", "neon", "streaming")
+
+
+def live_colors(effect: str, color: str, brightness: int, speed: int, t: float, n: int = 12) -> list[RGB]:
+    """Cores da luz no instante ``t`` (segundos), de cima para baixo. É só a prévia na tela: a animação real é do firmware,
+    e o ritmo aqui é aproximado."""
+    k = max(0, min(100, brightness)) / 100
+    if effect == "off" or k == 0:
+        return [RGB(0, 0, 0)] * n
+    period = 8.0 - 6.5 * max(0, min(100, speed)) / 100      # segundos por volta: 8 no mais lento, 1,5 no mais rápido
+    phase = (t / period) % 1.0
+    if effect == "streaming":
+        return [RGB.from_hsv((i / n * .75 - phase) % 1.0).scaled(k) for i in range(n)]
+    if effect == "neon":
+        return [RGB.from_hsv(phase).scaled(k)] * n
+    if effect == "breathing":
+        k *= .5 - .5 * math.cos(2 * math.pi * phase)
+    return [RGB.from_hex(color).scaled(k)] * n
 
 
 def battery_text(level: int | None) -> str:

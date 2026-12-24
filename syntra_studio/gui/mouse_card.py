@@ -21,6 +21,7 @@ from .glass import alpha
 from .raw_mouse import MouseKeys
 from .widgets import ThemedWidget, ToggleSwitch, button, label
 
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
 LIBRARY = Path(__file__).resolve().parent.parent / "assets" / "devices"
 
 
@@ -60,6 +61,7 @@ class MouseSpec:
     logo: tuple[float, float, float, float] | None   # caixa do logo (x0, y0, x1, y1), 0..1; None: sem luz ao vivo
     presumed: str = ""
     underside: bool = False                    # tem o desenho da parte de baixo
+    glow: tuple[str, str] | None = None        # (foto com a luz apagada, máscara: R = faixas, G = roda, B = símbolo)
 
 
 def g203() -> MouseSpec:
@@ -89,7 +91,8 @@ def m686() -> MouseSpec:
         {Qt.LeftButton: "Esquerdo", Qt.RightButton: "Direito", Qt.MiddleButton: "Roda",
          Qt.ForwardButton: "Lateral 1", Qt.BackButton: "Lateral 2"},
         QRectF(0.436, 0.105, 0.108, 0.160), None,
-        "Lateral 1 = Avançar e Lateral 2 = Voltar é presunção; a Lateral 3 só acende se ela mandar uma tecla.", underside=True)
+        "Lateral 1 = Avançar e Lateral 2 = Voltar é presunção; a Lateral 3 só acende se ela mandar uma tecla.", underside=True,
+        glow=("m686-apagado.png", "m686-luz.png"))
 
 
 def spec_for(device) -> MouseSpec | None:
@@ -112,7 +115,7 @@ def _prepare(spec: MouseSpec) -> tuple[QPixmap, QImage, QRectF]:
     hit = _LOGO_CACHE.get(spec.photo)
     if hit is not None:
         return hit
-    img = QImage(str(LIBRARY / spec.photo)).convertToFormat(QImage.Format_ARGB32)
+    img = QImage(str(ASSETS / spec.glow[0] if spec.glow else LIBRARY / spec.photo)).convertToFormat(QImage.Format_ARGB32)
     w, h = img.width(), img.height()
     if spec.logo is None:
         out = (QPixmap.fromImage(img), QImage(), QRectF())
@@ -158,6 +161,39 @@ def _colorize(mask: QImage, colors: list[QColor]) -> QPixmap:
     return QPixmap.fromImage(layer)
 
 
+GLOW_ZONES = ("strips", "wheel", "logo")       # canais R, G e B da máscara
+
+
+def _glow_masks(name: str, w: int, h: int) -> dict[str, tuple[QImage, QImage]]:
+    """Por zona: (máscara nítida, máscara borrada para o brilho em volta), no tamanho pedido em pixels da tela."""
+    img = QImage(str(ASSETS / name)).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    raw = bytes(img.convertToFormat(QImage.Format_RGB32).constBits())     # B, G, R, X
+    out = {}
+    for zone, offset in zip(GLOW_ZONES, (2, 1, 0)):
+        sharp = QImage(raw[offset::4], w, h, w, QImage.Format_Alpha8).copy()
+        small = sharp.scaled(max(1, w // 9), max(1, h // 9), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        out[zone] = sharp, small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return out
+
+
+def _light_layer(mask: QImage, colors: list, strength: float = 1.0) -> QImage:
+    """As cores de cima para baixo, recortadas pela máscara. O brilho da cor vira transparência: luz fraca não pinta de preto."""
+    layer = QImage(mask.size(), QImage.Format_ARGB32_Premultiplied)
+    layer.fill(0)
+    q = QPainter(layer)
+    grad = QLinearGradient(0, layer.height() * .1, 0, layer.height() * .95)
+    for i, c in enumerate(colors):
+        top = max(c.r, c.g, c.b)
+        full = QColor(*(round(v * 255 / top) for v in (c.r, c.g, c.b))) if top else QColor(0, 0, 0)
+        full.setAlphaF(min(1.0, top / 255 * strength))
+        grad.setColorAt(i / max(1, len(colors) - 1), full)
+    q.fillRect(layer.rect(), grad)
+    q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    q.drawImage(0, 0, mask)
+    q.end()
+    return layer
+
+
 # --------------------------------------------------------------------------------------------------- foto do mouse
 class MouseShot(QWidget, ThemedWidget):
     """A foto do mouse: cada botão tem um contorno que acende ao clicar; a roda mostra a seta de quem rola."""
@@ -180,6 +216,12 @@ class MouseShot(QWidget, ThemedWidget):
         self.released: dict[str, float] = {}     # nome -> quando foi solto (o brilho some aos poucos)
         self.colors: list[QColor] = [QColor("#ffffff")]
         self._scaled: QPixmap | None = None
+        self.light = None                        # t (segundos) -> {zona: [RGB]}
+        self._masks: tuple[float, dict] | None = None
+        self._light_timer = QTimer(self)         # só roda com efeito animado e o desenho na tela
+        self._light_timer.setInterval(40)
+        self._light_timer.timeout.connect(self.update)
+        self._light_moves = False
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
@@ -199,6 +241,20 @@ class MouseShot(QWidget, ThemedWidget):
         if [c.rgb() for c in new] != [c.rgb() for c in self.colors]:
             self.colors = new
             self.update()
+
+    def set_light(self, colors_at, animated: bool) -> None:
+        """Luz ao vivo por zona: ``colors_at(t)`` devolve {"strips"|"wheel"|"logo": [RGB]}."""
+        self.light, self._light_moves = colors_at, animated
+        if not animated:
+            self._light_timer.stop()
+        elif self.isVisible():
+            self._light_timer.start()
+        self.update()
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        if self._light_moves:
+            self._light_timer.start()
 
     def press(self, name: str) -> None:
         if self.testing and name in self.spec.buttons:
@@ -286,6 +342,7 @@ class MouseShot(QWidget, ThemedWidget):
 
     def hideEvent(self, ev) -> None:  # noqa: N802
         self._timer.stop()
+        self._light_timer.stop()
         super().hideEvent(ev)
 
     # desenho -----------------------------------------------------------------------------------------------------
@@ -297,12 +354,26 @@ class MouseShot(QWidget, ThemedWidget):
             self._scaled = pm
         return self._scaled
 
+    def _paint_light(self, g: QPainter) -> None:
+        dpr = self.devicePixelRatioF()
+        if self._masks is None or self._masks[0] != dpr:
+            self._masks = dpr, _glow_masks(self.spec.glow[1], int(self.w * dpr), int(self.h * dpr))
+        target = QRectF(0, 0, self.w, self.h)
+        for zone, colors in self.light(time.monotonic()).items():
+            if not any(c.r or c.g or c.b for c in colors):
+                continue
+            sharp, soft = self._masks[1][zone]
+            g.drawImage(target, _light_layer(soft, colors, .9))
+            g.drawImage(target, _light_layer(sharp, colors))
+
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = self.palette_
         g = QPainter(self)
         g.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         g.translate(self.pad, 5)
         g.drawPixmap(0, 0, self._photo_scaled())
+        if self.spec.glow and self.light is not None:
+            self._paint_light(g)
         if self.spec.logo is not None:
             # logo: o G inteiro na cor da luz, só dentro do desenho dele
             sx, sy = self.w / self.photo.width(), self.h / self.photo.height()

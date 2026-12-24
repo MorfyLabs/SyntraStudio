@@ -2770,3 +2770,30 @@ def test_dominator_stick_photo_shows_live_colors(qapp):
     assert outputs._STICK.is_file() and red(card.grab().toImage()) == 0
     card.set_colors([RGB(255, 0, 0)] * 12)
     assert red(card.grab().toImage()) > 50
+
+
+def test_m686_photo_lights_each_zone(qapp):
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import mouse_card
+
+    shot = mouse_card.MouseShot(mouse_card.m686(), 400)
+
+    def seen(img, test):
+        return sum(test(img.pixelColor(x, y)) for x in range(0, img.width(), 2) for y in range(0, img.height(), 2))
+
+    tests = {"strips": lambda c: c.red() > 200 and c.green() < 60 and c.blue() < 60,
+             "wheel": lambda c: c.green() > 200 and c.red() < 60 and c.blue() < 60,
+             "logo": lambda c: c.blue() > 200 and c.red() < 60 and c.green() < 60}
+    colors = {"strips": [RGB(255, 0, 0)] * 4, "wheel": [RGB(0, 255, 0)] * 2, "logo": [RGB(0, 0, 255)] * 2}
+    off = shot.grab().toImage()
+    assert all(seen(off, t) == 0 for t in tests.values())          # a foto base vem com a luz apagada
+    for zone, t in tests.items():
+        shot.set_light(lambda _t, zone=zone: {zone: colors[zone]}, False)
+        img = shot.grab().toImage()
+        assert {z: seen(img, k) > 10 for z, k in tests.items()} == {z: z == zone for z in tests}
+    shot.set_light(lambda _t: colors, True)
+    assert not shot._light_timer.isActive()                        # escondido não gasta nada
+    shot.show()
+    assert shot._light_timer.isActive()
+    shot.hide()
+    assert not shot._light_timer.isActive()
