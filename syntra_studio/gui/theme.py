@@ -208,6 +208,8 @@ QPushButton#square:disabled {{ color: {p.faint}; }}
 QLabel#navGroup {{ color: {p.faint}; font-size: 11px; font-weight: 700; letter-spacing: 2px; }}
 QFrame#conflict {{ background: {p.tint(.14, p.warn)}; border: 1px solid {p.tint(.5, p.warn)}; border-radius: 14px; }}
 
+QFrame#vibeCard {{ background: {field_bg}; border: 1px solid {edge}; border-radius: 16px; }}
+QFrame#vibeCard[on="true"] {{ border: 1px solid {p.accent}; }}
 QComboBox, QLineEdit, QSpinBox {{ background: {field_bg}; border: 1px solid {edge}; border-radius: 12px; padding: 7px 12px; font-size: 13px; }}
 QComboBox:hover, QLineEdit:hover, QSpinBox:hover {{ border: 1px solid {p.tint(.6, p.amber)}; }}
 QComboBox:focus, QLineEdit:focus, QSpinBox:focus {{ border: 2px solid {p.accent}; padding: 6px 11px; }}

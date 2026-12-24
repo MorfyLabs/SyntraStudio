@@ -291,3 +291,46 @@ def test_probe_journal_logs_only_changes_and_stops_at_the_limit():
     assert not j.note("a", b"\x02", 0.1)          # cedo demais
     assert j.note("a", b"\x02", 1.0) and j.note("b", b"\x02", 1.0)
     assert not j.note("a", b"\x03", 9.0)          # acabou o limite
+
+
+def test_vibe_mixer_follows_pressure_and_fires_effects_on_press():
+    from syntra_studio.pad_vibe import VibeMixer
+
+    mixer = VibeMixer(GamepadService.PATTERNS)
+    assert mixer.mix({}, {"south"}, 1.0, 1.0, 0.0) == (0.0, 0.0, 0.0, 0.0)          # nada marcado, nada vibra
+    assert mixer.mix({"triggers": True}, set(), .01, .2, 0.0) == (0.0, 0.0, .01, .2)
+    assert mixer.mix({"sides": True}, set(), .3, .0, 0.0) == (0.0, .3, 0.0, 0.0)    # LT vibra o lado direito
+    assert mixer.mix({"sides": True}, set(), .0, .4, 0.0) == (.4, 0.0, 0.0, 0.0)    # RT vibra o esquerdo
+
+    cfg = {"fx": {"pulse": {"on": True, "button": "east"}}}
+    assert mixer.mix(cfg, set(), 0, 0, 1.0)[:2] == (0.0, 0.0)
+    assert mixer.mix(cfg, {"east"}, 0, 0, 1.0)[:2] == (1.0, 1.0)                    # apertou o B
+    assert mixer.mix(cfg, set(), 0, 0, 1.25)[:2] == (0, 0)                          # intervalo do pulso
+    assert mixer.mix(cfg, set(), 0, 0, 1.40)[:2] == (1.0, 1.0)
+    assert mixer.mix(cfg, set(), 0, 0, 9.0)[:2] == (0.0, 0.0)                       # acabou
+    assert mixer.mix(cfg, {"south"}, 0, 0, 10.0)[:2] == (0.0, 0.0)                  # outro botão não dispara
+
+
+def test_service_writes_the_marked_vibration_only_when_it_changes(monkeypatch):
+    calls, triggers = [], []
+    cfg = {"vibe": {"sides": True}}
+    service = GamepadService(lambda _id: cfg)
+    service.xinput = type("X", (), {"vibrate": lambda self, *a: calls.append(a)})()
+    service._triggers = type("T", (), {"set": lambda self, *a: triggers.append(a) or 1})()
+    pad = Pad("xbox:0", "GameSir-G7 Pro", "xbox", "XInput")
+    pad.state = gp.PadState(lt=.5)
+    service._vibe(pad, 0)
+    service._vibe(pad, 0)
+    assert calls == [(0, 0.0, .5)] and not triggers
+    cfg["vibe"] = {"triggers": True}
+    service._vibe(pad, 0)
+    assert triggers == [(0.0, 0.0, .5, 0.0)] and len(calls) == 1
+    cfg["vibe"] = {}
+    service._vibe(pad, 0)                                                           # desmarcou: para os motores
+    assert triggers[-1] == (0.0, 0.0, 0.0, 0.0)
+
+
+def test_trigger_rumble_is_harmless_without_a_controller():
+    from syntra_studio.trigger_rumble import TriggerRumble
+
+    assert TriggerRumble().set(0.0, 0.0, 0.0, 0.0) == 0      # no Windows do CI chama a API de verdade, sem controle

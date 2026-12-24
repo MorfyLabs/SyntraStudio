@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import gamepad as gp
+from .pad_vibe import VibeMixer
+from .trigger_rumble import TriggerRumble
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +176,10 @@ class GamepadService:
         self._readers: dict[str, _HidReader] = {}
         self._xslots: dict[int, str] = {}
         self._battery_raw: dict[int, tuple[int, int]] = {}
+        self._mixers: dict[str, VibeMixer] = {}
+        self._vibe_sent: dict[str, tuple[int, int, int, int]] = {}
+        self._triggers = TriggerRumble()
+        self._trigger_found = False
         self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
         self._lights: dict[str, object] = {}
@@ -491,6 +497,37 @@ class GamepadService:
             pad.state = s
             pad.updated = time.monotonic()
             self._feed_virtual(pad)
+            self._vibe(pad, slot)
+
+    def _vibe(self, pad: Pad, slot: int) -> None:
+        """Vibração marcada na página (LT/RT e efeitos por botão). Só escreve quando o valor muda."""
+        cfg = self.cfg_for(pad.id).get("vibe") or {}
+        sent = self._vibe_sent.get(pad.id, (0, 0, 0, 0))
+        if not cfg and not any(sent):
+            return
+        mixer = self._mixers.get(pad.id)
+        if mixer is None:
+            mixer = self._mixers[pad.id] = VibeMixer(self.PATTERNS)
+        now = time.monotonic()
+        values = mixer.mix(cfg, pad.state.buttons, pad.state.lt, pad.state.rt, now)
+        key = tuple(round(v * 100) for v in values)
+        if key[0] or key[1]:
+            self._vib[pad.id] = (values[0], values[1], now + .15)
+        if key == sent:
+            return
+        self._vibe_sent[pad.id] = key
+        left, right, lt, rt = values
+        done = 0
+        if key[2] or key[3] or sent[2] or sent[3]:
+            try:
+                done = self._triggers.set(left, right, lt, rt)
+            except (OSError, ValueError):
+                log.exception("vibração dos gatilhos")
+            if done and not self._trigger_found:
+                self._trigger_found = True
+                log.info("vibração dos gatilhos: %d controle(s) aceitaram", done)
+        if not done:
+            self.xinput.vibrate(slot, left, right)
 
     def _lost(self, pad_id: str) -> None:
         with self._lock:
@@ -499,6 +536,8 @@ class GamepadService:
             for slot, pid in list(self._xslots.items()):
                 if pid == pad_id:
                     del self._xslots[slot]
+            self._vibe_sent.pop(pad_id, None)
+            self._mixers.pop(pad_id, None)
             if pad is not None:
                 self.version += 1
                 log.info("controle desconectado: %s", pad.name)

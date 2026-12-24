@@ -9,8 +9,10 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
+from .. import pad_vibe
 from ..pad_probe import PadProbe
 from .battery import BatteryGauge
+from .vibe_card import MotorIcon, VibeCard, Wave
 from .pad_view import MotionView, PadView, photo_model
 from .pages import page_scroll, section
 from .widgets import AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
@@ -264,6 +266,40 @@ class GamepadPage(QWidget):
         """Ajustes mostrados: os do padrão ou, editando um perfil de jogo, o perfil por cima do padrão."""
         return gp.effective_cfg(self._root(), self.edit_game)
 
+    def _vibe_rows(self, rl: QVBoxLayout, vibe: dict) -> None:
+        """Um cartão por opção: LT/RT conforme a pressão e um efeito por botão."""
+        rl.addWidget(label("Conforme a pressão de LT e RT", "h2"))
+        self.vibe_checks: dict[str, ToggleSwitch] = {}
+        for key, title, hint, spots in (
+                ("triggers", "Vibrar os gatilhos", "LT no gatilho esquerdo, RT no direito.", ((14, 8), (40, 8))),
+                ("sides", "Vibrar os lados do controle", "LT vibra o lado direito, RT o esquerdo.", ((12, 27), (42, 27)))):
+            card = VibeCard(title, hint, bool(vibe.get(key)), MotorIcon(self.win, spots))
+            card.toggled.connect(lambda on, k=key: self._set_vibe(k, on))
+            self.vibe_checks[key] = card.switch
+            rl.addWidget(card)
+        rl.addWidget(label("Efeitos ao apertar um botão", "h2"))
+        self.vibe_buttons: dict[str, QComboBox] = {}
+        for key, (title, steps) in self.win.gamepads.PATTERNS.items():
+            card = VibeCard(title, "", bool((vibe.get("fx") or {}).get(key, {}).get("on")), Wave(self.win, steps))
+            card.toggled.connect(lambda on, k=key: self._set_fx(k, on=on))
+            combo, test = card.add_effect_row(pad_vibe.BUTTONS, pad_vibe.effect_button(vibe, key))
+            combo.currentIndexChanged.connect(lambda _i, k=key, c=combo: self._set_fx(k, button=c.currentData()))
+            test.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
+            self.vibe_checks[key], self.vibe_buttons[key] = card.switch, combo
+            rl.addWidget(card)
+        rl.addWidget(label("Funciona com o Syntra aberto. Os motores costumam só começar a girar com uns 10 a 20% "
+                           "de pressão.", "muted", wrap=True))
+
+    def _set_vibe(self, key: str, value) -> None:
+        vibe = dict(self._cfg().get("vibe") or {})
+        vibe[key] = value
+        self._set(vibe=vibe)
+
+    def _set_fx(self, key: str, **values) -> None:
+        fx = dict((self._cfg().get("vibe") or {}).get("fx") or {})
+        fx[key] = {**fx.get(key, {}), **values}
+        self._set_vibe("fx", fx)
+
     def _rumble_section(self, pad, cfg: dict) -> QWidget:
         box, rl = section("Vibração", "Teste os motores e ajuste a força da vibração que os jogos mandam.")
         tests = []
@@ -273,13 +309,16 @@ class GamepadPage(QWidget):
             b.clicked.connect(lambda _=False, a=lv, c=rv: self.win.gamepads.rumble(self.pad_id, a, c, 0.7))
             tests.append(b)
         rl.addWidget(_flow(tests))
-        rl.addWidget(label("Padrões", "field"))
-        patterns = []
-        for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
-            b = button(text)
-            b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
-            patterns.append(b)
-        rl.addWidget(_flow(patterns))
+        if pad.family == "xbox":
+            self._vibe_rows(rl, cfg.get("vibe") or {})
+        else:
+            rl.addWidget(label("Padrões", "field"))
+            patterns = []
+            for key, (text, _steps) in self.win.gamepads.PATTERNS.items():
+                b = button(text)
+                b.clicked.connect(lambda _=False, k=key: self.win.gamepads.rumble_pattern(self.pad_id, k))
+                patterns.append(b)
+            rl.addWidget(_flow(patterns))
         rl.addWidget(label("Força da vibração dos jogos", "h2"))
         for key, text in (("rumble_l", "Motor esquerdo (forte)"), ("rumble_r", "Motor direito (fraco)")):
             r = QHBoxLayout()
@@ -792,7 +831,12 @@ class GamepadPage(QWidget):
         quando não informa o nível, aparece "Sem leitura"."""
         s = pad.state
         self.battery.set_level(s.battery, s.charging, "Com fio" if s.battery is None and s.charging else "")
-        self.battery.setVisible(pad.family == "xbox" or s.battery is not None or s.charging)
+        known = pad.family == "xbox" or s.battery is not None or s.charging
+        if photo_model(pad):                     # no G7 Pro a bateria vai no desenho, entre os dois controles
+            self.view.set_battery(self.battery)
+            self.battery.setVisible(False)
+        else:
+            self.battery.setVisible(known)
 
     def refresh(self, source=None) -> None:
         pad = self.win.gamepads.pad(self.pad_id)

@@ -228,6 +228,7 @@ class PadView(QWidget, ThemedWidget):
         self.players: int | None = None
         self.mute: int | None = None
         self.vib = (0.0, 0.0)  # motores (esq., dir.) vibrando agora
+        self.battery = None    # só no desenho por foto (entre os dois controles)
 
     def set_pad(self, pad, state=None, raw=None, light: QColor | None = None, players: int | None = None,
                 mute: int | None = None) -> None:
@@ -236,6 +237,31 @@ class PadView(QWidget, ThemedWidget):
         self.raw = raw
         self.light, self.players, self.mute = light, players, mute
         self.update()
+
+    def set_battery(self, gauge) -> None:
+        """Bateria desenhada entre os dois controles (usa as cores e o texto do medidor das outras páginas)."""
+        found = (gauge.level, gauge.charging, gauge.text(), gauge.tone(100 if gauge.level is None else gauge.level))
+        if found != self.battery:
+            self.battery = found
+            self.update()
+
+    def _photo_battery(self, g: QPainter, center: QPointF) -> None:
+        if self.battery is None:
+            return
+        level, charging, text, tone = self.battery
+        level = 100 if level is None and charging else level
+        body = QRectF(center.x() - 34, center.y() - 17, 62, 34)
+        g.setPen(QPen(QColor(self.palette_.muted), 2.5))
+        g.setBrush(Qt.NoBrush)
+        g.drawRoundedRect(body, 8, 8)
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor(self.palette_.muted))
+        g.drawRoundedRect(QRectF(body.right() + 3, center.y() - 7, 5, 14), 2, 2)
+        if level:
+            g.setBrush(QColor(tone))
+            g.drawRoundedRect(QRectF(body.left() + 4, body.top() + 4, (body.width() - 8) * level / 100,
+                                     body.height() - 8), 4, 4)
+        self._text(g, QRectF(center.x() - 70, body.bottom() + 6, 140, 30), text, 23, self.palette_.text)
 
     # ================================================================== peças comuns
     def _grad(self, r: QRectF) -> QLinearGradient:
@@ -445,8 +471,8 @@ class PadView(QWidget, ThemedWidget):
         chegam pelo XInput: ficam parados."""
         s, b, raw = self.state, self.state.buttons, self.raw
         base, caps = _g7_pieces()
-        k = 500 / base.width()          # frente à esquerda, costas à direita
-        ox, oy = 8.0, 96.0
+        k = 440 / base.width()          # frente à esquerda, costas à direita, bateria no meio
+        ox, oy = 0.0, 110.0
 
         g.save()
         g.translate(ox, oy)
@@ -524,8 +550,9 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
             g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, name, 20, "#FFFFFF")
-        self._photo_g7_back(g, QRectF(540, 115, 452, 452 * 274 / 385))
-        for r, text in ((QRectF(ox, 462, 500, 30), "Frente"), (QRectF(540, 462, 452, 30), "Costas")):
+        self._photo_g7_back(g, QRectF(562, 124, 436, 436 * 274 / 385))
+        self._photo_battery(g, QPointF(490, 270))
+        for r, text in ((QRectF(ox, 462, 440, 30), "Frente"), (QRectF(562, 462, 436, 30), "Costas")):
             self._text(g, r, text, 22, self.palette_.muted)
 
     def _photo_g7_back(self, g: QPainter, target: QRectF) -> None:
