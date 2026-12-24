@@ -110,10 +110,9 @@ def collections(vid: int, pid: int) -> list[tuple[str, HidInfo | None, bool]]:
     for path in _paths():
         if key not in path.lower():
             continue
-        writable = open_path(path)
-        close(writable)
-        h = writable and open_path(path)
-        if h is None:                                   # sem acesso de leitura/escrita: dá ao menos para descrever
+        h = open_path(path)
+        writable = h is not None
+        if not writable:                                   # sem acesso de leitura/escrita: dá ao menos para descrever
             h = k32.CreateFileW(path, 0, 3, None, 3, 0, None)
             h = None if h in (None, ctypes.c_void_p(-1).value) else h
         c = None
@@ -123,7 +122,7 @@ def collections(vid: int, pid: int) -> list[tuple[str, HidInfo | None, bool]]:
             finally:
                 close(h)
         info = c and HidInfo(path, c.UsagePage, c.Usage, c.FeatureReportByteLength)
-        out.append((path, info, writable is not None))
+        out.append((path, info, writable))
     return out
 
 
