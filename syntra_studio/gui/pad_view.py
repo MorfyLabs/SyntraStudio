@@ -153,6 +153,11 @@ _G7_BACK_TRIGGERS = {"r": ((52.8, 37.2), (60.0, 31.3), (73.3, 23.7), (76.7, 22.7
                      "l": ((271.7, 29.1), (277.2, 24.4), (282.8, 23.3), (308.3, 22.0), (321.7, 26.7), (331.7, 32.2), (334.3, 37.8), (333.4, 50.0), (331.2, 62.2), (327.2, 71.7), (320.6, 74.4), (300.6, 74.4), (291.7, 71.1), (283.9, 60.0), (277.2, 48.9), (272.8, 37.8))}
 
 
+# pás de trás: o XInput não informa, então só ficam contornadas (sem acender)
+_G7_PADDLES = {"R4": ((90.0, 137.5), (97.0, 133.5), (105.0, 132.8), (110.0, 135.5), (114.0, 145.0), (117.5, 153.0), (117.5, 158.0), (111.0, 164.0), (102.0, 174.0), (94.0, 181.0), (87.0, 186.0), (81.0, 186.5), (75.0, 182.0), (72.5, 174.0), (73.0, 165.0), (77.0, 158.0), (83.0, 147.0)),
+               "L4": ((275.0, 134.5), (280.0, 133.0), (290.0, 135.5), (298.0, 141.0), (304.0, 151.0), (310.0, 162.0), (312.5, 170.0), (311.5, 179.0), (307.0, 186.0), (300.0, 188.0), (292.0, 182.0), (280.0, 168.0), (270.0, 160.0), (267.0, 154.0), (270.0, 148.0), (273.0, 140.0))}
+
+
 def _contour(points) -> QPainterPath:
     """Contorno fechado e arredondado passando pelos pontos medidos na foto."""
     pts = [QPointF(*p) for p in points]
@@ -536,7 +541,19 @@ class PadView(QWidget, ThemedWidget):
                 g.setPen(QPen(QColor("#FFFFFF"), 1.6))
                 g.setBrush(color)
                 g.drawPath(_contour(points))
+        for points in _G7_PADDLES.values():
+            g.setPen(QPen(QColor(255, 255, 255, 190), 1.4, Qt.DashLine))
+            g.setBrush(Qt.NoBrush)
+            g.drawPath(_contour(points))
         g.restore()
+        for name, points in _G7_PADDLES.items():
+            box = _contour(points).boundingRect()
+            chip = QRectF(target.left() + box.center().x() * target.width() / photo.width() - 29,
+                          target.top() + box.bottom() * target.height() / photo.height() + 4, 58, 30)
+            g.setPen(QPen(QColor(self.palette_.line), 1.5))
+            g.setBrush(QColor(0, 0, 0, 185))
+            g.drawRoundedRect(chip, 15, 15)
+            self._text(g, chip, name, 20, "#FFFFFF")
         # visto de trás, o lado esquerdo do controle fica à direita da foto
         for name, value, x in (("LT", s.lt, 308.0), ("RT", s.rt, 77.0)):
             chip = QRectF(target.left() + x * target.width() / photo.width() - 62, target.top() - 44, 124, 34)
