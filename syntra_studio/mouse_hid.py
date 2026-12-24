@@ -60,6 +60,20 @@ def _log_change(what: str, payload: bytes) -> None:
         log.info("mouse, %s: %s", what, payload.hex(" "))
 
 
+def _log_event(payload: bytes) -> None:
+    """Todo aviso que não é do DPI vai para o registro, mesmo repetido: é assim que se descobre o que a chave ECO/ON e o
+    botão Mode mandam. Os do DPI continuam uma vez só."""
+    global _events_left
+    if len(payload) > 5 and payload[5] & 0x01:
+        _log_change("aviso", payload)
+    elif _events_left > 0:
+        _events_left -= 1
+        log.info("mouse, aviso: %s", payload.hex(" "))
+
+
+_events_left = 300
+
+
 def _exclusive(fn):
     @functools.wraps(fn)
     def run(*args, **kwargs):
@@ -280,6 +294,25 @@ def read_status(open_transport: Callable[[Collection, Collection], Transport] = 
         t.close()
 
 
+def read_dpi_look(open_transport: Callable[[Collection, Collection], Transport] = WinTransport,
+                  collections: Callable[[], list[Collection]] = list_collections):
+    """Cores dos estágios e efeito da luz do DPI guardados no mouse (só leitura); ``None`` se ele não respondeu."""
+    send, recv = pick(collections())
+    if send is None or recv is None:
+        return None
+    try:
+        t = open_transport(send, recv)
+    except OSError as e:
+        log.info("luz do DPI do mouse: %s", e)
+        return None
+    try:
+        blocks = dump(t, ((0x2C, 20), (mouse_mem.LED_DPI_ADDR, 2))).blocks
+    finally:
+        t.close()
+    colors = b"".join(blocks.get(a) or b"" for a in (0x2C, 0x36))
+    return mouse_mem.dpi_look(colors, blocks.get(mouse_mem.LED_DPI_ADDR) or b"") if len(colors) == 20 else None
+
+
 def listen(stop, on_event: Callable[[bytes], None]) -> None:
     """Fica ouvindo os avisos que o mouse manda sozinho (botão de DPI etc.) até ``stop``.
 
@@ -310,7 +343,7 @@ def _listen_once(stop, on_event: Callable[[bytes], None]) -> bool:
                 continue
             rep = mp.parse_reply(raw)
             if rep is not None and rep.is_event:
-                _log_change("aviso", rep.payload)
+                _log_event(rep.payload)
                 on_event(rep.payload)
     finally:
         t.close()

@@ -121,3 +121,11 @@ def test_key_combo_is_described():
     assert mem.combo_text(payload) == "Ctrl+C"
     assert mem.combo_text(bytes.fromhex("0282e20042e200cb")) == "multimídia: mudo"
     assert mem.combo_text(b"\xff" * 20) == ""
+
+
+def test_dpi_look_reads_colors_and_mode():
+    from syntra_studio import mouse_mem
+
+    colors = bytes.fromhex("ff0000560000ff5600ff0056ffff0057ff800000")   # o último com checksum errado
+    assert mouse_mem.dpi_look(colors, bytes((1, 0x54))) == (["#ff0000", "#0000ff", "#00ff00", "#ffff00", None], "steady")
+    assert mouse_mem.dpi_look(colors, bytes((9, 9)))[1] is None

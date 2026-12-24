@@ -2797,3 +2797,28 @@ def test_m686_photo_lights_each_zone(qapp):
     assert shot._light_timer.isActive()
     shot.hide()
     assert not shot._light_timer.isActive()
+
+
+def test_m686_wheel_follows_the_mouse_and_eco_keeps_only_the_wheel(qapp, window):
+    from syntra_studio import mouse_mem
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import mouse_panel
+
+    panel = mouse_panel.MousePanel(window, "periph:m686-eco")
+    colors = bytes.fromhex("ff000056 0000ff56 00ff0056 ffff0057 ff8000d6".replace(" ", ""))
+    panel._asked_at = panel._events
+    panel._status_done((None, None, 1, mouse_mem.dpi_look(colors, bytes((1, 0x54)))))
+    lit = lambda: panel.card.shot.light(0.0)
+    assert lit()["wheel"] == [RGB(0, 0, 255)] * 2 and set(lit()) == {"wheel", "strips", "logo"}
+    panel._status_done((None, None, None))                      # leitura que falha não muda a cor
+    assert lit()["wheel"] == [RGB(0, 0, 255)] * 2
+    panel._status_busy = True                                   # há uma leitura no meio do caminho
+    panel._mouse_event(bytes.fromhex("0a0000000a0102e1000000000000000054"))   # botão de DPI: estágio 3
+    assert lit()["wheel"] == [RGB(0, 255, 0)] * 2
+    panel._status_done((None, None, 1))                         # leitura começada antes do aviso: descartada
+    assert lit()["wheel"] == [RGB(0, 255, 0)] * 2
+    panel._eco("eco")
+    assert set(lit()) == {"wheel"}
+    assert set(mouse_panel.MousePanel(window, "periph:m686-eco").card.shot.light(0.0)) == {"wheel"}
+    panel._eco("on")
+    assert set(lit()) == {"wheel", "strips", "logo"}

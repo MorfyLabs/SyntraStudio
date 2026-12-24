@@ -266,6 +266,16 @@ def _level(percent: int) -> int:
     return max(1, min(10, int(percent / 10 + 0.5)))
 
 
+def dpi_look(colors: bytes, mode: bytes) -> tuple[list[str | None], str | None]:
+    """(cor de cada estágio, efeito da luz do DPI) como o mouse guarda; ``None`` no que não confere."""
+    out: list[str | None] = []
+    for i in range(5):
+        e = colors[4 * i:4 * i + 4]
+        out.append("#%02x%02x%02x" % tuple(e[:3]) if len(e) == 4 and (0x55 - sum(e[:3])) & 0xFF == e[3] else None)
+    ok = len(mode) == 2 and (0x55 - mode[0]) & 0xFF == mode[1]
+    return out, next((k for k, v in DPI_LED_MODES.items() if ok and v == mode[0]), None)
+
+
 def plan_settings(img: bytes, light: tuple[str, str, int, int], dpi_effect: str, polling: int) -> list[Op]:
     """Gravações de luz (efeito, cor, brilho %, velocidade %), efeito da luz do DPI e taxa de polling; só o que mudou."""
     ops: list[Op] = []

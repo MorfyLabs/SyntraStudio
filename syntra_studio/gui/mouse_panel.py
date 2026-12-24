@@ -60,6 +60,9 @@ class MousePanel(QWidget):
         self._diag.status.connect(self._status_done)
         self._status_busy = False
         self._live_stage: int | None = None
+        self._events = 0                         # avisos de DPI recebidos (leitura começada antes de um aviso é velha)
+        self._asked_at = 0
+        self._look: tuple | None = None          # cores e efeito da luz do DPI como o mouse guarda (só o desenho usa)
         self._read_active: int | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(2500)
@@ -173,9 +176,13 @@ class MousePanel(QWidget):
             return
         self._status_busy = True
 
+        self._asked_at, need_look = self._events, self._look is None
+
         def work() -> None:
             try:
                 found = mouse_hid.read_status()
+                if need_look and found[2] is not None:
+                    found = (*found, mouse_hid.read_dpi_look())
                 self._diag.status.emit(found)
             except RuntimeError:   # a janela foi destruída no meio
                 pass
@@ -187,7 +194,11 @@ class MousePanel(QWidget):
 
     def _status_done(self, found) -> None:
         self._status_busy = False
-        level, charging, active = found
+        level, charging, active = found[:3]
+        if len(found) > 3 and found[3] is not None and self._look is None:
+            self._look = found[3]
+        if self._asked_at != self._events:   # o mouse avisou outro estágio depois que esta leitura começou
+            active = self._live_stage
         if level is not None:
             self.set_battery(level, bool(charging))
         before = self._live_stage
@@ -197,9 +208,10 @@ class MousePanel(QWidget):
 
     def set_live_dpi(self, active: int | None) -> None:
         """Mostra o estágio que o mouse está usando agora (só a tela; o rascunho não muda)."""
-        self._live_stage = active
-        self.card.shot.update()
-        if active is None:
+        if active is not None:               # uma leitura que falha não muda a cor da rodinha
+            self._live_stage = active
+            self.card.shot.update()
+        else:
             self.live_dpi.setText("DPI em uso: sem leitura")
             return
         stage = self.prof.dpi[active]
@@ -212,6 +224,7 @@ class MousePanel(QWidget):
         if len(payload) > 6 and payload[5] & 0x01 and payload[6] & 0x0F < len(self.prof.dpi):
             stage = payload[6] & 0x0F
             before, self._live_stage = self._live_stage, stage
+            self._events += 1
             if before is not None and before != stage:
                 self.card.shot.flash("DPI +" if stage > before else "DPI −")
             else:
@@ -267,7 +280,23 @@ class MousePanel(QWidget):
         self._side_boxes = [box]
         self.card = MouseCard(m686(), height=228)
         bl.addWidget(self.card)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(label("Chave embaixo do mouse", "field"))
+        self.eco = ChipGroup([("on", "ON"), ("eco", "ECO")])
+        self.eco.set_value("eco" if self.win.prefs.devices.get(self.dev_id, {}).get("eco") else "on")
+        self.eco.setToolTip("Marque à mão: o Syntra ainda não lê a posição da chave. Em ECO só a rodinha fica acesa.")
+        self.eco.changed.connect(self._eco)
+        row.addWidget(self.eco)
+        row.addStretch(1)
+        bl.addLayout(row)
         return box
+
+    def _eco(self, key: str) -> None:
+        self.eco.set_value(key)
+        self.win.prefs.set_device(self.dev_id, eco=key == "eco")
+        self.win.prefs.save()
+        self._shot_light()
 
     def _build_profile(self) -> QWidget:
         """Memória do mouse num painel pequeno, em cima do conteúdo da aba."""
@@ -483,15 +512,22 @@ class MousePanel(QWidget):
 
     def _shot_light(self) -> None:
         """Acende a foto como a tela está configurada: faixas = efeito, símbolo = logo, rodinha = cor do DPI em uso."""
+        eco = bool(self.win.prefs.devices.get(self.dev_id, {}).get("eco"))
+
         def at(t: float) -> dict:
             p, li = self.prof, self.prof.light
-            stage = p.dpi[p.dpi_active if self._live_stage is None else self._live_stage]
-            return {"strips": mm.live_colors(li.effect, li.color, li.brightness, li.speed, t),
-                    "logo": mm.live_colors(li.logo_effect, li.color, li.brightness, li.speed, t, 2),
-                    "wheel": mm.live_colors(p.dpi_effect, stage.color, 100, p.dpi_effect_speed, t, 2)}
+            i = p.dpi_active if self._live_stage is None else self._live_stage
+            colors, mode = self._look or ([None] * len(p.dpi), None)      # o que o mouse guarda vale mais que a tela
+            wheel = mm.live_colors(mode or p.dpi_effect, colors[i] or p.dpi[i].color, 100, p.dpi_effect_speed, t, 2)
+            if eco:
+                return {"wheel": wheel}
+            return {"wheel": wheel,"strips": mm.live_colors(li.effect, li.color, li.brightness, li.speed, t),
+                    "logo": mm.live_colors(li.logo_effect, li.color, li.brightness, li.speed, t, 2)}
 
         p = self.prof
-        self.card.shot.set_light(at, any(e in mm.ANIMATED for e in (p.light.effect, p.light.logo_effect, p.dpi_effect)))
+        wheel = (self._look[1] if self._look else None) or p.dpi_effect
+        moving = (wheel,) if eco else (p.light.effect, p.light.logo_effect, wheel)
+        self.card.shot.set_light(at, any(e in mm.ANIMATED for e in moving))
 
     # -- DPI ---------------------------------------------------------------------------------------------------
     def _build_dpi(self) -> QWidget:
@@ -838,6 +874,7 @@ class MousePanel(QWidget):
             self._base_img = None
             return "A memória do mouse está num formato que o Syntra não reconhece: nada foi alterado e a gravação continua desligada."
         self._base_img = img
+        self._set_look(img)
         self._base_profile = self.draft.active
         self._fail = ""
         msg = ["O DPI da tela passou a ser o que o mouse guarda.", mouse_mem.light_text(img)]
@@ -847,6 +884,10 @@ class MousePanel(QWidget):
         self._combo_blocks = dict(dump.blocks)     # o conteúdo das combinações só vem na leitura (o Syntra nunca o escreve)
         self._adopt_dpi(img)
         return " ".join(msg)
+
+    def _set_look(self, img: bytes) -> None:
+        self._look = mouse_mem.dpi_look(img[0x2C:0x40], img[mouse_mem.LED_DPI_ADDR:mouse_mem.LED_DPI_ADDR + 2])
+        self._shot_light()
 
     def _adopt_dpi(self, img: bytes) -> None:
         stages = mouse_mem.adopt_dpi(img)
@@ -890,6 +931,10 @@ class MousePanel(QWidget):
         if res is None:
             return
         self._base_img = res.after            # sem releitura não dá para saber o que o mouse tem: pede nova leitura
+        if res.after is not None:
+            self._set_look(res.after)
+        else:
+            self._look = None
         if res.before is not None and self._backup_img is None:
             self._backup_img = res.before
             self._save_backup(res.before)
