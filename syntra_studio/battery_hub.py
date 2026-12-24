@@ -33,7 +33,7 @@ class BatteryBook:
                 pass
 
     def update(self, key: str, name: str, level: int | None, charging: bool = False, now: float | None = None,
-               low: int = 20) -> bool:
+               low: int = 20, coarse: bool = False) -> bool:
         """Guarda a leitura; ``True`` quando é hora de avisar que está fraca (uma vez por descarga)."""
         if level is None or not 0 <= level <= 100:
             return False
@@ -48,7 +48,7 @@ class BatteryBook:
             self._dirty = True
         while samples and now - samples[0][0] > KEEP:
             samples.pop(0)
-        item.update(name=name, level=level, charging=bool(charging), at=now)
+        item.update(name=name, level=level, charging=bool(charging), at=now, coarse=coarse)
         if charging or (low and level > low + 5):
             self._warned.discard(key)
         if low and not charging and level <= low and key not in self._warned:
@@ -58,7 +58,7 @@ class BatteryBook:
 
     def hours_left(self, key: str) -> float | None:
         item = self.items.get(key)
-        if not item or item.get("charging") or len(item["samples"]) < 2:
+        if not item or item.get("charging") or item.get("coarse") or len(item["samples"]) < 2:
             return None
         (t0, first), (t1, last) = item["samples"][0], item["samples"][-1]
         if t1 - t0 < MIN_SPAN or first - last < 3:

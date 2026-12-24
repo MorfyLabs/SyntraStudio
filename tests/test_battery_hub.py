@@ -25,3 +25,10 @@ def test_estimate_needs_time_and_survives_reload(tmp_path):
     assert BatteryBook(path).items["m"]["level"] == 70
     path.write_text("[1]", encoding="utf-8")
     assert BatteryBook(path).items == {}
+
+
+def test_coarse_levels_give_no_estimate():
+    book = BatteryBook()
+    book.update("p", "Controle", 65, now=0, coarse=True)
+    book.update("p", "Controle", 30, now=3600, coarse=True)
+    assert book.hours_left("p") is None

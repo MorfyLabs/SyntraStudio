@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 GAMESIR = 0x3537
 BEAT = .5                       # intervalo do "estou aqui"
 FRESH = 1.0                     # botões mais velhos que isso não valem
+BATTERY_FRESH = 600.0           # bateria mais velha que isso não é mais "agora"
+PIDS_8K = {0x10B8, 0x10C8}      # só neles o L5/R5 do HID está no byte 63
+HEARTBEATS = (b"\x0f\x0b\x00", b"\x0f\xf2\x00")   # um por vez: o controle descarta comandos colados
 MAX_LINES = 600                 # linhas de registro por sessão
 PER_KEY = 150                   # por origem
 MIN_GAP = .25
@@ -61,11 +64,12 @@ def parse_vendor(payload: bytes, now: float = 0.0) -> Reading | None:
     return Reading(_extras(payload[53], payload[54]), _level(payload[29]), payload[28] == 1, now)
 
 
-def parse_hid(report: bytes, now: float = 0.0) -> Reading | None:
+def parse_hid(report: bytes, now: float = 0.0, pid: int = 0) -> Reading | None:
     """Relatório HID 0x12 (modo PC)."""
-    if len(report) < 61 or report[0] != 0x12:
+    if len(report) < 62 or report[0] != 0x12 or not any(report[1:5]):
         return None
-    second = report[63] if len(report) > 63 else 0
+    at = 63 if pid in PIDS_8K else 61      # fora dos 8K, 62 e 63 são os gatilhos
+    second = report[at] if len(report) > at else 0
     return Reading(_extras(report[60], second), _level(report[36]), bool(report[35] & 1), now)
 
 
@@ -89,8 +93,11 @@ class Journal:
         self._last: dict[str, tuple[bytes, float]] = {}
         self._count: dict[str, int] = {}
 
-    def note(self, key: str, report: bytes, now: float, cap: int = PER_KEY) -> bool:
+    def note(self, key: str, report: bytes, now: float, cap: int = PER_KEY, mask: tuple = ()) -> bool:
+        """``mask``: os bytes que contam como mudança (o giroscópio mexe sempre e gastaria o registro)."""
         data, when = self._last.get(key, (None, -MIN_GAP))
+        if mask:
+            report = bytes(report[i] for i in mask if i < len(report))
         if self.left <= 0 or self._count.get(key, 0) >= cap or report == data or now - when < MIN_GAP:
             return False
         self._last[key] = (bytes(report), now)
@@ -190,6 +197,41 @@ class GamesirLink:
             self._stop.set()
             self._stop = None
 
+    @property
+    def running(self) -> bool:
+        return self._stop is not None
+
+    def battery(self, now: float) -> tuple[int, bool] | None:
+        """(nível, carregando) só se foi lido há pouco."""
+        found = self.reading
+        if found is None or found.battery is None or now - found.at > BATTERY_FRESH:
+            return None
+        return found.battery, found.charging
+
+    def poll_battery(self, seconds: float = 2.5) -> None:
+        """Com a página fechada: abre o HID do fabricante, pede o estado e fecha. Bloqueia; chamar numa thread."""
+        if self.running or sys.platform != "win32":
+            return
+        handles = [h for h in self._open_hid() if h[2]]
+        try:
+            end, beat, turn = time.monotonic() + seconds, 0.0, 0
+            while handles and time.monotonic() < end and not self.running:
+                now = time.monotonic()
+                if now - beat >= BEAT:
+                    beat, turn = now, turn + 1
+                    for _tag, handle, _vendor, _pid in handles:
+                        handle.write(HEARTBEATS[turn % 2])
+                for _tag, handle, _vendor, pid in handles:
+                    found = parse_hid(handle.read(50) or b"", now, pid)
+                    if found is not None and found.battery is not None:
+                        self._take(found)
+                        return
+        except OSError as exc:
+            log.info("GameSir: bateria: %s", exc)
+        finally:
+            for _tag, handle, _vendor, _pid in handles:
+                handle.close()
+
     def forget(self) -> None:
         self.reading = None
 
@@ -210,8 +252,8 @@ class GamesirLink:
                          " (carregando)" if found.charging else "")
         self.reading = found
 
-    def _raw(self, key: str, data: bytes, cap: int = PER_KEY) -> None:
-        if self.journal.note(key, data, time.monotonic(), cap):
+    def _raw(self, key: str, data: bytes, cap: int = PER_KEY, mask: tuple = ()) -> None:
+        if self.journal.note(key, data, time.monotonic(), cap, mask):
             log.info("GameSir %s: %s", key, data.hex(" "))
 
     def _open_hid(self) -> list:
@@ -232,14 +274,20 @@ class GamesirLink:
                 hidwin.close(h)
             if caps is None:
                 continue
-            tag = f"{caps.UsagePage:04X}:{caps.Usage:04X} #{len(found)}"
+            low = path.lower()
+            at = low.find("pid_")
+            try:
+                pid = int(low[at + 4:at + 8], 16) if at >= 0 else 0
+            except ValueError:
+                pid = 0
+            tag = f"{pid:04X} {caps.UsagePage:04X}:{caps.Usage:04X} #{len(found)}"
             log.info("GameSir: coleção %s, entrada %d, saída %d, %s", tag, caps.InputReportByteLength,
                      caps.OutputReportByteLength, path)
             if caps.InputReportByteLength:
                 pad = gw.HidPad(path, GAMESIR, 0, "", "", caps.Usage, caps.InputReportByteLength,
                                 caps.OutputReportByteLength, 0)
                 try:
-                    found.append((tag, gw.HidHandle(pad), caps.UsagePage == 0xFFF0))
+                    found.append((tag, gw.HidHandle(pad), caps.UsagePage == 0xFFF0, pid))
                 except OSError as exc:
                     log.info("GameSir: %s", exc)
         if not found:
@@ -260,7 +308,7 @@ class GamesirLink:
                 log.info("GameSir: XboxGIP %s", exc)
             windows = TriggerRumble()                 # o Windows.Gaming.Input tem bits próprios para as pás
             pads: set[int] = set()                    # aparelhos GIP da GameSir
-            sequence, beat = 0, 0.0
+            sequence, beat, turn = 0, 0.0, 0
             while not stop.is_set():
                 now = time.monotonic()
                 if now - beat >= BEAT:
@@ -269,19 +317,24 @@ class GamesirLink:
                     for device in list(pads):
                         if not gip.write(gip_message(device, GIP_VENDOR_OUT, sequence, b"\xf2\x00")):
                             self._raw("GIP não aceitou o aviso", bytes([sequence]), 3)
-                    for _tag, handle, vendor in handles:
-                        if vendor:
-                            handle.write(b"\x0f\xf2\x00")
+                    turn += 1
+                    for tag, handle, vendor, _pid in handles:
+                        if vendor and not handle.write(HEARTBEATS[turn % 2]):
+                            self._raw(f"{tag} não aceitou o aviso", bytes([sequence]), 3)
                     for i, value in enumerate(windows.buttons()):
                         self._raw(f"Windows controle {i} botões", value.to_bytes(4, "big"))
-                if gip is not None:
+                for turn_gip in range(32):                  # esvazia a fila
+                    if gip is None:
+                        break
                     try:
-                        message = parse_gip(gip.read(8) or b"")
+                        message = parse_gip(gip.read(8 if turn_gip == 0 else 0) or b"")
                     except OSError as exc:
                         log.info("GameSir: XboxGIP %s", exc)
                         gip.close()
                         gip, message, pads = None, None, set()
-                    if message is not None:
+                    if message is None:
+                        break
+                    else:
                         device, command, payload = message
                         if command == GIP_ARRIVAL and len(payload) >= 12:
                             vid, pid = struct.unpack_from("<HH", payload, 8)
@@ -291,9 +344,10 @@ class GamesirLink:
                         elif device in pads:
                             if command == GIP_VENDOR_IN:
                                 self._take(parse_vendor(payload, now))
-                            self._raw(f"GIP comando {command:02X}", payload, 20)
+                            self._raw(f"GIP comando {command:02X}", payload, 60,
+                                      (51, 52, 53, 54) if command == GIP_VENDOR_IN else ())
                 for entry in list(handles):
-                    tag, handle, vendor = entry
+                    tag, handle, vendor, pid = entry
                     try:
                         report = handle.read(4)
                     except OSError as exc:
@@ -303,13 +357,13 @@ class GamesirLink:
                         continue
                     if report:
                         if vendor:
-                            self._take(parse_hid(report, now))
-                        self._raw(tag, report, 20)
+                            self._take(parse_hid(report, now, pid))
+                        self._raw(tag, report, 60, (5, 6, 58, 59, 60, 61, 63) if pid in PIDS_8K else (5, 6, 58, 59, 60, 61))
                 stop.wait(.002)
         except Exception:  # noqa: BLE001 - leitura extra nunca derruba o app
             log.exception("GameSir: canal próprio")
         finally:
-            for _tag, handle, _vendor in handles:
+            for _tag, handle, _vendor, _pid in handles:
                 handle.close()
             if gip is not None:
                 gip.close()

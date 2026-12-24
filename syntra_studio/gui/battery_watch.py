@@ -34,23 +34,36 @@ class BatteryWatch(QObject):
     def tick(self) -> None:
         for pad in self.win.gamepads.pads():
             state = pad.state
-            if state is not None and state.battery is not None:
-                self.take(pad.id, self.win.prefs.device_name(pad.id, pad.name), state.battery, state.charging)
+            if state is None:
+                continue
+            name = self.win.prefs.device_name(pad.id, pad.name)
+            if self.win.gamepads.is_gamesir(pad):          # o XInput mente; vale só o que o canal da GameSir leu
+                found = self.win.gamepads.gamesir.battery(time.monotonic())
+                if found is not None:
+                    self.take(pad.id, name, *found)
+            elif state.battery is not None:                # o XInput só sabe quatro degraus: sem previsão
+                self.take(pad.id, name, state.battery, state.charging, coarse=pad.kind != "dualsense")
         self._ask_usb()
         self.book.save()
         self._tray()
 
     def _ask_usb(self) -> None:
+        gamesir = any(self.win.gamepads.is_gamesir(p) for p in self.win.gamepads.pads())
         mouse = next((p for p in self.win.peripherals if p.controllable), None)
         phone = next((p for p in self.win.peripherals if jbl_proto.USB_ID in p.ids), None)
         now = time.monotonic()
-        if self._busy or now < self._next_usb or not (mouse or phone):
+        if self._busy or now < self._next_usb or not (mouse or phone or gamesir):
             return
         self._busy, self._next_usb = True, now + USB_EVERY
         wanted = [(p.key, self.win.prefs.device_name(p.key, p.name), p is mouse) for p in (mouse, phone) if p]
 
         def job() -> None:
             try:
+                if gamesir:
+                    try:
+                        self.win.gamepads.gamesir.poll_battery()
+                    except Exception as exc:       # noqa: BLE001
+                        log.info("bateria do GameSir: %s", exc)
                 for key, name, is_mouse in wanted:
                     try:
                         if is_mouse:
@@ -68,8 +81,8 @@ class BatteryWatch(QObject):
 
         threading.Thread(target=job, name="bateria", daemon=True).start()
 
-    def take(self, key: str, name: str, level, charging: bool = False) -> None:
-        if self.book.update(key, name, level, charging, low=self.win.prefs.battery_low):
+    def take(self, key: str, name: str, level, charging: bool = False, coarse: bool = False) -> None:
+        if self.book.update(key, name, level, charging, low=self.win.prefs.battery_low, coarse=coarse):
             text = f"{name}: bateria em {level}%"
             self.win.toast(text, "warning")
             if self.win.tray:

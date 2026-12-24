@@ -360,9 +360,13 @@ def test_gamesir_vendor_frames_give_paddles_and_battery():
     assert gs.parse_vendor(b"\x0a" + bytes(59)) is None and gs.parse_vendor(b"\xe0") is None
 
     report = bytearray(64)
-    report[0], report[35], report[36], report[60], report[63] = 0x12, 0, 87, 0x10, 0x01
-    found = gs.parse_hid(bytes(report))
+    report[0], report[35], report[36], report[60], report[61] = 0x12, 0, 87, 0x10, 0x01
+    assert gs.parse_hid(bytes(report)) is None                              # quadro vazio (bytes 1-4 zerados)
+    report[1], report[63] = 0x80, 0xFF                                      # 63 é gatilho fora dos 8K
+    found = gs.parse_hid(bytes(report), pid=0x6701)
     assert found.buttons == {"r4", "l5"} and found.battery == 87 and not found.charging
+    report[63] = 0x02
+    assert gs.parse_hid(bytes(report), pid=0x10C8).buttons == {"r4", "r5"}
     assert gs.parse_hid(b"\x01" + bytes(63)) is None
 
     message = gs.gip_message(7, gs.GIP_VENDOR_OUT, 3, b"\xf2\x00")

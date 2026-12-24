@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from collections import deque
 from typing import TYPE_CHECKING
 
@@ -9,6 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
+from ..battery_hub import STALE
 from .. import fans as fan_model
 from .. import overlay as overlay_model
 from ..games import GAMES
@@ -649,7 +652,9 @@ class HomePage(QWidget):
             card = self.bars.get(dev_id)
             item = watch.book.items.get(dev_id)
             if card is not None and item is not None:
-                card.set_battery(item["level"], item.get("charging", False), watch.book.describe(dev_id))
+                recent = time.time() - item.get("at", 0) <= STALE       # leitura velha não vira selo
+                card.set_battery(item["level"] if recent else None, item.get("charging", False),
+                                 watch.book.describe(dev_id))
 
     def _refresh_game(self) -> None:
         svc = self.win.games

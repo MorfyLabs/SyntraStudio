@@ -505,9 +505,13 @@ class GamepadService:
             self._feed_virtual(pad)
             self._vibe(pad, slot)
 
+    @staticmethod
+    def is_gamesir(pad) -> bool:
+        return getattr(pad, "vid", 0) == 0x3537 or "gamesir" in pad.name.lower()
+
     def _gamesir(self, pad: Pad, state) -> None:
         """Junta à leitura do XInput o que só o canal da GameSir traz (pás, M, Share, bateria em %)."""
-        if not (pad.vid == 0x3537 or "gamesir" in pad.name.lower()):
+        if not self.is_gamesir(pad):
             return
         found = self.gamesir.current(time.monotonic())
         if found is None:
