@@ -203,7 +203,7 @@ def _ucal_memory(win: "MainWindow", d) -> dict:
         fields.append(press("ucal.read", "Ler do teclado", read,
                             confirm="Há alterações que ainda não foram gravadas. Ler o teclado descarta esse rascunho. "
                                     "Continuar?" if discard else ""))
-    if status.can_save:
+    if status.can_save and not getattr(d, "live", False):   # ao vivo, o PC também só grava com o modo desligado
         fields.append(press("ucal.save", "Gravar na memória do teclado", save, primary=True,
                             confirm="Gravar na memória do teclado a luz escolhida aqui?"))
     return section("Memória do teclado", fields, "keyboard")

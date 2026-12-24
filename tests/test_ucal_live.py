@@ -70,3 +70,45 @@ def test_live_refuses_unknown_model():
     d = _device()
     d.macro_supported, d.signature = False, b"x"
     assert not d.start_live(Channel) and d.live_error and d.static_only
+
+
+class Hid:
+    """``hidwin`` de mentira: conta aberturas e deixa a escrita falhar."""
+
+    def __init__(self):
+        self.path, self.opened, self.ok = "a", [], True
+
+    def find(self, *a, **k):
+        return type("I", (), {"path": self.path})()
+
+    def open_path(self, path):
+        self.opened.append(path)
+        return 1
+
+    def set_feature(self, handle, frame):
+        return self.ok
+
+    def close(self, handle):
+        pass
+
+
+def test_channel_finds_the_new_path_after_a_failure_and_never_reopens_after_close():
+    hid = Hid()
+    ch = ucal_live.LiveChannel(hid)
+    frame = ucal_live.build_frame({})
+    assert ch.send(frame) and hid.opened == ["a"]
+    hid.ok = False
+    assert not ch.send(frame)
+    hid.ok, hid.path = True, "b"
+    assert ch.send(frame) and hid.opened == ["a", "b"]
+    ch.close()
+    assert not ch.send(frame) and hid.opened == ["a", "b"]
+
+
+def test_repeated_failures_pause_the_sending():
+    d, hid = _device(), Hid()
+    d.start_live(lambda: ucal_live.LiveChannel(hid))
+    hid.ok = False
+    for _ in range(25):
+        d.set_frame({0: []})
+    assert d.live_sent == [0, 10] and d.live_error

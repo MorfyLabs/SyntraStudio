@@ -314,7 +314,7 @@ def _commit_light(win: "MainWindow", d) -> None:
         if not win.included_devices():
             raise ActionError("Nenhum aparelho segue \"Todos\" agora.")
         win.apply_to_all(True)
-    elif getattr(d, "kind", "") == "ucal":  # só rascunho: gravar é o botão "Gravar na memória"
+    elif getattr(d, "kind", "") == "ucal" and d.static_only:  # só rascunho: gravar é o botão "Gravar na memória"
         win._save_timer.start()
         win.ucal_sync.edited(d)
     else:

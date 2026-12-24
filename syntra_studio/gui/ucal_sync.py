@@ -407,6 +407,8 @@ class UcalSync:
         rec = self.record(device)
         if rec.phase in (SAVING, VERIFYING, READING) or rec.busy_device is device:
             return
+        if getattr(device, "live", False) and rec.snapshot is not None:
+            return  # ao vivo, cada leitura interromperia as cores
         if not getattr(device, "macro_supported", False) and getattr(device, "signature", None) is not None:
             return  # o controlador respondeu e não é o K673WB-RGB-PRO: reler não muda isso
         if self.clock() - rec.checked_at < REFRESH_MIN_INTERVAL:

@@ -452,6 +452,7 @@ class UcalProDevice(Device):
         self._live: ucal_live.LiveChannel | None = None    # modo ao vivo (opcional): ver ``ucal_live``
         self.live_error = ""
         self.live_sent = [0, 0]                            # quadros aceitos, recusados
+        self._live_fails, self._live_retry = 0, 0.0
 
     # -- modo ao vivo (opcional, desligado por padrão; não grava na memória) ----------------------------------
     @property
@@ -487,6 +488,7 @@ class UcalProDevice(Device):
             log.info("Ucal Pro: modo ao vivo: %s", exc)
             return False
         self.live_error, self.live_sent = "", [0, 0]
+        self._live_fails, self._live_retry = 0, 0.0
         log.info("Ucal Pro: modo ao vivo ligado")
         return True
 
@@ -499,8 +501,9 @@ class UcalProDevice(Device):
     def _send_live(self, slots: dict[int, RGB]) -> None:
         """Um quadro. Nunca levanta erro: o motor largaria o teclado."""
         channel = self._live
-        if channel is None or time.monotonic() - getattr(self.io, "last_used", -10.0) < 0.6:
-            return                      # a memória acabou de ser lida ou gravada: espera
+        now = time.monotonic()
+        if channel is None or now < self._live_retry or now - getattr(self.io, "last_used", -10.0) < 0.6:
+            return                      # falhando em série, ou a memória acabou de ser usada: espera
         lock = getattr(self.io, "lock", None)
         if lock is not None and not lock.acquire(blocking=False):
             return                      # lendo ou gravando agora: não atravessa
@@ -509,11 +512,23 @@ class UcalProDevice(Device):
         except Exception as exc:  # noqa: BLE001
             ok = False
             self.live_error = str(exc)
+        else:
+            if not ok:
+                import ctypes
+
+                self.live_error = f"o teclado recusou as cores (erro {getattr(ctypes, 'get_last_error', int)()})"
         finally:
             if lock is not None:
                 lock.release()
+        if ok:
+            self._live_fails, self.live_error = 0, ""
+        else:
+            self._live_fails += 1
+            self.live_error = self.live_error or "o teclado está recusando as cores"
+            if self._live_fails >= 10:          # não prende o motor das outras luzes: tenta de novo daqui a pouco
+                self._live_fails, self._live_retry = 0, time.monotonic() + 5.0
         if not self.live_sent[not ok]:
-            log.info("Ucal Pro: modo ao vivo: %s", "quadro aceito" if ok else "quadro recusado pelo teclado")
+            log.info("Ucal Pro: modo ao vivo: %s", "quadro aceito" if ok else self.live_error)
         self.live_sent[not ok] += 1
 
     def _read_request(self, command: int, index: int, length: int) -> bytes:

@@ -108,14 +108,16 @@ class UcalCalibration:
         if on:
             self.finish()                       # calibração em andamento grava na memória: encerra antes
             s = win.manager.settings(d)
-            if s.mode.startswith("hw:"):        # modo do próprio teclado: ao vivo vale o efeito equivalente do app
-                s.mode = f"sw:{d.app_effect_for_native(s.mode[3:]) or 'rainbow'}"
+            mode = s.mode
+            if mode.startswith("hw:"):          # modo do próprio teclado: ao vivo vale o efeito equivalente do app
+                mode = f"sw:{d.app_effect_for_native(mode[3:]) or 'rainbow'}"
             if not d.start_live():
                 self.live_switch.blockSignals(True)
                 self.live_switch.setChecked(False)
                 self.live_switch.blockSignals(False)
                 win.toast(f"Modo ao vivo: {d.live_error}", "error")
                 return
+            s.mode = mode
         win.manager.config.ucal_live = on
         win.request_apply([d], f"live:{d.id}", final=True, quiet=True)
         if not on:
@@ -132,7 +134,8 @@ class UcalCalibration:
         live = self.d.live
         self.state_pill.setText("Ao vivo" if live else info.title)
         self.memory_status.setText("Modo ao vivo ligado: o que você muda aqui aparece no teclado sem gravar. Para "
-                                   "gravar na memória ou calibrar, desligue." if live else info.detail)
+                                   "gravar na memória ou calibrar, desligue." + (f" Problema: {self.d.live_error}."
+                                   if self.d.live_error else "") if live else info.detail)
         self.save_button.setEnabled(info.can_save and not live)
         self.read_button.setEnabled(info.can_read)
         for widget in self.editable_sections:
