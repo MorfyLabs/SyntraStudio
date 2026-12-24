@@ -500,3 +500,31 @@ def test_controller_settings_from_the_phone(qapp, window):
     _set(qapp, window, t, "drift.calibrate")
     assert _wait(qapp, lambda: window.prefs.devices[pad.id]["pad"]["drift"]["l"]["inner"] != 0.12, ms=8000)
     window.gamepads._pads.pop(pad.id)
+
+
+def test_jbl_headset_and_battery_reach_the_phone(qapp, window, monkeypatch):
+    from syntra_studio import inventory
+    from syntra_studio.gui import jbl_panel
+
+    sent = []
+    monkeypatch.setattr(jbl_panel.JblPanel, "_queue", lambda self, tag, action: sent.append(tag))
+    head = inventory.Peripheral("headset", "JBL Quantum 610", "0ECB:205C")
+    _with_peripherals(qapp, window, monkeypatch, head)
+    t = f"periph:{head.key}"
+    fields = _fields(qapp, window, t)
+    assert {"jbl.on", "jbl.preset", "jbl.speed", "jbl.sidetone", "jbl.autooff"} <= set(fields)
+
+    window.battery_watch.take(head.key, head.name, 80, True)
+    card = next(d for d in ask(qapp, window, lambda: window.mobile._state("home"))["devices"] if d["id"] == t)
+    assert card["battery"] == {"level": 80, "charging": True, "stale": False}
+
+    _set(qapp, window, t, "jbl.preset", "custom")
+    _set(qapp, window, t, "jbl.color", "#112233")
+    saved = window.prefs.devices[head.key]["jbl_light"]
+    assert saved["preset"] == "custom" and saved["keys"][0][0] == "#112233"
+    assert "write" in sent
+    sent.clear()
+    _set(qapp, window, t, "jbl.sidetone", "")   # "Escolher…" não manda nada
+    assert "write" not in sent
+    _set(qapp, window, t, "jbl.sidetone", "2")
+    assert "write" in sent

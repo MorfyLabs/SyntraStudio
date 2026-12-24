@@ -202,7 +202,7 @@ class MobileController(QObject):
         if photo is not None:
             return _encode(photo.scaledToHeight(150, Qt.SmoothTransformation))
         d = next((x for x in self.win.devices if x.id == dev_id), None)
-        light = (mobile_api._light(self.win, d) if d is not None else "") or "#3a3d55"
+        light = (mobile_api._art_light(self.win, d) if d is not None else "") or "#3a3d55"
         img = QImage(240, 160, QImage.Format_ARGB32_Premultiplied)
         img.fill(Qt.transparent)
         g = QPainter(img)

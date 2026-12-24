@@ -11,6 +11,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from typing import TYPE_CHECKING
 
 from .. import __version__, canvas_fx, optimizer
@@ -23,6 +24,7 @@ from ..isengard import selected_values
 from ..keyboard_model import parse_combo
 from ..mobile_server import ActionError
 from . import mobile_panels
+from .battery_watch import STALE
 from .editor import APP_EFFECTS, STUDIO_EFFECTS, mode_info, norm_mode, slider_to_speed, speed_to_slider
 from .fan_icons import default_icon
 from .games_page import is_on, toggle_game
@@ -50,6 +52,12 @@ def _light(win: "MainWindow", d) -> str:
     return s.colors[0] if s.colors else "#ffffff"
 
 
+def _art_light(win: "MainWindow", d) -> str:
+    """Cor do desenho de quem não tem foto: a escolhida, que não muda a cada quadro (a imagem não é refeita à toa)."""
+    s = win.manager.settings(d)
+    return "" if norm_mode(s.mode) == "sw:off" else s.colors[0] if s.colors else "#ffffff"
+
+
 def _entries(win: "MainWindow") -> list[tuple[str, str, str, str]]:
     """Os mesmos aparelhos do Início do PC: (tela, nome, ícone, id). Controles registram a foto aqui também."""
     for pad in win.gamepads.pads():
@@ -62,21 +70,36 @@ def _card_id(key: str, dev_id: str) -> str:
     return dev_id if key.startswith("dev:") else key
 
 
+def _battery(win: "MainWindow", dev_id: str) -> dict | None:
+    """A mesma última leitura do selo do PC (o celular não pergunta nada ao aparelho)."""
+    watch = getattr(win, "battery_watch", None)
+    found = watch.book.items.get(dev_id) if watch is not None else None
+    if found is None:
+        return None
+    return {"level": found["level"], "charging": bool(found.get("charging", False)),
+            "stale": time.time() - found.get("at", 0) > STALE}
+
+
 def _devices(win: "MainWindow") -> list[dict]:
     lights = {d.id: d for d in win.devices}
     out = []
     for key, name, icon, dev_id in _entries(win):
         d = lights.get(dev_id)
+        art_light = ""
         item = {"id": _card_id(key, dev_id), "name": name, "icon": icon, "light": "", "kind": "other",
                 "off": False, "released": False, "memory": False}
         if d is not None:
             s = win.manager.settings(d)
             item.update(light=_light(win, d), off=norm_mode(s.mode) == "sw:off", released=bool(s.released),
                         memory=bool(getattr(d, "static_only", False)))
+            art_light = _art_light(win, d)
             if key.startswith("dev:"):
                 item["kind"] = "light"
+        known = _battery(win, dev_id)
+        if known is not None:
+            item["battery"] = known
         photo = win.photos.image(dev_id)
-        item["image"] = f"photo:{dev_id}:{photo.cacheKey() if photo is not None else item['light']}"
+        item["image"] = f"photo:{dev_id}:{photo.cacheKey() if photo is not None else art_light}"
         out.append(item)
     return out
 

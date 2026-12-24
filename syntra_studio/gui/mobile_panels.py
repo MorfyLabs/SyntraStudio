@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QTimer
 
 from .. import gamepad as gp
+from .. import jbl_proto
 from .. import pad_vibe
 from .. import keyboard_model as km
 from .. import winmouse
@@ -437,9 +438,57 @@ def _peripheral(win: "MainWindow", periph) -> list[dict]:
         if periph.name == inventory.K619_NAME:
             out += _k619(win, periph)
         out += _keyboard(win, key)
+    elif jbl_proto.USB_ID in periph.ids:
+        out += _jbl(win, periph)
     else:
         out.append(section("Fone", [info("O Syntra ainda não controla este fone: não há o que ajustar.")], "headset"))
     return out
+
+
+def _jbl(win: "MainWindow", periph) -> list[dict]:
+    """Luz do logo, tom lateral e desligamento do JBL Quantum 610: o envio é o mesmo da página do PC, que se abre."""
+    key = f"periph:{periph.key}"
+    light = jbl_proto.Light.from_dict(win.prefs.devices.get(periph.key, {}).get("jbl_light"))
+    first = light.keys[0] if light.keys else jbl_proto.Key("#ff6a00", "solid", 0)
+
+    def panel():
+        return _pc_page(win, key).panel
+
+    def change(**values) -> str:
+        p = panel()
+        p._change(**values)
+        p.flush()
+        return ""
+
+    def block(method: str, value: str) -> str:
+        p = panel()
+        p.block = 0
+        getattr(p, method)(value)
+        p.flush()
+        return ""
+
+    def head(method: str, value: str, done: str) -> str:
+        if not value:
+            return ""
+        p = panel()
+        p._write(lambda h: getattr(h, method)(int(value)))
+        return done
+
+    presets = [(k, v[0]) for k, v in jbl_proto.PRESETS.items()] + [("custom", "Personalizado")]
+    lights = [toggle("jbl.on", "Luz do logo", light.on, lambda v: change(on=v)),
+              choice("jbl.preset", "Estilo", light.preset, presets, lambda v: change(preset=v))]
+    if light.preset == "custom":
+        lights += [color("jbl.color", "Cor", first.color, lambda v: block("_color", v)),
+                   choice("jbl.effect", "Efeito", first.effect, [(k, n) for k, n, _v in jbl_proto.EFFECTS],
+                          lambda v: block("_effect", v))]
+    lights.append(choice("jbl.speed", "Velocidade", light.speed, [(v, n) for n, v in jbl_proto.SPEEDS],
+                         lambda v: change(speed=int(v))))
+    pick = [("", "Escolher…")]
+    sound = [choice("jbl.sidetone", "Retorno do microfone", "", pick + list(jbl_proto.SIDETONE),
+                    lambda v: head("set_sidetone", v, "Retorno do microfone enviado")),
+             choice("jbl.autooff", "Desligar sozinho", "", pick + list(jbl_proto.AUTO_OFF_CHOICES),
+                    lambda v: head("set_auto_off", v, "Tempo para desligar enviado"))]
+    return [section("Iluminação", lights, "sparkles"), section("Fone", sound, "headset")]
 
 
 def _pc_page(win: "MainWindow", key: str):
