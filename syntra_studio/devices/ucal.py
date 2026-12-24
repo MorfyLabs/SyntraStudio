@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ..color import RGB
 from ..config import config_dir
+from . import ucal_live
 from .base import Device, HardwareEffect, Zone
 
 log = logging.getLogger(__name__)
@@ -344,6 +345,7 @@ class UcalTransport:
         self.path = path
         self.handle = None
         self.lock = threading.Lock()
+        self.last_used = -10.0      # quando a memória foi lida ou gravada: o envio ao vivo espera
 
     def retarget(self, path: str) -> None:
         """O teclado voltou em outra porta USB (outro caminho HID): solta o handle antigo e passa a abrir o novo."""
@@ -364,6 +366,7 @@ class UcalTransport:
 
     def send(self, reports: list[bytes]) -> None:
         with self.lock:
+            self.last_used = time.monotonic()
             if not reports:
                 raise ValueError("transação HID vazia")
             self._ensure_open_unlocked()
@@ -392,6 +395,7 @@ class UcalTransport:
         if len(request) != LENGTH or request[0] != 0x06 or (request[1] & 0x80) == 0:
             raise ValueError("solicitação HID de leitura inválida")
         with self.lock:
+            self.last_used = time.monotonic()
             for attempt in range(attempts):
                 self._ensure_open_unlocked()
                 if not self.hid.set_feature(self.handle, request):
@@ -426,7 +430,6 @@ class UcalProDevice(Device):
     """
 
     kind = "ucal"
-    static_only = True
     palette_slots = PALETTE_SLOTS  # a página mostra as 7 cores de cada efeito nativo
 
     def __init__(self, transport, mapping: dict[str, int] | None = None) -> None:
@@ -446,6 +449,72 @@ class UcalProDevice(Device):
         self._last_native_snapshot: tuple[bytes, bytes | None] | None = None
         self._last_perkey_snapshot: bytes | None = None
         self._last_stored_reports: list[bytes] | None = None
+        self._live: ucal_live.LiveChannel | None = None    # modo ao vivo (opcional): ver ``ucal_live``
+        self.live_error = ""
+        self.live_sent = [0, 0]                            # quadros aceitos, recusados
+
+    # -- modo ao vivo (opcional, desligado por padrão; não grava na memória) ----------------------------------
+    @property
+    def live(self) -> bool:
+        return self._live is not None
+
+    @property
+    def static_only(self) -> bool:
+        """Sem o modo ao vivo a luz só muda gravando na memória."""
+        return self._live is None
+
+    @property
+    def needs_stream(self) -> bool:
+        """O teclado volta ao que está gravado se os quadros pararem: até cor parada é reenviada."""
+        return self._live is not None
+
+    def start_live(self, opener=None) -> bool:
+        if self._live is not None:
+            return True
+        if not self.macro_supported and self.signature is None:
+            try:
+                self.probe_macro_support()      # só leitura
+            except OSError as exc:
+                self.live_error = str(exc)
+                return False
+        if not self.macro_supported:
+            self.live_error = "o teclado não foi identificado como o modelo que tem este canal"
+            return False
+        try:
+            self._live = (opener or ucal_live.open_channel)()
+        except OSError as exc:
+            self.live_error = str(exc)
+            log.info("Ucal Pro: modo ao vivo: %s", exc)
+            return False
+        self.live_error, self.live_sent = "", [0, 0]
+        log.info("Ucal Pro: modo ao vivo ligado")
+        return True
+
+    def stop_live(self) -> None:
+        channel, self._live = self._live, None
+        if channel is not None:
+            channel.close()
+            log.info("Ucal Pro: modo ao vivo desligado (quadros aceitos %d, recusados %d)", *self.live_sent)
+
+    def _send_live(self, slots: dict[int, RGB]) -> None:
+        """Um quadro. Nunca levanta erro: o motor largaria o teclado."""
+        channel = self._live
+        if channel is None or time.monotonic() - getattr(self.io, "last_used", -10.0) < 0.6:
+            return                      # a memória acabou de ser lida ou gravada: espera
+        lock = getattr(self.io, "lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return                      # lendo ou gravando agora: não atravessa
+        try:
+            ok = channel.send(ucal_live.build_frame(slots))
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            self.live_error = str(exc)
+        finally:
+            if lock is not None:
+                lock.release()
+        if not self.live_sent[not ok]:
+            log.info("Ucal Pro: modo ao vivo: %s", "quadro aceito" if ok else "quadro recusado pelo teclado")
+        self.live_sent[not ok] += 1
 
     def _read_request(self, command: int, index: int, length: int) -> bytes:
         frame = bytearray(LENGTH)
@@ -549,6 +618,8 @@ class UcalProDevice(Device):
     def hardware_effects(self) -> list[HardwareEffect]:
         if not self.macro_supported:
             return [HardwareEffect("global", "Cor única (modo legado)", 1, False, False, False)]
+        if self.live:
+            return []           # ao vivo, quem desenha é o Syntra
         effects = []
         for effect_id, (name, offset, _has_color) in NATIVE_EFFECTS.items():
             effects.append(HardwareEffect(
@@ -561,7 +632,7 @@ class UcalProDevice(Device):
     def native_for_app_effect(self, effect: str) -> str | None:
         """Id do modo do teclado que equivale a um efeito do app (ex.: "rainbow" -> "native_11"), se houver."""
         n = APP_EFFECT_NATIVE.get(effect)
-        return f"native_{n}" if n is not None and self.macro_supported else None
+        return f"native_{n}" if n is not None and self.macro_supported and not self.live else None
 
     def app_effect_color_slot(self, effect: str) -> int | None:
         """A cor que o modo do teclado precisa para parecer o efeito do app (None: a que já está)."""
@@ -597,10 +668,11 @@ class UcalProDevice(Device):
         self.io.send(build_individual(self.t, self.base, slots))
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
-        """Atualiza apenas a prévia local; nunca grava dados no controlador."""
-        self._preview_slots = {
-            n: _quant(c) for n, c in self.slots_for(frame.get(0) or []).items()
-        }
+        """Nunca grava na memória: guarda a prévia e, no modo ao vivo, manda o quadro."""
+        slots = self.slots_for(frame.get(0) or [])
+        self._preview_slots = {n: _quant(c) for n, c in slots.items()}
+        if self._live is not None:
+            self._send_live(slots)
 
     def store_frame(self, frame: dict[int, list[RGB]]) -> int:
         """Grava uma imagem por tecla sem substituir campos desconhecidos da configuração."""
@@ -859,6 +931,7 @@ class UcalProDevice(Device):
             self.io.send(build_individual(self.t, self.base, slots))
 
     def close(self) -> None:
+        self.stop_live()
         self.io.close()
 
 

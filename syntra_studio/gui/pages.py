@@ -1100,7 +1100,7 @@ class DevicePage(QWidget):
         self.win.device_meta_changed()
 
     def _changed(self, final: bool) -> None:
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)  # só rascunho: troca de efeito traz os valores dele do teclado
         else:
@@ -1134,7 +1134,7 @@ class DevicePage(QWidget):
         custom = self._custom()
         if custom[led] != s.colors[0]:
             custom[led] = s.colors[0]
-            if getattr(self.device, "kind", "") == "ucal":
+            if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
                 self.win._save_timer.start()
                 self.win.ucal_sync.edited(self.device)
             else:
@@ -1143,7 +1143,7 @@ class DevicePage(QWidget):
     def _fill(self) -> None:
         s = self.win.manager.settings(self.device)
         s.custom = [s.colors[0]] * len(self._custom())
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)
         else:
@@ -1151,7 +1151,7 @@ class DevicePage(QWidget):
 
     def _clear(self) -> None:
         self.win.manager.settings(self.device).custom = ["#000000"] * len(self._custom())
-        if getattr(self.device, "kind", "") == "ucal":
+        if getattr(self.device, "kind", "") == "ucal" and self.device.static_only:
             self.win._save_timer.start()
             self.win.ucal_sync.edited(self.device)
         else:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit
 
@@ -13,7 +13,7 @@ from ..color import RGB
 from ..config import config_dir
 from ..devices.ucal import SLOTS
 from .pages import section
-from .widgets import KeyMap, button, label, repolish
+from .widgets import KeyMap, ToggleSwitch, button, label, repolish
 
 if TYPE_CHECKING:
     from .app import MainWindow
@@ -45,6 +45,17 @@ class UcalCalibration:
         ml.addLayout(pill_row)
         self.memory_status = label("", "muted", wrap=True)
         ml.addWidget(self.memory_status)
+        live_row = QHBoxLayout()
+        self.live_switch = ToggleSwitch()
+        self.live_switch.setChecked(bool(win.manager.config.ucal_live))
+        self.live_switch.setAccessibleName("Modo ao vivo")
+        self.live_switch.toggled.connect(self._toggle_live)
+        live_row.addWidget(label("Modo ao vivo (teste)"))
+        live_row.addWidget(self.live_switch)
+        live_row.addStretch()
+        ml.addLayout(live_row)
+        ml.addWidget(label("Efeitos animados, camadas, pintura e \"Todos\" na hora, como nos outros aparelhos. Não grava "
+                           "na memória e só funciona com o Syntra aberto (pode ficar na bandeja).", "muted", wrap=True))
         controls = QHBoxLayout()
         self.save_button = button("Gravar na memória do teclado", "primary")
         self.save_button.setEnabled(False)
@@ -91,17 +102,42 @@ class UcalCalibration:
         self._restore_snapshot_ready = False
         self._refresh()
 
+    def _toggle_live(self, on: bool) -> None:
+        """Liga ou desliga o envio na hora; a página é refeita porque as opções do teclado mudam."""
+        win, d = self.win, self.d
+        if on:
+            self.finish()                       # calibração em andamento grava na memória: encerra antes
+            s = win.manager.settings(d)
+            if s.mode.startswith("hw:"):        # modo do próprio teclado: ao vivo vale o efeito equivalente do app
+                s.mode = f"sw:{d.app_effect_for_native(s.mode[3:]) or 'rainbow'}"
+            if not d.start_live():
+                self.live_switch.blockSignals(True)
+                self.live_switch.setChecked(False)
+                self.live_switch.blockSignals(False)
+                win.toast(f"Modo ao vivo: {d.live_error}", "error")
+                return
+        win.manager.config.ucal_live = on
+        win.request_apply([d], f"live:{d.id}", final=True, quiet=True)
+        if not on:
+            d.stop_live()
+            win.ucal_sync.edited(d)             # o que ficou na tela vira rascunho: dá para gravar na memória
+        QTimer.singleShot(0, win, lambda: win.go(f"dev:{d.id}"))
+
     def set_sync(self, info) -> None:
         """Mostra o estado de sincronização (``ucal_sync.SyncInfo``); o editor só trava enquanto grava ou confere."""
         self.state_pill.setText(info.title)
         if self.state_pill.property("tone") != info.tone:
             self.state_pill.setProperty("tone", info.tone)
             repolish(self.state_pill)
-        self.memory_status.setText(info.detail)
-        self.save_button.setEnabled(info.can_save)
+        live = self.d.live
+        self.state_pill.setText("Ao vivo" if live else info.title)
+        self.memory_status.setText("Modo ao vivo ligado: o que você muda aqui aparece no teclado sem gravar. Para "
+                                   "gravar na memória ou calibrar, desligue." if live else info.detail)
+        self.save_button.setEnabled(info.can_save and not live)
         self.read_button.setEnabled(info.can_read)
         for widget in self.editable_sections:
-            widget.setEnabled(not info.busy)
+            widget.setEnabled(live or not info.busy)
+        self.calibration_box.setEnabled(not live)     # calibrar grava na memória e o envio ao vivo cobriria o LED
 
     # -- relatório: o que o teclado diz x o que a pessoa vê (só leitura) -------------------------------------
     def _build_report(self) -> None:

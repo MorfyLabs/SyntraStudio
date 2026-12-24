@@ -201,6 +201,7 @@ class Config:
     zone_order: dict[str, list[int]] = field(default_factory=dict)
     # Redragon Ucal Pro direto por USB (experimental) e o mapa tecla -> slot HID calibrado pela pessoa
     ucal_enabled: bool = False
+    ucal_live: bool = False     # modo ao vivo (RGB na hora, sem gravar); só vale com o Syntra aberto
     ucal_map: dict[str, int] = field(default_factory=dict)
     # Calibração de cor de cada aparelho: {dispositivo: [vermelho, verde, azul]} de 0 a 1. É do hardware, não do
     # efeito: perfis, "Todos" e "Restaurar padrões" não mexem
@@ -277,6 +278,7 @@ class Config:
             icue_enabled=bool(raw.get("icue_enabled", False)),
             zone_order=entries("zone_order", int_list),
             ucal_enabled=bool(raw.get("ucal_enabled", False)),
+            ucal_live=bool(raw.get("ucal_live", False)),
             ucal_map=entries("ucal_map", number),
             calibration=entries("calibration", gains),
         )

@@ -372,7 +372,8 @@ class UcalSync:
                 return
             rec.snapshot, rec.read_at = state, time.time()
             settings = self._settings(device)
-            if rec.edited:  # rascunho desta sessão: o teclado não sobrescreve
+            live = getattr(getattr(self.win.manager, "config", None), "ucal_live", False)
+            if rec.edited or live:  # rascunho desta sessão ou modo ao vivo: o teclado não sobrescreve
                 rec.phase, rec.error = _READY, ""
                 self._changed(device)
             else:

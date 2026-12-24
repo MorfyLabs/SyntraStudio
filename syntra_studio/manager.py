@@ -258,8 +258,14 @@ class Manager:
         # a inicialização e as mudanças do editor não devem escrever no controlador:
         # a pessoa confirma a gravação pelo botão próprio da página do teclado.
         if getattr(device, "kind", "") == "ucal":
-            self.engine.set_job(device, None)
-            return
+            # a exceção é o modo ao vivo, que a pessoa liga na página do teclado: cores na hora, sem gravar
+            if self.config.ucal_live:
+                device.start_live()
+            else:
+                device.stop_live()
+            if not device.live:
+                self.engine.set_job(device, None)
+                return
         s = self.settings(device)
         if getattr(s, "released", False):
             # liberado: nada é enviado, o software do fabricante assume
