@@ -53,6 +53,7 @@ from .isengard_page import IsengardPage
 from .round5_page import Round5Page
 from .games_page import GamesPage
 from .pages import AllPage, DevicePage, NameDialog, ProfilesPage, SettingsPage
+from .battery_watch import BatteryWatch
 from .jbl_panel import JblKeeper
 from .periph_page import KIND_ICON, PeriphPage
 from .store import ProfileStore, UiPrefs
@@ -532,6 +533,7 @@ class MainWindow(QMainWindow):
         self._hotplug_timer.timeout.connect(self.refresh_peripherals)
         QShortcut(QKeySequence("F5"), self, activated=lambda: self.scan(rescan=True))
         self.jbl_keeper = JblKeeper(self)
+        self.battery_watch = BatteryWatch(self)
         self._setup_tray()
         self.go("home")
         self.mobile.start()
@@ -1182,6 +1184,10 @@ class MainWindow(QMainWindow):
             self.toast(f"Não foi possível salvar a configuração: {exc}", "error")
 
     # ======================================================= notificações
+    def set_battery_low(self, value: str) -> None:
+        self.prefs.battery_low = int(value)
+        self.prefs.save()
+
     def toast(self, text: str, kind: str = "info") -> None:
         self.toast_box.show_message(text, kind)
 

@@ -1465,6 +1465,15 @@ class SettingsPage(QWidget):
                      self.autostart)
         sl.addStretch()
 
+        power, pl = _card("Bateria", "bolt")
+        pl.addWidget(label("Controles, mouse e fone sem fio: o nível aparece no Início e na bandeja. Avisar quando "
+                           "chegar em:", "small", wrap=True))
+        self.battery_low = ChipGroup([("0", "Não avisar"), ("10", "10%"), ("15", "15%"), ("20", "20%"), ("30", "30%")],
+                                     str(win.prefs.battery_low))
+        self.battery_low.changed.connect(win.set_battery_low)
+        pl.addWidget(self.battery_low)
+        pl.addStretch()
+
         keys, kl = _card("Atalhos e controle", "keyboard")
         self.overlay_key = label("", "keycap")
         _setting(keys, kl, "Alternar o Overlay", "Mostra ou oculta o overlay durante o jogo.", self.overlay_key)
@@ -1500,7 +1509,7 @@ class SettingsPage(QWidget):
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{updater.REPO}")))
         al.addLayout(_buttons(notes, site))
         al.addStretch()
-        panel("general", [start, logs_card] if autostart.supported() else [logs_card], [keys, about])
+        panel("general", [start, power, logs_card] if autostart.supported() else [power, logs_card], [keys, about])
 
         # ------------------------------------------------------------ Aparência
         theme_card, tl = _card("Tema", "palette")

@@ -2880,3 +2880,14 @@ def test_controller_battery_gauge_says_when_the_value_is_only_a_band(qapp):
     assert gauge.text() == "Com fio"
     gauge.set_level(40)
     assert gauge.text() == "40%"
+
+
+def test_battery_shows_on_home_cards_and_warns(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window, "toast", lambda text, kind="info": shown.append(text))
+    dev = window.devices[0]
+    window.go("home")
+    window.battery_watch.take(dev.id, "Mouse de teste", 12, False)
+    window.home_page.refresh()
+    assert window.home_page.bars[dev.id].battery == (12, False)
+    assert shown == ["Mouse de teste: bateria em 12%"]

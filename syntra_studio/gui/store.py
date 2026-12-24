@@ -53,6 +53,8 @@ class UiPrefs:
     optimizer: dict = field(default_factory=dict)
     # Syntra Mobile: a ponte na rede local só liga se a pessoa pedir
     mobile: bool = False
+    # Aviso de bateria fraca (%); 0 = sem aviso
+    battery_low: int = 20
 
     @classmethod
     def load(cls, path: Path | None = None) -> "UiPrefs":
@@ -77,6 +79,7 @@ class UiPrefs:
             active_profile=str(raw.get("active_profile") or ""),
             profile_dirty=bool(raw.get("profile_dirty", False)),
             mobile=raw.get("mobile") is True,
+            battery_low=low if (low := raw.get("battery_low")) in (0, 10, 15, 20, 30) else 20,
         )
 
     # -- personalização de dispositivos e saídas ---------------------------------
