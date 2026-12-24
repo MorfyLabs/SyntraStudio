@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 
 from .. import gamepad as gp
+from .battery import BatteryGauge
 from .pad_view import MotionView, PadView
 from .pages import page_scroll, section
 from .widgets import AdaptiveRow, ChipGroup, ColorButton, FlowLayout, ToggleSwitch, button, label
@@ -128,6 +129,9 @@ class GamepadPage(QWidget):
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
         stage, sl = section("Ao vivo", "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram "
                                        "quanto estão apertados/inclinados.")
+        self.battery = BatteryGauge(self.win, width=160, low=35, middle=70)
+        self.battery.setVisible(False)
+        sl.addWidget(self.battery, 0, Qt.AlignHCenter)
         self.view = PadView()
         self.view.setMinimumHeight(430)
         sl.addWidget(self.view, 1)
@@ -774,11 +778,14 @@ class GamepadPage(QWidget):
         bits = [{"ps5": "PlayStation 5", "ps4": "PlayStation 4", "xbox": "Modo Xbox", "generic": "Genérico"}[pad.family],
                 pad.connection]
         s = pad.state
-        if s.battery is not None:
-            bits.append(f"Bateria {s.battery}%" + (" · carregando" if s.charging else ""))
-        elif s.charging:
-            bits.append("Com fio")
         self.sub.setText(" · ".join(bits))
+        self._update_battery(pad)
+
+    def _update_battery(self, pad) -> None:
+        """Só o desenho e a porcentagem (pedido do usuário). No XInput o Windows informa degraus: 5, 30, 65 ou 100."""
+        s = pad.state
+        self.battery.set_level(s.battery, s.charging, "Com fio" if s.battery is None and s.charging else "")
+        self.battery.setVisible(s.battery is not None or s.charging)
 
     def refresh(self, source=None) -> None:
         pad = self.win.gamepads.pad(self.pad_id)

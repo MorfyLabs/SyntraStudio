@@ -197,6 +197,7 @@ class MousePanel(QWidget):
         level, charging, active = found[:3]
         if len(found) > 3 and found[3] is not None and self._look is None:
             self._look = found[3]
+            self._shot_light()               # a rodinha pode animar mesmo com o resto da tela parado
         if self._asked_at != self._events:   # o mouse avisou outro estágio depois que esta leitura começou
             active = self._live_stage
         if level is not None:

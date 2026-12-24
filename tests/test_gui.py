@@ -2822,3 +2822,59 @@ def test_m686_wheel_follows_the_mouse_and_eco_keeps_only_the_wheel(qapp, window)
     assert set(mouse_panel.MousePanel(window, "periph:m686-eco").card.shot.light(0.0)) == {"wheel"}
     panel._eco("on")
     assert set(lit()) == {"wheel", "strips", "logo"}
+
+
+def test_g7_pro_live_view_uses_the_real_photo(qapp):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+
+    from syntra_studio import gamepad as gp
+    from syntra_studio import gamepads as gs
+    from syntra_studio.gui import pad_view
+
+    pro = gs.Pad("x", "GameSir-G7 Pro", "xbox", "XInput")
+    assert pad_view.photo_model(pro) == "g7pro"
+    assert pad_view.photo_model(gs.Pad("y", "GameSir-G7 SE", "xbox", "XInput")) is None
+    assert pad_view.photo_model(gs.Pad("z", "Controle Xbox Series X|S", "xbox", "XInput")) is None
+    assert pad_view._g7_pieces() is not None
+
+    def shot(**kw):
+        view = pad_view.PadView()
+        view.setMinimumHeight(0)
+        view.resize(1000, 640)
+        view.set_pad(pro, gp.PadState(**kw))
+        img = QImage(1000, 640, QImage.Format_RGB32)
+        img.fill(0)
+        view.render(img, QPoint(), QRegion(), QWidget.DrawChildren)
+        return img
+
+    def changed(a, b):
+        pts = [(x, y) for x in range(0, 1000, 3) for y in range(0, 640, 3) if a.pixel(x, y) != b.pixel(x, y)]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+    rest = shot()
+    boxes = {name: changed(rest, shot(buttons={name})) for name in
+             ("south", "east", "west", "north", "up", "down", "select", "start", "home", "l1", "r1")}
+    for name, (x0, y0, x1, y1) in boxes.items():
+        assert x1 - x0 < 200 and y1 - y0 < 100, name                  # só a peça apertada muda
+    assert boxes["west"][0] < boxes["east"][0] and boxes["north"][1] < boxes["south"][1]
+    assert boxes["up"][1] < boxes["down"][1]
+    # gatilhos só no desenho de costas (à direita); visto de trás, o RB fica à esquerda da foto e o LB à direita
+    assert 540 < boxes["r1"][0] < boxes["r1"][2] < 780 < boxes["l1"][0]
+    assert changed(rest, shot(lx=-1.0))[2] < changed(rest, shot(rx=1.0))[0] < 540
+    lt, rt = changed(rest, shot(lt=1.0)), changed(rest, shot(rt=1.0))
+    assert 540 < rt[0] and rt[2] < 780 < lt[0]
+
+
+def test_controller_battery_gauge_says_when_the_value_is_only_a_band(qapp):
+    from syntra_studio.gui.battery import BatteryGauge
+
+    gauge = BatteryGauge(low=35, middle=70)                      # como na página do controle
+    assert gauge.tone(30) == "#FF5A6E" and gauge.tone(65) == "#FFB648" and gauge.tone(100) == "#3DE28B"
+    gauge.set_level(65)
+    assert gauge.text() == "65%"
+    gauge.set_level(None, True, "Com fio")
+    assert gauge.text() == "Com fio"
+    gauge.set_level(40)
+    assert gauge.text() == "40%"
