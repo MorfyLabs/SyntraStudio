@@ -1,3 +1,4 @@
+import threading
 import zlib
 
 from syntra_studio import gamepad as gp
@@ -318,19 +319,29 @@ def test_service_writes_the_marked_vibration_only_when_it_changes(monkeypatch):
     service.xinput = type("X", (), {"vibrate": lambda self, *a: calls.append(a)})()
     service._triggers = type("T", (), {"set": lambda self, *a: triggers.append(a) or 1})()
     pad = Pad("xbox:0", "GameSir-G7 Pro", "xbox", "XInput")
+    service._triggers.gamepads = lambda: 1
+    service._xslots = {0: "xbox:0"}
     pad.state = gp.PadState(lt=.5)
     service._vibe(pad, 0)
     service._vibe(pad, 0)
     assert calls == [(0, 0.0, .5)] and not triggers
     cfg["vibe"] = {"triggers": True}
     service._vibe(pad, 0)
-    assert triggers == [(0.0, 0.0, .5, 0.0)] and len(calls) == 1
+    assert triggers == [(0.0, 0.0, .5, 0.0)] and calls[-1] == (0, 0.0, 0.0)          # os lados desligam pelo XInput
     cfg["vibe"] = {}
     service._vibe(pad, 0)                                                           # desmarcou: para os motores
     assert triggers[-1] == (0.0, 0.0, 0.0, 0.0)
+    cfg["vibe"] = {"sides": True, "triggers": True}
+    service._vibe(pad, 0)
+    service._stop_vibration()                                                       # fechou o app
+    assert calls[-1] == (0, 0, 0) and triggers[-1] == (0.0, 0.0, 0.0, 0.0)
 
 
 def test_trigger_rumble_is_harmless_without_a_controller():
     from syntra_studio.trigger_rumble import TriggerRumble
 
-    assert TriggerRumble().set(0.0, 0.0, 0.0, 0.0) == 0      # no Windows do CI chama a API de verdade, sem controle
+    found = []                                             # no Windows do CI chama a API de verdade, sem controle;
+    worker = threading.Thread(target=lambda: found.append(TriggerRumble().set(0.0, 0.0, 0.0, 0.0)))   # thread à parte:
+    worker.start()                                         # o COM não pode mudar a thread do Qt
+    worker.join(10)
+    assert found == [0]

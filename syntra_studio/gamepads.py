@@ -179,7 +179,8 @@ class GamepadService:
         self._mixers: dict[str, VibeMixer] = {}
         self._vibe_sent: dict[str, tuple[int, int, int, int]] = {}
         self._triggers = TriggerRumble()
-        self._trigger_found = False
+        self._trigger_primed = False
+        self._vibe_retry: dict[str, float] = {}
         self._trig_reset: dict[tuple[str, str], int] = {}  # envios que ainda faltam para limpar um efeito de gatilho
         self._sync: dict[str, tuple[int, int, int]] = {}
         self._lights: dict[str, object] = {}
@@ -219,6 +220,7 @@ class GamepadService:
         if self._thread is not None:
             self._thread.join(timeout=1.5)
             self._thread = None
+        self._stop_vibration()
         if self.vpads is not None:
             try:
                 self.vpads.close()
@@ -510,24 +512,40 @@ class GamepadService:
             mixer = self._mixers[pad.id] = VibeMixer(self.PATTERNS)
         now = time.monotonic()
         values = mixer.mix(cfg, pad.state.buttons, pad.state.lt, pad.state.rt, now)
+        if cfg.get("triggers") and not self._trigger_primed:
+            self._trigger_primed = True
+            self._triggers.gamepads()                # a lista do Windows só enche depois do primeiro pedido
         key = tuple(round(v * 100) for v in values)
         if key[0] or key[1]:
             self._vib[pad.id] = (values[0], values[1], now + .15)
-        if key == sent:
+        retry = self._vibe_retry.get(pad.id)
+        if key == sent and (retry is None or now < retry):
             return
         self._vibe_sent[pad.id] = key
+        self._vibe_retry.pop(pad.id, None)
         left, right, lt, rt = values
-        done = 0
+        if key[:2] != sent[:2]:
+            self.xinput.vibrate(slot, left, right)   # os lados sempre pelo XInput, que é o caminho conhecido
         if key[2] or key[3] or sent[2] or sent[3]:
             try:
                 done = self._triggers.set(left, right, lt, rt)
             except (OSError, ValueError):
                 log.exception("vibração dos gatilhos")
-            if done and not self._trigger_found:
-                self._trigger_found = True
-                log.info("vibração dos gatilhos: %d controle(s) aceitaram", done)
-        if not done:
-            self.xinput.vibrate(slot, left, right)
+                done = 0
+            if not done and (key[2] or key[3]):
+                self._vibe_retry[pad.id] = now + .5
+
+    def _stop_vibration(self) -> None:
+        """Nenhum motor fica ligado quando o app fecha."""
+        for slot, pad_id in list(self._xslots.items()):
+            sent = self._vibe_sent.pop(pad_id, (0, 0, 0, 0))
+            if any(sent) and self.xinput is not None:
+                self.xinput.vibrate(slot, 0, 0)
+                if sent[2] or sent[3]:
+                    try:
+                        self._triggers.set(0.0, 0.0, 0.0, 0.0)
+                    except (OSError, ValueError):
+                        log.exception("vibração dos gatilhos")
 
     def _lost(self, pad_id: str) -> None:
         with self._lock:

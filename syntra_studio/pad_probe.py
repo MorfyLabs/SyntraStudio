@@ -13,7 +13,9 @@ import time
 log = logging.getLogger(__name__)
 
 GAMESIR = 0x3537
-MAX_LINES = 400      # por sessão
+MAX_LINES = 600      # por sessão
+PER_KEY = 150        # por coleção
+GAMEPAD_LINES = 30   # a coleção do próprio gamepad muda o tempo todo (analógicos)
 MIN_GAP = 0.25       # no máximo 4 linhas por segundo em cada coleção
 
 
@@ -23,12 +25,14 @@ class Journal:
     def __init__(self, limit: int = MAX_LINES) -> None:
         self.left = limit
         self._last: dict[str, tuple[bytes, float]] = {}
+        self._count: dict[str, int] = {}
 
-    def note(self, key: str, report: bytes, now: float) -> bool:
+    def note(self, key: str, report: bytes, now: float, cap: int = PER_KEY) -> bool:
         data, when = self._last.get(key, (None, -MIN_GAP))
-        if self.left <= 0 or report == data or now - when < MIN_GAP:
+        if self.left <= 0 or self._count.get(key, 0) >= cap or report == data or now - when < MIN_GAP:
             return False
         self._last[key] = (bytes(report), now)
+        self._count[key] = self._count.get(key, 0) + 1
         self.left -= 1
         return True
 
@@ -74,22 +78,33 @@ class PadProbe:
                 if caps.InputReportByteLength:
                     pad = gw.HidPad(path, GAMESIR, 0, "", "", caps.Usage, caps.InputReportByteLength, 0, 0)
                     try:
-                        handles.append((tag, gw.HidHandle(pad)))
+                        cap = GAMEPAD_LINES if "&ig_" in path.lower() else PER_KEY
+                        handles.append((tag, gw.HidHandle(pad), cap))
                     except OSError as exc:
                         log.info("GameSir: %s", exc)
-            while handles and not stop.is_set() and self.journal.left > 0:
-                for tag, handle in list(handles):
+            if not handles:
+                log.info("GameSir: nenhuma coleção HID para ler")
+            from .trigger_rumble import TriggerRumble
+
+            windows = TriggerRumble()              # o Windows.Gaming.Input tem bits próprios para as pás
+            while not stop.is_set() and self.journal.left > 0:
+                for i, value in enumerate(windows.buttons()):
+                    if self.journal.note(f"wgi{i}", value.to_bytes(4, "big"), time.monotonic()):
+                        log.info("GameSir Windows controle %d botões: 0x%05X", i, value)
+                for entry in list(handles):
+                    tag, handle, cap = entry
                     try:
                         report = handle.read(20)
                     except OSError as exc:
                         log.info("GameSir %s: %s", tag, exc)
-                        handles.remove((tag, handle))
+                        handles.remove(entry)
                         handle.close()
                         continue
-                    if report and self.journal.note(tag, report, time.monotonic()):
+                    if report and self.journal.note(tag, report, time.monotonic(), cap):
                         log.info("GameSir %s mudou: %s", tag, report.hex(" "))
+                stop.wait(.02)
         except Exception:  # noqa: BLE001 - diagnóstico nunca derruba o app
             log.exception("GameSir: diagnóstico")
         finally:
-            for _tag, handle in handles:
+            for _tag, handle, _cap in handles:
                 handle.close()

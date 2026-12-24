@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QTimer
 
 from .. import gamepad as gp
+from .. import pad_vibe
 from .. import keyboard_model as km
 from .. import winmouse
 from ..color import RGB
@@ -680,6 +681,29 @@ def _pad(win: "MainWindow", pad) -> list[dict]:
         for name, label in (("rumble_l", "Força nos jogos: motor esquerdo"), ("rumble_r", "Força nos jogos: motor direito")):
             fields.append(slider(name, label, cfg.get(name, 100), 0, 100, lambda v, name=name: save(**{name: v}), unit="%"))
         out.append(section("Vibração", fields, "bolt"))
+    if pad.family == "xbox":
+        vibe = dict(cfg.get("vibe") or {})
+
+        def set_vibe(field: str, value) -> str:
+            return save(vibe={**vibe, field: value})
+
+        def set_fx(effect: str, **values) -> str:
+            fx = dict(vibe.get("fx") or {})
+            fx[effect] = {**fx.get(effect, {}), **values}
+            return set_vibe("fx", fx)
+
+        fields = [toggle("vibe.triggers", "Vibrar os gatilhos conforme LT e RT", vibe.get("triggers"),
+                         lambda v: set_vibe("triggers", v)),
+                  toggle("vibe.sides", "Vibrar os lados (LT no direito, RT no esquerdo)", vibe.get("sides"),
+                         lambda v: set_vibe("sides", v))]
+        for name, (label, _steps) in pads.PATTERNS.items():
+            on = (vibe.get("fx") or {}).get(name, {}).get("on")
+            fields.append(toggle(f"vibe.{name}.on", f"{label} ao apertar um botão", on,
+                                 lambda v, name=name: set_fx(name, on=v)))
+            if on:
+                fields.append(choice(f"vibe.{name}.button", f"{label}: botão", pad_vibe.effect_button(vibe, name),
+                                     pad_vibe.BUTTONS.items(), lambda v, name=name: set_fx(name, button=v)))
+        out.append(section("Vibração nos botões e gatilhos", fields, "bolt"))
     if pad.family == "ps5":
         h = dict(cfg.get("haptic") or {})
 

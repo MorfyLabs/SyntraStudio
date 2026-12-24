@@ -10,7 +10,7 @@ from .widgets import ToggleSwitch, button, label
 
 
 class Wave(QWidget):
-    """A força do efeito ao longo do tempo (o mais forte dos dois motores a cada instante)."""
+    """A força do efeito ao longo do tempo: motor esquerdo para cima, direito para baixo."""
 
     def __init__(self, win, steps) -> None:
         super().__init__()
@@ -25,7 +25,7 @@ class Wave(QWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         total = sum(s for _l, _r, s in self.steps) or 1.0
-        width, base = self.width() - 2.0, self.height() - 3.0
+        width, middle = self.width() - 2.0, self.height() / 2
         bars = max(12, int(width // 6))
         fade = QLinearGradient(0, 0, width, 0)
         fade.setColorAt(0, QColor(pal.accent if self.lit else pal.muted))
@@ -35,14 +35,14 @@ class Wave(QWidget):
         g.setOpacity(1.0 if self.lit else .55)
         for i in range(bars):
             at = (i + .5) / bars * total
-            power = 0.0
+            up = down = 0.0
             for left, right, seconds in self.steps:
                 if at < seconds:
-                    power = max(left, right)
+                    up, down = left, right              # motor esquerdo para cima, direito para baixo
                     break
                 at -= seconds
-            high = max(3.0, power * (base - 2))
-            g.drawRoundedRect(QRectF(1 + i * width / bars, base - high, width / bars * .6, high), 1.5, 1.5)
+            high, low = max(1.5, up * (middle - 2)), max(1.5, down * (middle - 2))
+            g.drawRoundedRect(QRectF(1 + i * width / bars, middle - high, width / bars * .6, high + low), 1.5, 1.5)
 
 
 class MotorIcon(QWidget):

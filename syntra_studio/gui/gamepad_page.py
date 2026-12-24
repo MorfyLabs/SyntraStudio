@@ -140,7 +140,7 @@ class GamepadPage(QWidget):
         self.battery.setVisible(False)
         sl.addWidget(self.battery, 0, Qt.AlignHCenter)
         self.view = PadView()
-        self.view.setMinimumHeight(430)
+        self.view.setMinimumHeight(350 if real else 430)
         sl.addWidget(self.view, 1)
         self.probe = PadProbe() if real else None
         self.pressed = label("Nenhum botão apertado", "muted")
@@ -181,6 +181,8 @@ class GamepadPage(QWidget):
 
         body = AdaptiveRow(18)
         body.add(stage, 5)
+        if real:
+            body.box.setAlignment(stage, Qt.AlignTop)     # sem esticar até o fim das opções
         body.add(right, 4)
         outer.addWidget(body, 1)
 

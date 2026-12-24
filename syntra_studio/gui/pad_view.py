@@ -261,7 +261,8 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(QColor(tone))
             g.drawRoundedRect(QRectF(body.left() + 4, body.top() + 4, (body.width() - 8) * level / 100,
                                      body.height() - 8), 4, 4)
-        self._text(g, QRectF(center.x() - 70, body.bottom() + 6, 140, 30), text, 23, self.palette_.text)
+        size = 23 if text.endswith("%") else 17                    # "Sem leitura" precisa caber entre as fotos
+        self._text(g, QRectF(center.x() - 60, body.bottom() + 6, 120, 30), text, size, self.palette_.text)
 
     # ================================================================== peças comuns
     def _grad(self, r: QRectF) -> QLinearGradient:
@@ -502,7 +503,7 @@ class PadView(QWidget, ThemedWidget):
                 g.setBrush(fill(170))
                 g.drawEllipse(c, rx, ry)
         for key, (x, y, w, h) in _G7_PILLS.items():   # Share e M: sem sinal no XInput, só acendem se ele existir
-            g.setPen(lit_pen if key in b else QPen(QColor(255, 255, 255, 190), 1.0, Qt.DashLine))
+            g.setPen(lit_pen if key in b else QPen(QColor(255, 255, 255, 110), .8))
             g.setBrush(fill(170) if key in b else Qt.NoBrush)
             g.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2)
         cx, cy, rx, ry = _G7_DPAD
@@ -537,7 +538,7 @@ class PadView(QWidget, ThemedWidget):
                     g.drawEllipse(QPointF(ccx + rxv * travel, ccy + ryv * travel), 5, 5)
         g.restore()
         for side, name, x, y, at in (("l", "L", s.lx, s.ly, (50.0, 62.0)), ("r", "R", s.rx, s.ry, (349.0, 134.0))):
-            chip = QRectF(ox + at[0] * k - 58, oy + at[1] * k - 17, 116, 34)
+            chip = QRectF(max(2.0, ox + at[0] * k - 58), oy + at[1] * k - 17, 116, 34)
             g.setPen(Qt.NoPen)
             g.setBrush(QColor(0, 0, 0, 175))
             g.drawRoundedRect(chip, 17, 17)
