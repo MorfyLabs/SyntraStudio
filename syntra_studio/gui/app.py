@@ -2115,6 +2115,9 @@ def main(argv: list[str] | None = None) -> int:
             log.info("tela grande: interface ampliada para %d%%", round(scale * 100))
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
+    from .main_gc import MainThreadGC
+
+    app.main_gc = MainThreadGC(app)  # peça de tela descartada só pode ser destruída nesta thread
     app.setApplicationName("Syntra Studio")
     app.setApplicationDisplayName("Syntra Studio")
     app.setStyle("Fusion")

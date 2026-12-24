@@ -84,33 +84,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "falha ao compilar o módulo Rust" }
           pip install --force-reinstall (Get-ChildItem native/out/wheels/syntra_native-*.whl).FullName
 
-      - name: Diagnóstico temporário da queda nos testes
-        shell: pwsh
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          New-Item -ItemType Directory -Force diag | Out-Null
-          $cdb = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-          if (!$cdb) { $cdb = (Get-ChildItem -Recurse "C:\Program Files (x86)\Windows Kits" -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName }
-          $py = (Get-Command python).Source
-          "cdb: $cdb" | Tee-Object diag/a.txt
-          if ($cdb) { & $cdb -G -c "sxd av; sxd -c2 `"kb 80; ~*kb 25; q`" av; g; kb 80; ~*kb 25; q" $py -m pytest -v -p no:faulthandler *>> diag/a.txt }
-          $hidden = "tests/test_robustness.py::test_hidden_window_does_not_refresh_the_page"
-          $names = "test_box_asks_before_writing","test_commander_says_it_is_not_supported","test_keyboard_joins_all_by_turning_live_on","test_rgb_on_game_turns_keyboard_live_and_paints_it","test_status_counts_everything_on_home"
-          $runs = @{ b = @("tests", "--ignore=tests/test_memory_light.py"); c = @("tests/test_memory_light.py", $hidden) }
-          foreach ($n in $names) { $runs["d_$n"] = @("tests/test_memory_light.py::$n", $hidden) }
-          $jobs = foreach ($k in $runs.Keys) { Start-Process $py -ArgumentList (@("-m","pytest","-v","-p","no:cacheprovider") + $runs[$k]) -PassThru -NoNewWindow -RedirectStandardOutput "diag/$k.txt" -RedirectStandardError "diag/$k.err.txt" }
-          $jobs | Wait-Process -Timeout 900
-          Get-ChildItem diag/*.txt | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 4 }
-          exit 0
-
-      - name: Guardar diagnóstico temporário
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-testes
-          path: diag
-
       - name: Testes
         run: pytest -q
 

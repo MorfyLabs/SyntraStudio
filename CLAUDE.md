@@ -134,6 +134,8 @@ Feche o Razer Synapse e o software da Nollie antes de testar (disputam o USB).
 
 - **Testes**: `tests/conftest.py` destrói cada `MainWindow` ao fim do teste. Só fechar deixa as janelas vivas, cada nova reestiliza todas e a suíte passa de 4 horas.
 
+- **Coletor de lixo só na thread da interface** (24/12/2026): `gui/main_gc.py` desliga o coletor automático do Python e o roda por temporizador; a conftest faz o mesmo. Numa thread de fundo ele destruía peças de tela descartadas e o Windows caía (access violation em `sendTimerEvent`, "Timers cannot be stopped from another thread"). Não religar com `gc.enable()` nem chamar `gc.collect()` fora da thread da interface.
+
 - **Troca de tema** (08/12/2026): `apply_theme` faz `app.setStyleSheet("")` antes de aplicar a folha nova. Trocar direto faz o Qt reestilizar cada componente uma vez por nível acima dele (2 s de janela congelada). Não tirar.
 - **Consumo**: fora de foco a prévia cai para 8 quadros/s; minimizado ou na bandeja, após 5 s `release_memory` solta as capas e devolve o working set ao Windows.
 

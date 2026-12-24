@@ -1,4 +1,5 @@
 """Ajustes comuns aos testes."""
+import gc
 import sys
 
 import pytest
@@ -32,7 +33,11 @@ def _discard_windows():
 
     Fechar não basta: cada janela nova reaplica o estilo em todas as que ainda existem, e a suíte
     inteira passava de 4 horas.
+
+    Como no app (``gui/main_gc.py``), o coletor de lixo não roda sozinho: numa thread do teste ele
+    destruiria sobras de janela fora da thread da interface, e o Windows caía no temporizador delas.
     """
+    gc.disable()
     yield
     if "PySide6.QtWidgets" not in sys.modules:
         return
@@ -42,14 +47,18 @@ def _discard_windows():
     app = QApplication.instance()
     if app is None:
         return
+    window = False
     for widget in app.topLevelWidgets():
         if type(widget).__name__ == "MainWindow":
+            window = True
             widget.deleteLater()
     for child in app.children():
         if type(child).__name__ == "SmoothButtons":  # filtro de eventos que cada janela instala
             app.removeEventFilter(child)
             child.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    if window:
+        gc.collect()
 
 
 @pytest.fixture(autouse=True)
