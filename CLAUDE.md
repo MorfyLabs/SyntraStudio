@@ -43,6 +43,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **Ajustes de 24/12/2026** (pedido do usuário, **nada testado no aparelho**): rodinha jogo/voz do JBL é 0-16 (meio 8 = 100%/100%; o `QuantumEngine` usa `MaxValue 16`; qual ponta é a voz não foi conferida); anéis do fone reagem ao pico de saída (`audio_win.OutputMeter`, só com a página na tela); a página do fone lembra a tela aberta; `gui/battery.py` no mouse e no fone; 3º lateral do M686 por Raw Input das teclas do próprio mouse (`gui/raw_mouse.py`, só acende se o botão mandar tecla/multimídia); `corsair_off` só com a opção do iCUE ligada **e** o iCUE instalado (`icue.installed`); "Reiniciar o USB" desativa/reativa o CH340 (não corta os 5 V). O `Install_iCUE.exe` enviado é só o baixador da Corsair (sem driver). Falta: gravar botões/macros do M686; som espacial (é do driver da JBL, não dá para reproduzir).
 
+- **M686, botões** (24/12/2026, **não testados no mouse**): lidos e gravados em `0x60+4·vaga`, vagas `(0,1,2,8,4,3,10,11)` = os 8 botões do software oficial; tipos do projeto OpenMouse (`mouse_mem.BUTTON_CODES`). O 3º lateral dele guarda combinação/multimídia (tipo 5, conteúdo em `0x100+0x20·vaga`): é lido e descrito, **nunca escrito**; criar combinações e macros ainda não existe. O fim da memória pode vir em branco (`FF`) e isso não é erro. ECO/ON: a memória é igual; a resposta da bateria vai para o registro quando muda (falta comparar). Telinha: o envio repete o último valor por 120 s se um sensor falhar e reabre a porta após 5 envios sem resposta (causa do apagão não comprovada; o programa oficial CpuTemp usa um protocolo enquadrado que não foi decifrado).
+
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).

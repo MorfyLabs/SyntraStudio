@@ -47,6 +47,16 @@ class Collection:
 _TALK = threading.RLock()    # uma conversa com o mouse por vez: as respostas chegam a todos os que estão ouvindo
 
 
+_seen: dict[str, bytes] = {}
+
+
+def _log_change(what: str, payload: bytes) -> None:
+    """Registra uma resposta do mouse só quando muda (para comparar, por exemplo, ON e ECO)."""
+    if _seen.get(what) != payload:
+        _seen[what] = payload
+        log.info("mouse, %s: %s", what, payload.hex(" "))
+
+
 def _exclusive(fn):
     @functools.wraps(fn)
     def run(*args, **kwargs):
@@ -254,6 +264,7 @@ def read_status(open_transport: Callable[[Collection, Collection], Transport] = 
                 rep = mp.parse_reply(raw) if raw else None
                 if rep is None or rep.is_event or rep.cmd != mp.CMD_BATTERY:
                     continue
+                _log_change("bateria", rep.payload)
                 level, charging = mp.parse_battery(rep), mp.parse_charging(rep)
                 break
         data = dump(t, ((mouse_mem.ACTIVE_ADDR, 2),)).blocks.get(mouse_mem.ACTIVE_ADDR)
@@ -282,6 +293,7 @@ def listen(stop, on_event: Callable[[bytes], None]) -> None:
                 continue
             rep = mp.parse_reply(raw)
             if rep is not None and rep.is_event:
+                _log_change("aviso", rep.payload)
                 on_event(rep.payload)
     finally:
         t.close()
