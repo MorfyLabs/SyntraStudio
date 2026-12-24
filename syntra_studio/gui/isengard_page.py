@@ -24,7 +24,7 @@ class IsengardPage(QWidget):
         self._last_tick = 0.0
 
         page, lay = page_base(
-            label("SuperFrame Isengard", "h1"),
+            label("SuperFrame Isengard", "devTitle"),
             "Display de monitoramento · fontes de temperatura e rotação",
         )
         outer = QVBoxLayout(self)

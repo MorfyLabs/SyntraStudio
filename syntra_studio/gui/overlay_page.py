@@ -3,22 +3,25 @@ RivaTuner, atalho), com prévia ao vivo."""
 
 from __future__ import annotations
 
-import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QSlider,
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QPushButton, QSizePolicy, QSlider,
                                QVBoxLayout, QWidget)
 
 from .. import overlay, rtss
-from .overlay_window import OverlayWindow
+from .overlay_scene import OverlayScene, ThemeGrid
 from .pages import page_base, section
-from .widgets import ChipGroup, ColorButton, Stepper, ToggleSwitch, button, label
+from .smooth_buttons import SoftButton
+from .widgets import ChipGroup, ColorButton, FlowLayout, Stepper, ToggleSwitch, button, label
 
 if TYPE_CHECKING:
     from .app import MainWindow
 
+GROUP_NAMES = {"GPU": "Placa de vídeo", "CPU": "Processador"}
+ITEM_SHORT = {"frametime": "Tempo de quadro", "graph": "Gráfico", "gpu_power": "Consumo", "cpu_power": "Consumo",
+              "gpu_hotspot": "Hot spot", "gpu_fan": "Fan", "ram": "RAM usada", "ram_load": "Uso da RAM"}
 COLOR_NAMES = [("fps", "FPS"), ("gpu", "GPU"), ("cpu", "CPU"), ("ram", "RAM"), ("clock", "Hora"),
                ("value", "Valores"), ("unit", "Unidades"), ("bg", "Fundo"), ("graph", "Gráfico"), ("alarm", "Alerta")]
 ALARMS = [("fps", "FPS abaixo de", 1, 500), ("gpu_temp", "GPU acima de (°C)", 30, 110),
@@ -28,65 +31,59 @@ ALARMS = [("fps", "FPS abaixo de", 1, 500), ("gpu_temp", "GPU acima de (°C)", 3
 
 class OverlayPage(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
-        """Janela estreita: as cores vão em 4 colunas (com 5 a página passava da largura)."""
+        """Janela estreita: menos temas por linha e a prévia mais baixa."""
         super().resizeEvent(ev)
-        cols = 5 if self.width() >= 1100 else 4
-        grid = getattr(self, "_color_grid", None)
-        if grid is None or cols == self._color_cols:
-            return
-        self._color_cols = cols
-        for cell in self._color_cells:
-            grid.removeItem(cell)
-        for n, cell in enumerate(self._color_cells):
-            grid.addLayout(cell, n // cols, n % cols)
+        wide = self.width() >= 900
+        if hasattr(self, "themes"):
+            self.themes.set_columns(6 if wide else 4)
+            self.scene.setFixedHeight(330 if wide else 230)
 
     def __init__(self, win: "MainWindow") -> None:
         super().__init__()
         self.win = win
         ctl = win.overlay
         cfg = ctl.cfg
-        self.master = ToggleSwitch("Mostrar overlay", ctl.enabled)
+        self.master = ToggleSwitch("Mostrar no jogo", ctl.enabled)
         self.master.toggled.connect(self._toggle)
         page, lay = page_base(label("Overlay", "h1"),
-                              "FPS, temperaturas e uso por cima do jogo. Personalize tudo "
-                              "abaixo; a prévia mostra na hora.", [self.master])
+                              "FPS, temperaturas e uso por cima do jogo.", [self.master])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
         self.state = label("", "small", wrap=True)
         lay.addWidget(self.state)
 
-        # prévia + tema
-        rsec, fl = section("RivaTuner", "Com o RivaTuner, o overlay aparece dentro de qualquer jogo, até em tela "
-                                        "cheia exclusiva. Sem ele, o Syntra usa o overlay próprio.")
-        self.use_rtss = ToggleSwitch("Usar o RivaTuner só em tela cheia exclusiva", bool(cfg.get("use_rtss", True)))
-        self.use_rtss.setMaximumWidth(380)
-        self.use_rtss.setToolTip("O RivaTuner desenha dentro de qualquer jogo, até em tela "
-                                 "cheia exclusiva. O Syntra só manda o texto para ele.")
-        self.use_rtss.toggled.connect(lambda on: self._set("use_rtss", on))
-        win.theme_widget(self.use_rtss)
-        fl.addWidget(self.use_rtss)
-        rrow = QHBoxLayout()
-        self.rtss_state = label("", "small", wrap=True)
-        rrow.addWidget(self.rtss_state, 1)
-        self.rtss_btn = button("Instalar o RivaTuner", "primary")
-        self.rtss_btn.setToolTip("Baixa o pacote oficial (Guru3D) pelo winget. É gratuito.")
-        self.rtss_btn.clicked.connect(self._install_rtss)
-        rrow.addWidget(self.rtss_btn)
-        fl.addLayout(rrow)
-        self.rtss_open = button("Abrir o RivaTuner")
-        self.rtss_open.clicked.connect(lambda: (rtss.launch(), self.refresh()))
-        rrow.addWidget(self.rtss_open)
-        lay.addWidget(rsec)
+        self.scene = OverlayScene()
+        self.preview = self.scene.preview
+        self.scene.moved.connect(self._position)
+        lay.addWidget(self.scene)
+        self.themes = ThemeGrid()
+        self.themes.changed.connect(self._preset)
+        lay.addWidget(self.themes)
 
-        psec, pl = section("Prévia")
-        self.preview = OverlayWindow(preview=True)
-        pl.addWidget(self.preview, 0, Qt.AlignLeft)
-        pl.addWidget(label("Tema", "field"))
-        self.preset = ChipGroup(overlay.PRESET_NAMES, "")
-        self.preset.changed.connect(self._preset)
-        pl.addWidget(self.preset)
-        lay.addWidget(psec)
+        # o que aparece
+        isec, il = section("O que aparece")
+        self.checks: dict[str, QPushButton] = {}
+        for gr in dict.fromkeys(gr for _i, _n, gr in overlay.ITEMS):
+            line = QHBoxLayout()
+            line.setSpacing(10)
+            head = label(GROUP_NAMES.get(gr, gr), "field")
+            head.setFixedWidth(112)
+            line.addWidget(head, 0, Qt.AlignTop)
+            box = QWidget()
+            box.setObjectName("clear")
+            flow = FlowLayout(7)
+            box.setLayout(flow)
+            for iid, name, _g in (it for it in overlay.ITEMS if it[2] == gr):
+                b = button(ITEM_SHORT.get(iid, name), "chip", tip=name)
+                b.setCheckable(True)
+                b.setChecked(iid in cfg["items"])
+                b.toggled.connect(lambda on, iid=iid: self._item(iid, on))
+                flow.addWidget(b)
+                self.checks[iid] = b
+            line.addWidget(box, 1)
+            il.addLayout(line)
+        lay.addWidget(isec)
 
         # aparência
         asec, al = section("Aparência")
@@ -112,58 +109,58 @@ class OverlayPage(QWidget):
             sl = QSlider(Qt.Horizontal)
             sl.setRange(lo, hi)
             sl.setValue(round(float(cfg[key]) * mul))
-            sl.setMinimumWidth(180)
+            sl.setMinimumWidth(110)
             sl.valueChanged.connect(lambda v, key=key, mul=mul: self._set(key, v / mul if mul != 1 else v))
             g.addWidget(sl, r, c + 1)
             self.sliders[key] = (sl, mul)
         al.addLayout(g)
-        tog = QHBoxLayout()
+        tog = FlowLayout(18)
         self.toggles: dict[str, ToggleSwitch] = {}
         for key, name in (("background", "Fundo atrás do texto"), ("outline", "Contorno no texto"),
                           ("units", "Mostrar unidades")):
             t = ToggleSwitch(name, bool(cfg[key]))
-            t.setMaximumWidth(260)
+            t.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
             t.toggled.connect(lambda on, key=key: self._set(key, on))
             win.theme_widget(t)
             tog.addWidget(t)
             self.toggles[key] = t
-        tog.addStretch()
         al.addLayout(tog)
         al.addWidget(label("Cores", "field"))
-        cg = QGridLayout()
-        cg.setHorizontalSpacing(14)
+        cg = FlowLayout(14)
         self.color_btns: dict[str, ColorButton] = {}
-        self._color_cells: list[QHBoxLayout] = []
-        for i, (key, name) in enumerate(COLOR_NAMES):
+        for key, name in COLOR_NAMES:
             b = ColorButton(cfg["colors"][key], f"Cor: {name}", lambda: win.prefs.recent_colors, lambda: win.palette)
             b.committed.connect(lambda c, key=key: self._color(key, c))
             b.changing.connect(lambda c, key=key: self._color(key, c, save=False))
-            cell = QHBoxLayout()
-            cell.addWidget(b)
-            cell.addWidget(label(name, "small"))
-            cell.addStretch()
-            cg.addLayout(cell, i // 5, i % 5)
+            cell = QWidget()
+            cell.setObjectName("clear")
+            ch = QHBoxLayout(cell)
+            ch.setContentsMargins(0, 0, 0, 0)
+            ch.addWidget(b)
+            name_lbl = label(name, "small")
+            name_lbl.setMinimumWidth(58)  # as cores ficam alinhadas em colunas
+            ch.addWidget(name_lbl)
+            cg.addWidget(cell)
             self.color_btns[key] = b
-            self._color_cells.append(cell)
-        self._color_grid, self._color_cols = cg, 5
         al.addLayout(cg)
         lay.addWidget(asec)
 
         # posição
-        osec, ol = section("Posição")
-        self.pos = ChipGroup(overlay.POSITIONS, cfg["position"])
-        self.pos.changed.connect(lambda v: self._set("position", v))
-        ol.addWidget(self.pos)
+        osec, ol = section("Lugar na tela", "O canto se escolhe na prévia, lá em cima.")
         pg = QHBoxLayout()
         for key, name in (("offset_x", "Distância da lateral"), ("offset_y", "Distância do topo/base")):
             pg.addWidget(label(name, "field"))
             sl = QSlider(Qt.Horizontal)
             sl.setRange(0, 600)
             sl.setValue(int(cfg[key]))
+            sl.setMinimumWidth(70)
             sl.setMaximumWidth(200)
             sl.valueChanged.connect(lambda v, key=key: self._set(key, v))
-            pg.addWidget(sl)
+            pg.addWidget(sl, 1)
             self.sliders[key] = (sl, 1)
+        pg.addStretch()
+        ol.addLayout(pg)
+        pg = QHBoxLayout()
         pg.addWidget(label("Monitor", "field"))
         self.monitor = QComboBox()
         self.monitor.addItem("Onde o jogo estiver", -1)
@@ -182,24 +179,11 @@ class OverlayPage(QWidget):
         ol.addWidget(self.only)
         lay.addWidget(osec)
 
-        # linhas: o que mostrar, nome e ordem
-        isec, il = section("Linhas", "Marque o que aparece, dê o nome que quiser a cada linha e mude a ordem.")
+        # linhas: nome e ordem
+        isec, il = section("Nome e ordem das linhas", "Dê o nome que quiser a cada linha e mude a ordem.")
         self.rows_box = QVBoxLayout()
         self.rows_box.setSpacing(6)
         il.addLayout(self.rows_box)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(28)
-        groups = list(dict.fromkeys(gr for _i, _n, gr in overlay.ITEMS))
-        self.checks: dict[str, QCheckBox] = {}
-        for col, gr in enumerate(groups):
-            grid.addWidget(label(gr, "field"), 0, col)
-            for r, (iid, name, _g) in enumerate([it for it in overlay.ITEMS if it[2] == gr], 1):
-                cb = QCheckBox(name)
-                cb.setChecked(iid in cfg["items"])
-                cb.toggled.connect(lambda on, iid=iid: self._item(iid, on))
-                grid.addWidget(cb, r, col)
-                self.checks[iid] = cb
-        il.addLayout(grid)
         lay.addWidget(isec)
         self._build_rows()
 
@@ -210,14 +194,18 @@ class OverlayPage(QWidget):
         self.alarm_on.toggled.connect(lambda on: self._set("alarms_on", on))
         win.theme_widget(self.alarm_on)
         ll.addWidget(self.alarm_on)
-        ag = QGridLayout()
-        ag.setHorizontalSpacing(12)
+        ag = FlowLayout(18)
         self.spins: dict[str, Stepper] = {}
-        for n, (key, name, lo, hi) in enumerate(ALARMS):
-            ag.addWidget(label(name, "field"), n // 3, (n % 3) * 2)
+        for key, name, lo, hi in ALARMS:
+            cell = QWidget()
+            cell.setObjectName("clear")
+            ch = QHBoxLayout(cell)
+            ch.setContentsMargins(0, 0, 0, 0)
+            ch.addWidget(label(name, "field"))
             sp = Stepper(lo, hi, int(cfg["alarms"][key]), "", name)
             sp.valueChanged.connect(lambda v, key=key: self._alarm(key, v))
-            ag.addWidget(sp, n // 3, (n % 3) * 2 + 1)
+            ch.addWidget(sp)
+            ag.addWidget(cell)
             self.spins[key] = sp
         ll.addLayout(ag)
         lay.addWidget(lsec)
@@ -235,7 +223,9 @@ class OverlayPage(QWidget):
         self.interval.valueChanged.connect(lambda v: (self.interval_lbl.setText(f"{v} ms"), self._set("interval", v)))
         fr.addWidget(self.interval)
         fr.addWidget(self.interval_lbl)
-        fr.addSpacing(24)
+        fr.addStretch()
+        fl.addLayout(fr)
+        fr = QHBoxLayout()
         fr.addWidget(label("Atalho para ligar/desligar", "field"))
         self.hotkey = HotkeyButton(cfg["hotkey"], self._hotkey)
         fr.addWidget(self.hotkey)
@@ -245,8 +235,33 @@ class OverlayPage(QWidget):
             "Como funciona: o FPS vem dos eventos que o próprio Windows registra a cada quadro (o método do "
             "PresentMon), sem injetar nada no jogo. Sem o RivaTuner, o overlay é uma janela sempre por cima: aparece "
             "em janela, janela sem bordas e na tela cheia dos jogos atuais. Com o RivaTuner aberto, aparece também em "
-            "tela cheia exclusiva, jogos antigos, Vulkan e OpenGL.", "muted", wrap=True))
+            "tela cheia exclusiva.", "muted", wrap=True))
         lay.addWidget(fsec)
+
+        rsec, rl = section()
+        rrow = QHBoxLayout()
+        rrow.setSpacing(12)
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        texts.addWidget(label("RivaTuner", "rowTitle"))
+        self.rtss_state = label("", "small", wrap=True)
+        texts.addWidget(self.rtss_state)
+        rrow.addLayout(texts, 1)
+        self.rtss_btn = button("Instalar o RivaTuner", tip="Baixa o pacote oficial (Guru3D) pelo winget. É gratuito.")
+        self.rtss_btn.clicked.connect(self._install_rtss)
+        rrow.addWidget(self.rtss_btn)
+        self.rtss_open = button("Abrir o RivaTuner")
+        self.rtss_open.clicked.connect(lambda: (rtss.launch(), self.refresh()))
+        rrow.addWidget(self.rtss_open)
+        self.use_rtss = ToggleSwitch("", bool(cfg.get("use_rtss", True)))
+        self.use_rtss.setAccessibleName("Usar o RivaTuner só em tela cheia exclusiva")
+        self.use_rtss.setToolTip("Em tela cheia exclusiva nenhuma janela fica por cima do jogo: aí o RivaTuner "
+                                 "desenha dentro dele. O Syntra só manda o texto para ele.")
+        self.use_rtss.toggled.connect(lambda on: (self._set("use_rtss", on), self.refresh()))
+        win.theme_widget(self.use_rtss)
+        rrow.addWidget(self.use_rtss)
+        rl.addLayout(rrow)
+        lay.addWidget(rsec)
         lay.addStretch()
 
     # -- linhas (nome e ordem) ------------------------------------------------
@@ -300,6 +315,9 @@ class OverlayPage(QWidget):
     def _set(self, key: str, value) -> None:
         self.win.overlay.cfg[key] = value
         self._changed()
+
+    def _position(self, pos: str) -> None:
+        self._set("position", pos)
 
     def _color(self, key: str, color: str, save: bool = True) -> None:
         self.win.overlay.cfg["colors"][key] = color
@@ -373,24 +391,24 @@ class OverlayPage(QWidget):
         self.rtss_btn.setVisible(not inst)
         self.rtss_open.setVisible(inst and not up)
         if not inst:
-            txt = "● Não instalado: o Syntra usa o overlay próprio (janela por cima do jogo)."
+            txt = "Não instalado: vale o overlay próprio do Syntra."
         elif not ctl.cfg.get("use_rtss", True):
-            txt = "● Instalado, mas desligado aqui: o Syntra usa o overlay próprio."
+            txt = "Desligado aqui: vale o overlay próprio do Syntra."
         elif ctl.via_rtss:
-            txt = "● Em uso agora: o overlay está indo pelo RivaTuner (aparece dentro do jogo)."
+            txt = "Em uso agora."
         elif up:
-            txt = "● Instalado e aberto: o overlay aparece dentro dos jogos (ligue o overlay acima)."
+            txt = "Instalado e aberto."
         else:
-            txt = "● Instalado: o Syntra abre o RivaTuner sozinho quando o overlay está ligado."
-        self.rtss_state.setText(txt)
+            txt = "Instalado: o Syntra abre sozinho com o overlay ligado."
+        self.rtss_state.setText(f"Usado só em tela cheia exclusiva. {txt}")
         self.master.blockSignals(True)
         self.master.setChecked(ctl.enabled)
         self.master.blockSignals(False)
         hk = ctl.cfg["hotkey"]
         if not ctl.enabled:
-            text = f"Desligado. Ligue aqui ou aperte {hk} durante o jogo."
+            text = f"Desligado. Ligue aqui ou aperte {hk} durante o jogo. Os números da prévia são de exemplo."
         elif ctl.via_rtss:
-            text = f"Ligado pelo RivaTuner: aparece dentro de qualquer jogo. Atalho: {hk}."
+            text = f"Ligado pelo RivaTuner: o jogo está em tela cheia exclusiva. Atalho: {hk}."
         else:
             hint = "" if rtss.running() else " (abra o RivaTuner para aparecer também em tela cheia exclusiva)"
             text = f"Ligado: janela por cima do jogo da frente{hint}. Atalho: {hk}."
@@ -400,15 +418,20 @@ class OverlayPage(QWidget):
         self.tick(force=True)
 
     def tick(self, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and now - getattr(self, "_last", 0.0) < 0.25:  # a prévia não precisa de 25 quadros por segundo
-            return
-        self._last = now
-        rows, times = self.win.overlay.data()
-        self.preview.set_content(rows, times or [7.0 + (i % 9) * 0.3 for i in range(60)], self.win.overlay.cfg)
+        if not force:
+            return  # a prévia usa números de exemplo: só muda quando a configuração muda
+        cfg = self.win.overlay.cfg
+        self.scene.show_config(cfg)
+        self.themes.show_config(cfg)
+        for iid, b in self.checks.items():
+            if b.isChecked() != (iid in cfg["items"]):  # mudou pelo celular
+                b.blockSignals(True)
+                b.setChecked(iid in cfg["items"])
+                b.blockSignals(False)
+                b.update()
 
 
-class HotkeyButton(QPushButton):
+class HotkeyButton(SoftButton):
     """Clique e aperte a combinação que quiser (qualquer tecla, com ou sem Ctrl/Shift/Alt/Win). Esc cancela."""
 
     MODS = ((Qt.ControlModifier, "Ctrl"), (Qt.ShiftModifier, "Shift"), (Qt.AltModifier, "Alt"), (Qt.MetaModifier, "Win"))

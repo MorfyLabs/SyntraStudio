@@ -25,13 +25,24 @@ class SideCard(QWidget):
         self._dot = True
         self._clickable = False
         self._hover = False
+        self.compact = False  # janela estreita: só o selo com o ícone; o texto fica na dica
+        self._tip = ""
+
+    def set_compact(self, on: bool) -> None:
+        self.compact = on
+        self._set_tip()
+        self.update()
+
+    def _set_tip(self) -> None:
+        self.setToolTip("\n".join(t for t in (self._title, self._detail, self._tip) if t) if self.compact else self._tip)
 
     def show_state(self, p, color: str, icon: str, title: str, detail: str, tip: str = "", clickable: bool = False,
                    tag: str = "", dot: bool = True) -> None:
         self._p, self._color, self._icon = p, color, icon
         self._title, self._detail, self._tag, self._dot = title, detail, tag, dot
         self._clickable = clickable
-        self.setToolTip(tip)
+        self._tip = tip
+        self._set_tip()
         self.setCursor(Qt.PointingHandCursor if clickable else Qt.ArrowCursor)
         self.setAccessibleName(f"{title}. {detail}")
         self.update()
@@ -58,7 +69,7 @@ class SideCard(QWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         accent = QColor(self._color)
-        card = QRectF(self.rect()).adjusted(6, 1, -6, -1)
+        card = QRectF(self.rect()).adjusted(*((1, 1, -1, -1) if self.compact else (6, 1, -6, -1)))
         fill = QColor(p.raised)
         fill.setAlpha(150 if not self._hover or not self._clickable else 210)
         g.setBrush(fill)
@@ -69,7 +80,7 @@ class SideCard(QWidget):
         g.setPen(QPen(edge, 1))
         g.drawRoundedRect(card, 14, 14)
 
-        badge = QRectF(card.left() + 11, card.center().y() - 19, 38, 38)
+        badge = QRectF(card.center().x() - 19 if self.compact else card.left() + 11, card.center().y() - 19, 38, 38)
         tint = QColor(accent)
         tint.setAlpha(40)
         g.setPen(Qt.NoPen)
@@ -77,6 +88,12 @@ class SideCard(QWidget):
         g.drawRoundedRect(badge, 11, 11)
         pm = icon_pixmap(self._icon, accent, 20)
         g.drawPixmap(int(badge.center().x() - 10), int(badge.center().y() - 10), pm)
+        if self.compact:
+            if self._tag:  # versão nova: um ponto no canto do selo
+                g.setBrush(accent)
+                g.drawEllipse(QRectF(badge.right() - 6, badge.top() - 2, 9, 9))
+            g.end()
+            return
 
         right = card.right() - 12
         if self._tag:

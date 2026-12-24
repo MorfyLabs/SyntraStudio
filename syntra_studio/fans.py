@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -379,29 +380,31 @@ class RemoteLhmBackend:
         self._proc = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1,
                                       creationflags=flags)
+        self._lines = queue.Queue()
+        threading.Thread(target=self._listen, args=(self._proc, self._lines), name="syntra-fans-leitura",
+                         daemon=True).start()
         hello = self._reply(self.START_TIMEOUT)
         if not hello.get("ready"):
             self._kill()
             raise RuntimeError(hello.get("error") or "o processo dos sensores não iniciou")
         self.generation += 1
 
+    @staticmethod
+    def _listen(proc, lines: "queue.Queue[str]") -> None:
+        """Uma thread por processo dos sensores (antes era criada uma a cada leitura)."""
+        try:
+            for line in iter(proc.stdout.readline, ""):
+                lines.put(line)
+        except (OSError, ValueError):
+            pass
+        lines.put("")  # o processo terminou
+
     def _reply(self, timeout: float) -> dict:
-        proc = self._proc
-        box: list = []
-
-        def read() -> None:
-            try:
-                box.append(proc.stdout.readline())
-            except (OSError, ValueError):
-                box.append("")
-
-        t = threading.Thread(target=read, name="syntra-fans-leitura", daemon=True)
-        t.start()
-        t.join(timeout)
-        if t.is_alive():
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
             self._kill()
-            raise TimeoutError(f"o processo dos sensores não respondeu em {timeout:.0f} s")
-        line = box[0] if box else ""
+            raise TimeoutError(f"o processo dos sensores não respondeu em {timeout:.0f} s") from None
         if not line:
             self._kill()
             raise RuntimeError("o processo dos sensores terminou")
@@ -476,6 +479,7 @@ class FanService:
         self.recover_backoff = 5.0  # espera antes de recomeçar depois de várias leituras falhas (dobra até 5 min)
         self._backoff = self.recover_backoff
         self._resumed = threading.Event()
+        self._rescan = threading.Event()
         self._last_good: dict[str, Temp] = {}   # fonte de curva -> última leitura válida
         self._missing: dict[str, int] = {}
         self._failsafe_cause: frozenset = frozenset()
@@ -501,6 +505,13 @@ class FanService:
     def on_resume(self) -> None:
         """PC voltou da suspensão: a placa pode ter esquecido os valores (quem limpa é a thread das fans)."""
         self._resumed.set()
+
+    def rescan(self) -> None:
+        """Procura o hardware de novo: a leitura recomeça do zero (até lá, ``snapshot`` diz que ainda não leu)."""
+        self._rescan.set()
+        with self._lock:
+            self._snap = Snapshot(admin=self._snap.admin)
+        self.start()  # se nem tinha começado (a biblioteca falhou ao abrir), tenta de novo
 
     def _targets(self, cfg: dict, fans: list[FanChannel], temps: list[Temp], dt: float):
         """``compute_targets`` tolerando até 2 leituras seguidas sem o sensor (temperatura alta age na hora)."""
@@ -577,6 +588,7 @@ class FanService:
             with self._lock:
                 self._snap = Snapshot(available=False, error=str(exc), admin=admin)
             return
+        self._rescan.clear()
         remote = isinstance(backend, RemoteLhmBackend)
         self._backoff = self.recover_backoff
         while True:
@@ -588,16 +600,27 @@ class FanService:
                     self._snap = Snapshot(False, f"falha na leitura: {exc}", admin)
             finally:
                 self._release_fans(backend)
+            asked = False  # a pessoa pediu para procurar de novo: o erro precisa aparecer na tela
             backend = None
             while backend is None:  # recomeça com espera crescente: as curvas não podem ficar paradas para sempre
-                if self._stop.wait(self._backoff):
+                end = time.monotonic() + self._backoff
+                while not self._rescan.is_set() and time.monotonic() < end:
+                    if self._stop.wait(min(0.25, max(0.0, end - time.monotonic()))):
+                        return
+                if self._stop.is_set():
                     return
+                if self._rescan.is_set():  # não espera o resto (a pausa chega a 5 minutos)
+                    self._rescan.clear()
+                    asked, self._backoff = True, self.recover_backoff
                 self._backoff = min(self._backoff * 2, 300.0)
                 try:
                     # o que rodava em processo separado não volta para dentro da interface
                     backend = RemoteLhmBackend() if remote else self._make_backend()
                 except Exception as exc:
                     log.warning("fans: não recomeçou: %s", exc)
+                    if asked:
+                        with self._lock:
+                            self._snap = Snapshot(False, str(exc), admin)  # não fica em "procurando" para sempre
 
     def _release_fans(self, backend) -> None:
         for cid in list(self._touched):  # nunca deixa uma fan presa num valor
@@ -645,6 +668,8 @@ class FanService:
                     raise
                 self._stop.wait(self.interval)
                 continue
+            if self._rescan.is_set():
+                return
             prev_fans = fans
             if first:
                 first = False

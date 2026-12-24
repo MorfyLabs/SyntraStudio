@@ -266,7 +266,7 @@ class CanvasPage(QWidget):
         self.win = win
         use = button("Usar em todos os dispositivos", "primary")
         use.clicked.connect(self._use_all)
-        page, lay = page_base(label("Canvas", "h1"), "Uma imagem passa por trás do seu setup e cada LED pega a cor do ponto "
+        page, lay = page_base(label("Canvas", "devTitle"), "Uma imagem passa por trás do seu setup e cada LED pega a cor do ponto "
                                                        "onde está. Posicione os dispositivos e escolha o que passa no canvas.", [use])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)

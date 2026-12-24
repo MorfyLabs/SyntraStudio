@@ -53,7 +53,7 @@ _LIBS = None
 def _libs():
     global _LIBS
     if _LIBS is None:
-        hid, setup, k32 = hidwin._libs()
+        hid, setup, k32 = hidwin.load_libs()
         k32.CreateEventW.restype = ctypes.c_void_p
         k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
         k32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,

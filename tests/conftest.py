@@ -1,4 +1,5 @@
 """Ajustes comuns aos testes."""
+import gc
 import sys
 
 import pytest
@@ -33,8 +34,10 @@ def _discard_windows():
     Fechar não basta: cada janela nova reaplica o estilo em todas as que ainda existem, e a suíte
     inteira passava de 4 horas.
     """
+    gc.disable()  # como no app (``gui.gc_guard``): coleta em outra thread destrói componentes do Qt e derruba tudo
     yield
     if "PySide6.QtWidgets" not in sys.modules:
+        gc.collect(1)
         return
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
@@ -42,14 +45,13 @@ def _discard_windows():
     app = QApplication.instance()
     if app is None:
         return
+    had_window = False
     for widget in app.topLevelWidgets():
         if type(widget).__name__ == "MainWindow":
+            had_window = True
             widget.deleteLater()
-    for child in app.children():
-        if type(child).__name__ == "SmoothButtons":  # filtro de eventos que cada janela instala
-            app.removeEventFilter(child)
-            child.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    gc.collect(2 if had_window else 1)
 
 
 @pytest.fixture(autouse=True)
@@ -68,3 +70,20 @@ def _no_real_pointer_settings(monkeypatch):
             return True
 
     monkeypatch.setattr(winmouse, "_User32", Harmless)
+
+
+def pytest_unconfigure():
+    """Desmonta o Qt em ordem. Deixado para o fim do Python, às vezes derrubava o processo depois de tudo passar."""
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in app.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    app.processEvents()
+    gc.collect()
+    app.shutdown()

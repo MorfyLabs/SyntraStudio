@@ -274,7 +274,8 @@ def encode_live_frame(jpeg: bytes, firmware: str | float) -> bytes:
 def enumerate_serial_ports() -> list[SerialCandidate]:
     if sys.platform != "win32":
         return []
-    from serial.tools import list_ports
+    from . import hotplug
+
     return [
         SerialCandidate(
             device=str(port.device),
@@ -283,7 +284,7 @@ def enumerate_serial_ports() -> list[SerialCandidate]:
             pid=port.pid,
             hwid=str(port.hwid or ""),
         )
-        for port in list_ports.comports()
+        for port in hotplug.serial_ports()
     ]
 
 
@@ -732,7 +733,7 @@ class Round5Service:
                     self._wake.clear()
                     self._detect()
                     next_scan = time.monotonic() + self._scan_interval
-                self._wake.wait(0.15)
+                self._wake.wait(max(0.15, min(1.0, next_scan - time.monotonic())))
                 continue
 
             try:

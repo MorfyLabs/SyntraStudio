@@ -825,18 +825,12 @@ class SyncBox(QFrame, ThemedWidget):
         super().__init__()
         self.setFixedHeight(54)
         row = QHBoxLayout(self)
-        row.setContentsMargins(20, 0, 14, 0)
-        row.setSpacing(12)
-        self.icon = label()
-        row.addWidget(self.icon)
+        row.setContentsMargins(16, 0, 12, 0)
+        row.setSpacing(8)
         text = label("Sincronizar com o jogo")
         text.setStyleSheet("font-weight: 700;")
         row.addWidget(text, 1)
         row.addWidget(switch)
-
-    def set_theme(self, p) -> None:
-        super().set_theme(p)
-        self.icon.setPixmap(icon_pixmap("play", "#B872FF" if p.dark else p.amber, 18, 2.2))
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         g = QPainter(self)
@@ -878,17 +872,13 @@ class GameHero(QWidget):
         row.addWidget(self.cover, 0, Qt.AlignVCenter)
 
         col = QVBoxLayout()
-        col.setContentsMargins(16, 14, 8, 10)
-        col.setSpacing(12)
-        head = QHBoxLayout()
-        head.setSpacing(16)
+        col.setContentsMargins(16, 8, 8, 6)
+        col.setSpacing(9)
         self.title = label("")
         self.title.setStyleSheet("font-size: 26px; font-weight: 700;")
-        head.addWidget(self.title)
         self.pill = StatePill()
-        head.addWidget(self.pill, 0, Qt.AlignVCenter)
-        head.addStretch()
-        col.addLayout(head)
+        col.addWidget(self.pill, 0, Qt.AlignLeft)  # acima do nome: do lado, cortava "Counter-Strike 2"
+        col.addWidget(self.title)
         self.note = label("", "lead", wrap=True)
         self.note.setMaximumWidth(470)
         col.addWidget(self.note)
@@ -940,7 +930,7 @@ class GameHero(QWidget):
             b.setFixedWidth(badge)
             b.setVisible(width >= 800)
         self.side.setFixedWidth(side)
-        self.title_room = max(140, min(460, width - cover - side - 260))
+        self.title_room = max(140, min(560, width - cover - side - 70))
         if self.info is not None:
             self.show_game(self.info)
 
@@ -1048,22 +1038,15 @@ class GamesPage(QWidget):
         text.setStyleSheet("font-size: 15px; font-weight: 600;")
         bl.addWidget(text)
         bl.addWidget(self.master)
-        title = label("RGB on Game", "h1")
-        title.setStyleSheet("font-size: 38px;")
-        page, lay = page_base(title, "", [box], icon="pad")
+        page, lay = page_base(label("RGB ON GAME", "h1"), "As luzes reagem ao jogo aberto.", [box])
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
 
         self.tabs = SegmentedTabs([("mine", "Meus Jogos", "grid"), ("all", "Compatíveis", "star"),
-                                   ("config", "Configurações", "gear")], self.filter, 54)
-        self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.tabs.setMaximumWidth(740)
+                                   ("config", "Configurações", "gear")], self.filter)
         self.tabs.changed.connect(self._filter)
-        trow = QHBoxLayout()
-        trow.addWidget(self.tabs, 100)
-        trow.addStretch(1)
-        lay.addLayout(trow)
+        lay.addWidget(self.tabs, 0, Qt.AlignLeft)
 
         self.hero = GameHero(self)
         lay.addWidget(self.hero)

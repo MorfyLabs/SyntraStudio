@@ -9,10 +9,11 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLineEdit, QSpinBox, QVBoxLayout, QWidget
 
 from .. import keyboard_model as km
-from .pages import section
+from .pages import EmptyArt, empty_state, section
+from .smooth_buttons import SoftButton
 from .widgets import ToggleSwitch, button, label
 
 _NAMED = {Qt.Key_Space: 0x20, Qt.Key_Tab: 0x09, Qt.Key_Return: 0x0D, Qt.Key_Enter: 0x0D, Qt.Key_Backspace: 0x08,
@@ -41,7 +42,7 @@ def qt_vk(ev) -> int:
     return _NAMED.get(k, 0)
 
 
-class ComboButton(QPushButton):
+class ComboButton(SoftButton):
     """Clique e aperte a combinação (Ctrl/Shift/Alt/Win + tecla). Esc cancela."""
 
     def __init__(self, text: str, on_done, service=None) -> None:
@@ -252,9 +253,13 @@ class MacrosBox(_Box):
         self.list = QVBoxLayout()
         self.list.setSpacing(4)
         self.body.addLayout(self.list)
-        self.empty = label("Nenhum macro ainda.", "small")
-        self.body.addWidget(self.empty)
-        self.add = button("Adicionar macro", "primary")
+        first = button("Nova macro", "primary")
+        first.clicked.connect(self._add)
+        self.empty = empty_state(EmptyArt("keyboard"), "Crie sua primeira macro",
+                                 "Escolha uma combinação de teclas e o que ela faz: escrever um texto, apertar teclas ou "
+                                 "abrir um programa.", [first], height=340)
+        self.layout().addWidget(self.empty)
+        self.add = button("Nova macro", "primary")
         self.add.clicked.connect(self._add)
         self.body.addWidget(self.add, 0, Qt.AlignLeft)
         self.note = label("Use Ctrl, Shift, Alt ou Win junto da tecla (ex.: Ctrl+Shift+K). Sozinhas só valem as teclas F1–F24, "
@@ -273,6 +278,7 @@ class MacrosBox(_Box):
 
     def _update_empty(self) -> None:
         self.empty.setVisible(not self.rows)
+        self.frame.setVisible(bool(self.rows))
         self.add.setEnabled(len(self.rows) < km.MACRO_LIMIT)
 
     def _add(self) -> None:
