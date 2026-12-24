@@ -24,14 +24,14 @@ BUTTON_COUNT = 8
 DPI_STAGE_COUNT = 5
 # funções de botão do software oficial que o rascunho consegue representar sem captura de teclas
 BUTTON_ACTIONS = (
-    ("left", "Botão esquerdo"), ("right", "Botão direito"), ("middle", "Botão do meio"), ("back", "Voltar"),
+    ("keep", "Manter como está no mouse"), ("off", "Desativado"), ("left", "Botão esquerdo"), ("right", "Botão direito"), ("middle", "Botão do meio"), ("back", "Voltar"),
     ("forward", "Avançar"), ("double_click", "Duplo clique"), ("triple_click", "Três cliques"), ("fire", "Tecla de fogo"),
     ("dpi_up", "DPI +"), ("dpi_down", "DPI −"), ("dpi_cycle", "Alternar DPI"), ("dpi_lock", "Travar DPI"),
     ("rgb_toggle", "Ligar/apagar a luz"), ("polling_switch", "Trocar taxa de polling"), ("profile_switch", "Trocar perfil"),
     ("macro", "Macro"),
 )
-# atribuição de partida: só o botão 1 (esquerdo) aparece na tela oficial; os outros são suposições de posição
-DEFAULT_BUTTONS = ("left", "right", "middle", "back", "forward", "dpi_cycle", "dpi_up", "dpi_down")
+# atribuição de partida (ordem dos 8 botões do software oficial, ver ``mouse_mem.BUTTON_SLOTS``); a leitura do mouse manda
+DEFAULT_BUTTONS = ("left", "right", "middle", "forward", "back", "keep", "dpi_up", "dpi_down")
 DEFAULT_DPI = ((1000, "#ff1744"), (2000, "#1e5bff"), (4000, "#00e63c"), (8000, "#ffe600"), (16000, "#ff8a00"))
 REPEAT_MODES = (("once", "Uma vez"), ("until_release", "Até soltar a tecla"), ("until_press", "Até apertar outra tecla"),
                 ("times", "Número de vezes"))

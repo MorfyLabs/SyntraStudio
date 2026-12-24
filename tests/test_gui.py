@@ -1506,7 +1506,7 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
     panel.write_btn.click()
     wait()
     assert {a for a, _ in fake.writes} == {0x10} and panel.state_pill.property("tone") == "ok"
-    assert "sincronizados" in panel.state_pill.text() and panel.restore_btn.isEnabled()
+    assert "Tudo igual" in panel.state_pill.text() and panel.restore_btn.isEnabled()
     panel.restore_btn.click()
     wait()
     assert panel.dpi_rows[1]["sl"].value() == 2000 and not panel.restore_btn.isEnabled()

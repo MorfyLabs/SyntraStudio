@@ -23,7 +23,9 @@ from .pages import section
 from .battery import BatteryGauge
 from .widgets import ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
 
-NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> leva DPI, luz, luz do DPI e polling. Botões, macros e logo ficam guardados aqui como rascunho.")
+BUTTON_NAMES = ("Esquerdo", "Direito", "Roda (clique)", "Lateral 1", "Lateral 2", "Lateral 3", "DPI +", "DPI −")
+NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> leva DPI, luz, luz do DPI, polling e botões. "
+        "Macros e logo ficam guardados aqui como rascunho.")
 
 
 log = logging.getLogger(__name__)
@@ -306,7 +308,7 @@ class MousePanel(QWidget):
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
         bl.addWidget(self.profile_chips)
-        bl.addWidget(label("Aperte Ler do mouse antes de gravar. Vão: DPI, luz e polling. Botões e macros ficam como rascunho.", "small", wrap=True))
+        bl.addWidget(label("Aperte Ler do mouse antes de gravar. Vão: DPI, luz, polling e botões. Macros ficam como rascunho.", "small", wrap=True))
         self.read_note = label("", "small", wrap=True)
         self.read_note.setVisible(False)
         bl.addWidget(self.read_note)
@@ -565,14 +567,14 @@ class MousePanel(QWidget):
 
     # -- botões ------------------------------------------------------------------------------------------------
     def _build_buttons(self) -> QWidget:
-        box, bl = section("Botões", "Função de cada botão (1 a 8, na ordem do software do fabricante).", icon="mouse")
+        box, bl = section("Botões", "Função de cada botão. Leia o mouse para ver o que cada um faz hoje.", icon="mouse")
         self.button_rows: list[dict] = []
         for i in range(mm.BUTTON_COUNT):
             line = QHBoxLayout()
-            line.addWidget(label(f"Botão {i + 1}", "field"))
+            line.addWidget(label(BUTTON_NAMES[i], "field"))
             act = QComboBox()
             for k, t in mm.BUTTON_ACTIONS:
-                act.addItem(t, k)
+                act.addItem(t if k == "keep" or k in mouse_mem.BUTTON_CODES else f"{t} (ainda não grava)", k)
             mac = QComboBox()
             mac.setVisible(False)
             act.currentIndexChanged.connect(lambda _=0, i=i: self._button(i))
@@ -580,10 +582,12 @@ class MousePanel(QWidget):
             line.addWidget(act, 1)
             line.addWidget(mac, 1)
             bl.addLayout(line)
-            self.button_rows.append({"act": act, "mac": mac})
-        bl.addWidget(label("Combinação de teclas e multimídia chegam junto com o envio ao mouse. "
-                           "A atribuição inicial dos botões 2 a 8 é uma suposição pela posição, não foi lida do mouse.",
-                           "small", wrap=True))
+            now = label("", "small")
+            now.setVisible(False)
+            bl.addWidget(now)
+            self.button_rows.append({"act": act, "mac": mac, "now": now})
+        bl.addWidget(label("Vai para o mouse pelo botão Gravar no mouse. Combinação de teclas, multimídia e macro ainda "
+                           "não são criados pelo Syntra: o botão que já tem um deles fica como está.", "small", wrap=True))
         return box
 
     def _button(self, i: int) -> None:
@@ -822,6 +826,7 @@ class MousePanel(QWidget):
             self._backup_img = img
             msg.append(self._save_backup(img))
         self._adopt_dpi(img)
+        self._show_combos(img, dump.blocks)
         return " ".join(msg)
 
     def _adopt_dpi(self, img: bytes) -> None:
@@ -835,6 +840,7 @@ class MousePanel(QWidget):
             self.prof.dpi_active = active
         self._read_active = active
         found = mouse_mem.read_settings(img)
+        self._adopt_buttons(img)
         self.prof.polling = found.get("polling", self.prof.polling)
         self.prof.dpi_effect = found.get("dpi_effect", self.prof.dpi_effect)
         for key in ("effect", "color", "speed", "brightness"):
@@ -844,6 +850,21 @@ class MousePanel(QWidget):
             self.prof.dpi_active = self.prof.enabled_dpi()[0]
         self.flush()
         self._load()
+
+    def _adopt_buttons(self, img: bytes) -> None:
+        for i, b in enumerate(self.prof.buttons):
+            found = mouse_mem.button_at(img, i)
+            b.action, b.macro = ("keep" if found == "combo" else found), -1
+
+    def _show_combos(self, img: bytes, blocks: dict) -> None:
+        for i, row in enumerate(getattr(self, "button_rows", [])):
+            text = ""
+            if mouse_mem.button_at(img, i) == "combo":
+                base = mouse_mem.combo_address(mouse_mem.BUTTON_SLOTS[i])
+                payload = b"".join(blocks.get(base + o) or b"" for o in (0, 10, 20))
+                text = "No mouse: " + (mouse_mem.combo_text(payload) or "combinação de teclas ou multimídia")
+            row["now"].setText(text)
+            row["now"].setVisible(bool(text))
 
     def _after_write(self, res) -> None:
         if res is None:
@@ -862,11 +883,11 @@ class MousePanel(QWidget):
         elif self._base_img is not None:
             ops, problem = self._plan(self._base_img, *self._wanted())
             if problem:
-                tone, text = "warn", f"Não dá para gravar o DPI: {problem}"
+                tone, text = "warn", f"Não dá para gravar: {problem}"
             elif ops:
-                tone, text, can = "info", f"{len(ops)} alteração(ões) de DPI para gravar", True
+                tone, text, can = "info", f"{len(ops)} alteração(ões) para gravar", True
             else:
-                tone, text = "ok", "Valores e cores do DPI sincronizados com o mouse"
+                tone, text = "ok", "Tudo igual ao que está no mouse"
         if self._fail:
             tone, text = "error", "Falha: " + self._fail
         self.state_pill.setText(text)
@@ -899,14 +920,19 @@ class MousePanel(QWidget):
             if active == self._read_active and current is not None and current < count:
                 active = None
         return (self._dpi_stages(), active, (light.effect, light.color, light.brightness, light.speed),
-                p.dpi_effect, p.polling)
+                p.dpi_effect, p.polling, [b.action for b in p.buttons])
 
     @staticmethod
-    def _plan(img: bytes, stages, active, light, dpi_effect, polling):
+    def _plan(img: bytes, stages, active, light, dpi_effect, polling, buttons):
         ops, problem = mouse_mem.plan_dpi(img, stages, active)
         if problem:
             return ops, problem
-        return ops + mouse_mem.plan_settings(img, light, dpi_effect, polling), None
+        keys, problem = mouse_mem.plan_buttons(img, buttons)
+        if problem:
+            return [], problem
+        names = [mouse_mem.Op(o.addr, o.data, f"botão {BUTTON_NAMES[mouse_mem.BUTTON_SLOTS.index((o.addr - 0x60) // 4)]}")
+                 for o in keys]
+        return ops + mouse_mem.plan_settings(img, light, dpi_effect, polling) + names, None
 
     def write_request(self):
         if self._base_img is None or self._diag_busy or self._base_profile != self.draft.active:
@@ -946,7 +972,7 @@ class MousePanel(QWidget):
         ops = mouse_mem.plan_restore(base, backup)
         if not ops:
             return None
-        ask = ("Devolver ao mouse o DPI que ele tinha na primeira leitura desta sessão?\n\n"
+        ask = ("Devolver ao mouse o que ele tinha na primeira leitura desta sessão?\n\n"
                + "\n".join("• " + o.label for o in ops))
 
         def work() -> str:

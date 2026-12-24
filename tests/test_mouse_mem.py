@@ -74,3 +74,50 @@ def test_blank_tail_of_the_memory_does_not_lock_the_writing():
     broken = bytearray(img)
     broken[0x0C + 3] ^= 1
     assert not all(b.ok for b in mem.decode(bytes(broken)))
+
+
+def _real():
+    return bytes.fromhex("".join(BLANK_TAIL.split()))
+
+
+def _actions(img):
+    return ["keep" if (k := mem.button_at(img, i)) == "combo" else k for i in range(8)]
+
+
+def test_buttons_of_the_real_mouse_are_read_and_change_nothing():
+    img = _real()
+    assert [mem.button_at(img, i) for i in range(8)] == ["left", "right", "middle", "forward", "back", "combo",
+                                                         "dpi_up", "dpi_down"]
+    assert mem.plan_buttons(img, _actions(img)) == ([], None)
+
+
+def test_one_button_change_writes_one_block_and_restores_byte_by_byte():
+    img = _real()
+    wanted = _actions(img)
+    wanted[5] = "middle"                         # o 3º lateral, que guardava uma combinação
+    ops, problem = mem.plan_buttons(img, wanted)
+    assert problem is None and [(o.addr, o.data) for o in ops] == [(0x6C, bytes([1, 4, 0, 0x50]))]
+    assert all(mem.allowed(o.addr, o.data) for o in ops)
+    after = bytearray(img)
+    after[0x6C:0x70] = ops[0].data
+    assert not mem.same_blocks(img, bytes(after))
+    for op in mem.plan_restore(bytes(after), img):
+        after[op.addr:op.addr + len(op.data)] = op.data
+    assert bytes(after) == img
+
+
+def test_left_click_cannot_disappear_and_unknown_records_are_never_written():
+    img = _real()
+    wanted = _actions(img)
+    wanted[0] = "right"
+    assert mem.plan_buttons(img, wanted)[0] == [] and mem.plan_buttons(img, wanted)[1]
+    assert not mem.allowed(0x6C, bytes([6, 1, 1, (0x55 - 8) & 0xFF]))          # macro
+    assert not mem.allowed(0x74, bytes([1, 1, 0, 0x53]))                       # vaga sem botão físico
+    assert not mem.allowed(0x160, bytes([1, 1, 0, 0x53]))                      # conteúdo das combinações
+
+
+def test_key_combo_is_described():
+    payload = bytes.fromhex("048001008106004001004106 00c1".replace(" ", ""))
+    assert mem.combo_text(payload) == "Ctrl+C"
+    assert mem.combo_text(bytes.fromhex("0282e20042e200cb")) == "multimídia: mudo"
+    assert mem.combo_text(b"\xff" * 20) == ""

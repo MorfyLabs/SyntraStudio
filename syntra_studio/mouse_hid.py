@@ -306,12 +306,27 @@ def read_memory(open_transport: Callable[[Collection, Collection], Transport] = 
         return None, str(e)
     try:
         d = dump(t, progress=progress)
+        _dump_combos(t, d, progress)
         raw: list = []
         d.battery = query_battery(t, raw_out=raw)
         d.battery_raw = raw[0] if raw else None
         return d, "ok"
     finally:
         t.close()
+
+
+def _dump_combos(t: Transport, d: Dump, progress=None) -> None:
+    """Botão com combinação de teclas/multimídia: lê (só leitura) o que ele envia."""
+    img = mouse_mem.image_from_blocks(d.blocks)
+    if img is None:
+        return
+    for slot in mouse_mem.BUTTON_SLOTS:
+        if img[mouse_mem.BUTTON_ADDR + 4 * slot] != 5:
+            continue
+        base = mouse_mem.combo_address(slot)
+        extra = dump(t, ranges=tuple((base + i, mp.READ_CHUNK) for i in (0, 10, 20)), progress=progress)
+        d.blocks.update(extra.blocks)
+        d.raw.update(extra.raw)
 
 
 # --- gravação ---------------------------------------------------------------------------------------------------

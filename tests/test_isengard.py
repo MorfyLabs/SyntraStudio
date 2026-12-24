@@ -1,5 +1,6 @@
 import pytest
 
+from syntra_studio import isengard
 from syntra_studio.config import Config
 from syntra_studio.fans import RpmSensor, Snapshot, Temp
 from syntra_studio.isengard import (
@@ -339,3 +340,25 @@ def test_screen_commands_send_the_expected_bytes():
     service.request("usb")
     service.run_command("COM3")
     assert restarts == [1] and not service._transport.is_open
+
+
+def test_short_sensor_gap_keeps_the_screen_fed():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    full = {"temperature": 50.0, "pump_rpm": 2000.0, "fan_rpm": 900.0}
+    assert service.hold_values(full, now=10) == full
+    gap = dict(full, pump_rpm=None)
+    assert service.hold_values(gap, now=40) == full
+    assert service.hold_values(gap, now=10 + 40 + isengard.HOLD_SECONDS)["pump_rpm"] is None
+
+
+def test_screen_that_stops_answering_is_reopened():
+    service = IsengardService(FakeFanService(), Config(), port_provider=lambda: [])
+    closed = []
+    service._transport.close = lambda: closed.append(True)
+    for _ in range(20):
+        service.note_ack(False)          # nunca respondeu: não há o que recuperar
+    assert not closed
+    service.note_ack(True)
+    for _ in range(isengard.MAX_MISSED_ACKS):
+        service.note_ack(False)
+    assert closed == [True]

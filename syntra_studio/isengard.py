@@ -41,6 +41,8 @@ CMD_SCREEN_ON = CMD_KEEPALIVE
 CMD_SCREEN_OFF = bytes((0x02, 0x00, 0x01))
 SCREEN_ACTIONS = ("on", "off", "pulse", "usb")
 
+HOLD_SECONDS = 120.0      # leitura que some por um instante: repete o último valor por até este tempo
+MAX_MISSED_ACKS = 5       # a tela respondia e parou: reabre a porta e manda ligar de novo
 DEFAULT_DISPLAY_REFRESH_INTERVAL = 1.0
 MIN_DISPLAY_REFRESH_INTERVAL = 0.5
 MAX_DISPLAY_REFRESH_INTERVAL = 10.0
@@ -303,6 +305,8 @@ class IsengardService:
         self._transport = IsengardSerialTransport(serial_factory=serial_factory)
         self._stop = threading.Event()
         self._command = ""
+        self._held: dict[str, tuple[float, float]] = {}
+        self._acked, self._missed = False, 0
         self._usb_restart = usb_restart or restart_usb_adapter
         self._thread: threading.Thread | None = None
         self._tx_thread: threading.Thread | None = None
@@ -384,6 +388,33 @@ class IsengardService:
                 self._transport.exchange(CMD_SCREEN_ON)
         with self._display_schedule_lock:
             self._last_display_update = None
+
+    def hold_values(self, values: dict, now: float | None = None) -> dict:
+        """Uma leitura que falha por um instante não pode deixar a tela sem dados: repete o último valor recente."""
+        current = time.monotonic() if now is None else float(now)
+        out = {}
+        for key, value in values.items():
+            if value is not None:
+                self._held[key] = (value, current)
+            elif key in self._held and current - self._held[key][1] <= HOLD_SECONDS:
+                value = self._held[key][0]
+            out[key] = value
+        return out
+
+    def note_ack(self, ack: bool) -> None:
+        """Se a tela respondia e parou de responder, fecha a porta; o ciclo reabre e manda ligar."""
+        if ack:
+            if self._missed:
+                log.info("Isengard: a tela voltou a responder")
+            self._acked, self._missed = True, 0
+            return
+        if not self._acked:
+            return
+        self._missed += 1
+        if self._missed >= MAX_MISSED_ACKS:
+            log.warning("Isengard: %s envios sem resposta; reabrindo a porta", self._missed)
+            self._acked, self._missed = False, 0
+            self._transport.close()
 
     def display_refresh_interval(self) -> float:
         settings = getattr(self.config, "isengard", {}) or {}
@@ -515,7 +546,7 @@ class IsengardService:
                     self._transport.open(status.port)
                     self._transport.exchange(CMD_SCREEN_ON)
                     last_keepalive = time.monotonic()
-                values = selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {})
+                values = self.hold_values(selected_values(self.snapshot(), getattr(self.config, "isengard", {}) or {}))
                 all_values_ready = all(values[key] is not None for key in ("temperature", "pump_rpm", "fan_rpm"))
                 if all_values_ready and self.display_update_due():
                     ack = self.write_display_update(values)
@@ -524,6 +555,7 @@ class IsengardService:
                         f"Dados enviados para {status.port} · " +
                         ("ACK recebido." if ack else "sem ACK (bytes enviados).")
                     )
+                    self.note_ack(ack)
                 elif not all_values_ready:
                     retry_delay = 0.0
                     self._set_transmission_state(

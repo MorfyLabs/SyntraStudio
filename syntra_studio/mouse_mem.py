@@ -154,12 +154,88 @@ def _entry(b0: int, b1: int, b2: int) -> bytes:
     return body + bytes([checksum(body)])
 
 
+# Botões: 0x60 + 4·vaga. A ordem das linhas segue os 8 botões do software oficial (Cfg.ini K1..K8) e bate com a leitura real
+# do mouse; os tipos são os do projeto OpenMouse (Redragon CompX). Combinação de teclas/multimídia (tipo 5) só é devolvida
+# pelo Restaurar: o conteúdo dela fica em 0x100 + 0x20·vaga, que o Syntra nunca escreve.
+BUTTON_ADDR = 0x60
+BUTTON_SLOTS = (0, 1, 2, 8, 4, 3, 10, 11)     # esquerdo, direito, roda, lateral 1, lateral 2, lateral 3, DPI +, DPI −
+BUTTON_CODES = {
+    "left": (1, 0x01, 0), "right": (1, 0x02, 0), "middle": (1, 0x04, 0), "back": (1, 0x08, 0), "forward": (1, 0x10, 0),
+    "dpi_cycle": (2, 1, 0), "dpi_up": (2, 2, 0), "dpi_down": (2, 3, 0), "triple_click": (4, 0x32, 3),
+    "polling_switch": (7, 0, 0), "rgb_toggle": (8, 0, 0), "profile_switch": (9, 0, 0), "off": (0, 0, 0),
+}
+_RESTORABLE = set(BUTTON_CODES.values()) | {(5, 0, 0)}
+_MODIFIERS = ((0x01, "Ctrl"), (0x02, "Shift"), (0x04, "Alt"), (0x08, "Win"))
+_MEDIA = {0xCD: "tocar/pausar", 0xB5: "próxima faixa", 0xB6: "faixa anterior", 0xB7: "parar", 0xE2: "mudo",
+          0xE9: "volume +", 0xEA: "volume −", 0x183: "player de mídia", 0x18A: "e-mail", 0x192: "calculadora",
+          0x194: "explorador de arquivos", 0x223: "página inicial", 0x224: "voltar no navegador"}
+_KEYS = {**{4 + i: c for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")},
+         **{30 + i: c for i, c in enumerate("1234567890")}, **{58 + i: f"F{i + 1}" for i in range(12)},
+         40: "Enter", 41: "Esc", 42: "Backspace", 43: "Tab", 44: "Espaço", 74: "Home", 75: "PgUp", 76: "Delete",
+         77: "End", 78: "PgDn", 79: "→", 80: "←", 81: "↓", 82: "↑"}
+
+
+def combo_address(slot: int) -> int:
+    return 0x100 + 0x20 * slot
+
+
+def combo_text(payload: bytes) -> str:
+    """"Ctrl+C", "multimídia: mudo" ou "" quando o conteúdo não está no formato conhecido."""
+    if not payload or not 1 <= payload[0] <= 9 or len(payload) < 2 + 3 * payload[0]:
+        return ""
+    end = 1 + 3 * payload[0]
+    if payload[end] != checksum(payload[:end]):
+        return ""
+    names: list[str] = []
+    for i in range(1, end, 3):
+        kind, code, high = payload[i: i + 3]
+        if kind == 0x80:
+            names += [name for bit, name in _MODIFIERS if code & bit]
+        elif kind == 0x81:
+            names.append(_KEYS.get(code, f"tecla {code:02x}"))
+        elif kind == 0x82:
+            names.append("multimídia: " + _MEDIA.get(code | high << 8, f"{code | high << 8:04x}"))
+    return "+".join(names)
+
+
+def button_at(img: bytes, row: int) -> str:
+    """O que a linha ``row`` faz no mouse: uma chave de ``BUTTON_CODES``, "combo" ou "keep" (formato desconhecido)."""
+    a = BUTTON_ADDR + 4 * BUTTON_SLOTS[row]
+    entry = img[a:a + 4]
+    if entry[3] != checksum(entry[:3]):
+        return "keep"
+    if tuple(entry[:3]) == (5, 0, 0):
+        return "combo"
+    return next((k for k, v in BUTTON_CODES.items() if v == tuple(entry[:3])), "keep")
+
+
+def plan_buttons(img: bytes, actions: list[str]) -> tuple[list[Op], str | None]:
+    """Gravações que levam os botões aos ``actions``; ação sem código conhecido ("keep", macro...) não muda nada."""
+    after = bytearray(img)
+    ops: list[Op] = []
+    for row, action in enumerate(actions[:len(BUTTON_SLOTS)]):
+        code = BUTTON_CODES.get(action)
+        if code is None:
+            continue
+        a = BUTTON_ADDR + 4 * BUTTON_SLOTS[row]
+        entry = _entry(*code)
+        if img[a:a + 4] != entry:
+            after[a:a + 4] = entry
+            ops.append(Op(a, entry, f"botão {row + 1}"))
+    left = _entry(*BUTTON_CODES["left"])
+    if ops and not any(after[BUTTON_ADDR + 4 * s: BUTTON_ADDR + 4 * s + 4] == left for s in BUTTON_SLOTS):
+        return [], "um dos botões precisa continuar sendo o clique esquerdo"
+    return ops, None
+
+
 def allowed(addr: int, data: bytes) -> bool:
     """Lista branca: só estes blocos podem ser gravados, e sempre com o checksum certo."""
     if not data or data[-1] != checksum(data[:-1]):
         return False
     if len(data) == 4 and addr in range(DPI_ADDR, DPI_ADDR + 4 * STAGES, 4):
         return data[2] == 0 and data[0] == data[1] and byte_to_dpi(data[0]) is not None
+    if len(data) == 4 and addr in {BUTTON_ADDR + 4 * s for s in BUTTON_SLOTS}:
+        return tuple(data[:3]) in _RESTORABLE
     if len(data) == 4 and addr in range(COLOR_ADDR, COLOR_ADDR + 4 * STAGES, 4):
         return True
     if addr == LIGHT_ADDR:
@@ -314,6 +390,7 @@ def plan_dpi(img: bytes, stages: list[tuple[bool, int, str]], active: int | None
 def same_blocks(a: bytes, b: bytes) -> bool:
     """As duas imagens são iguais nos blocos que o Syntra pode gravar (contagem, DPI e cores)."""
     spans = [(POLL_ADDR, POLL_ADDR + 2), (LED_DPI_ADDR, LED_DPI_ADDR + 2), (LIGHT_ADDR, LIGHT_ADDR + 7),
+             (BUTTON_ADDR, BUTTON_ADDR + 4 * 12),
              (COUNT_ADDR, COUNT_ADDR + 2), (DPI_ADDR, DPI_ADDR + 4 * STAGES), (COLOR_ADDR, COLOR_ADDR + 4 * STAGES)]
     return all(a[x:y] == b[x:y] for x, y in spans)
 
@@ -323,6 +400,7 @@ def plan_restore(img: bytes, backup: bytes) -> list[Op]:
     ops = []
     pairs = (POLL_ADDR, LED_DPI_ADDR, COUNT_ADDR, ACTIVE_ADDR)
     addrs = [*pairs, LIGHT_ADDR] + [DPI_ADDR + 4 * i for i in range(STAGES)] + [COLOR_ADDR + 4 * i for i in range(STAGES)]
+    addrs += [BUTTON_ADDR + 4 * s for s in BUTTON_SLOTS]
     for a in addrs:
         n = 7 if a == LIGHT_ADDR else 2 if a in pairs else 4
         if img[a:a + n] != backup[a:a + n] and allowed(a, bytes(backup[a:a + n])):

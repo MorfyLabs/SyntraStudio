@@ -115,7 +115,7 @@ def test_plan_problem_sends_nothing_and_bad_checksum_memory_is_refused():
 
 def test_only_whitelisted_blocks_can_be_sent():
     m = WriteMouse()
-    for addr, data in ((0x60, bytes([1, 1, 0, 0x53])), (0xA0, mem._entry(3, 0, 0) + bytes(3)),
+    for addr, data in ((0x60, mem._entry(6, 1, 1)), (0xA0, mem._entry(3, 0, 0) + bytes(3)),
                        (0x0C, bytes([0x0B, 0x0B, 0, 0x00])), (0x0C, bytes([0x01, 0x01, 0, 0x52])), (0x02, bytes([9, 0x4C]))):
         assert not mem.allowed(addr, data)
         assert mh._write_one(m, mem.Op(addr, data, "x"), 20, 1).endswith("nada foi enviado") and not m.writes
@@ -147,7 +147,7 @@ def test_a_missing_ack_is_retried_and_a_late_ack_still_counts():
 def test_same_blocks_compares_only_what_syntra_can_write():
     a = real_memory()
     b = bytearray(a)
-    b[0x60] ^= 0xFF                      # botões o Syntra não grava: não importa
+    b[0x90] ^= 0xFF                      # área que o Syntra não grava: não importa
     assert mem.same_blocks(a, bytes(b))
     b[0x10] ^= 0x01
     assert not mem.same_blocks(a, bytes(b))
