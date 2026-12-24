@@ -102,7 +102,10 @@ def decode(img: bytes) -> list[Block]:
                 continue
             data = bytes(img[a:a + size])
             chk = img[a + size]
-            out.append(Block(a, data, chk, chk == checksum(data), note))
+            # do 0xA7 em diante o mouse pode ter espaço nunca gravado (tudo FF, visto numa leitura real): não é erro, e o
+            # Syntra não escreve ali
+            blank = a >= 0xA7 and chk == 0xFF and data == b"\xff" * size
+            out.append(Block(a, data, chk, blank or chk == checksum(data), note))
     return out
 
 

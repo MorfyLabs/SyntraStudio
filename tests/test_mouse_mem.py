@@ -57,3 +57,20 @@ def test_summary_reads_the_dpi_and_color_of_the_real_dump():
     assert lines[0] == "estágio 1: DPI 1000, cor #ff0000"
     assert lines[1] == "estágio 2: DPI 2000, cor #0000ff"
     assert lines[4] == "estágio 5: DPI 16000, cor #ff8000"
+
+
+# leitura real do mouse do usuário (24/12/2026): o fim da memória veio em branco (FF)
+BLANK_TAIL = """01 54 05 50 01 54 00 55 00 55 00 55 0b 0b 00 3f 1d 1d 00 1b 2f 2f 00 f7 5f 5f 00 97 bd bd 00 db
+bd bd 00 db bd bd 00 db bd bd 00 db ff 00 00 56 00 00 ff 56 00 ff 00 56 ff ff 00 57 ff 80 00 d6 ff 00 ff 57 ff 7d 7d 5c
+7d 7d ff 5c 01 54 ff 56 03 52 00 55 ff 00 ff 57 03 52 80 d5 03 52 00 55 01 01 00 53 01 02 00 52 01 04 00 50 05 00 00 50
+01 08 00 4c 09 00 00 4c 09 00 00 4c 00 00 00 55 01 10 00 44 00 00 00 55 02 02 00 51 02 03 00 50 00 00 00 55 00 00 00 55
+00 00 00 55 00 00 00 55 00 ff 00 ff 1e ff 3a 00 55 ff ff ff ff ff ff ff"""
+
+
+def test_blank_tail_of_the_memory_does_not_lock_the_writing():
+    img = bytes.fromhex("".join(BLANK_TAIL.split()))
+    assert len(img) == mem.IMAGE_SIZE
+    assert all(b.ok for b in mem.decode(img)) and mem.adopt_dpi(img) is not None
+    broken = bytearray(img)
+    broken[0x0C + 3] ^= 1
+    assert not all(b.ok for b in mem.decode(bytes(broken)))
