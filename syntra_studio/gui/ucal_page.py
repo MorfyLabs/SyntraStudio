@@ -56,6 +56,8 @@ class UcalCalibration:
         controls.addWidget(self.read_button)
         controls.addStretch()
         ml.addLayout(controls)
+        ml.addWidget(label("Bateria: o teclado mostra nele mesmo. Aperte Fn + Alt e veja as teclas de 1 a 0 (0 a 100%). "
+                           "O Syntra ainda não consegue ler esse número.", "muted", wrap=True))
         self._build_report()
         self.calibration_box, lay = section(
             "Calibrar teclas",
