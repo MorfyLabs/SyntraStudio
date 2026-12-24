@@ -166,7 +166,7 @@ class IsengardPage(QWidget):
         actions.setSpacing(10)
         self.wake = button("Acordar a tela", "primary", "Desliga, reabre a conexão e liga de novo")
         self.wake.clicked.connect(lambda: self._request("pulse"))
-        self.usb = button("Reiniciar o USB da tela", "quiet", "Para quando acordar não resolve: o Windows religa o aparelho")
+        self.usb = button("Reiniciar o USB da tela", "quiet", "O Windows desativa e reativa o adaptador. Não corta a energia: se a tela travou de vez, desligue o PC da tomada")
         self.usb.clicked.connect(lambda: self._request("usb"))
         actions.addWidget(self.wake)
         actions.addWidget(self.usb)

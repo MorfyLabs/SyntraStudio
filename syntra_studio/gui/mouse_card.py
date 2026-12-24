@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QSlider, QVBoxLayout, Q
 
 from .. import winmouse
 from .glass import alpha
+from .raw_mouse import MouseKeys
 from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 LIBRARY = Path(__file__).resolve().parent.parent / "assets" / "devices"
@@ -88,7 +89,7 @@ def m686() -> MouseSpec:
         {Qt.LeftButton: "Esquerdo", Qt.RightButton: "Direito", Qt.MiddleButton: "Roda",
          Qt.ForwardButton: "Lateral 1", Qt.BackButton: "Lateral 2"},
         QRectF(0.436, 0.105, 0.108, 0.160), None,
-        "Lateral 1 = Avançar e Lateral 2 = Voltar é presunção; a Lateral 3 não chega ao Windows como botão próprio.", underside=True)
+        "Lateral 1 = Avançar e Lateral 2 = Voltar é presunção; a Lateral 3 só acende se ela mandar uma tecla.", underside=True)
 
 
 def spec_for(device) -> MouseSpec | None:
@@ -436,6 +437,8 @@ class MouseCard(QWidget):
             note = ("Clique ou role a rodinha em qualquer lugar: o botão acende. Os de DPI dependem do aviso do mouse. "
                     "Em ECO só a luz da rodinha fica acesa.")
         v.addWidget(label(note, "small", wrap=True))
+        # o 3º lateral do M686 vem configurado como tecla/multimídia: chega pelo teclado do próprio mouse
+        self.keys = MouseKeys(lambda: self.shot.flash("Lateral 3")) if "Lateral 3" in spec.buttons else None
         self._poll = QTimer(self)     # só roda com o cartão na tela
         self._poll.setInterval(120)
         self._poll.timeout.connect(self._refresh_legend)
@@ -445,10 +448,14 @@ class MouseCard(QWidget):
         super().showEvent(ev)
         self._poll.start()
         QApplication.instance().installEventFilter(self)    # vale o clique em qualquer lugar da janela
+        if self.keys is not None:
+            self.keys.start()
 
     def hideEvent(self, ev) -> None:  # noqa: N802
         self._poll.stop()
         QApplication.instance().removeEventFilter(self)
+        if self.keys is not None:
+            self.keys.stop()
         super().hideEvent(ev)
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802

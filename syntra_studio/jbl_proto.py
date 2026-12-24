@@ -14,7 +14,17 @@ USAGE_PAGE = 0xFF13
 
 BATTERY, FIRMWARE, LIGHT_GET, LIGHT_SET, ANIMATION, KEYFRAME = 0x49, 0x51, 0x4A, 0x4B, 0x4C, 0x4D
 SIDETONE_GET, SIDETONE_SET, CONNECTED, AUTO_OFF = 0x5C, 0x5D, 0x68, 0x75
-BALANCE = 0x62     # rodinha jogo/voz (só leitura): 0 a 100 é a parte da voz; o jogo é o que falta para 100
+BALANCE = 0x62     # rodinha jogo/voz (só leitura): 0 a 16, meio em 8 (o programa da JBL usa máximo 16)
+BALANCE_MAX = 16
+
+
+def mix(raw: int) -> tuple[int, int]:
+    """(voz %, jogo %) para a posição da rodinha: no meio os dois ficam em 100; virando, um lado abaixa.
+
+    Qual lado é a voz ainda não foi conferido no fone."""
+    half = BALANCE_MAX / 2
+    raw = min(BALANCE_MAX, max(0, raw))
+    return round(min(1.0, raw / half) * 100), round(min(1.0, (BALANCE_MAX - raw) / half) * 100)
 # o que o Syntra pode escrever. Reset de fábrica (0x60), reinício e firmware ficam de fora
 WRITE_ALLOWED = frozenset({LIGHT_SET, ANIMATION, KEYFRAME, SIDETONE_SET, AUTO_OFF})
 

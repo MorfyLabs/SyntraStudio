@@ -41,6 +41,8 @@ App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comuni
 
 - **Tela do Isengard** (23/12/2026, pedido do usuário: a tela apagava na inicialização e só voltava reiniciando o PC): a thread de envio manda `02 01 00` assim que abre a porta, sem esperar os três sensores, e de novo ao voltar da suspensão. A página tem prévia redonda, "Tela ligada", "Acordar a tela" (off, reabre, on) e "Reiniciar o USB da tela" (`pnputil /restart-device` só no CH340). `02 00 01` (desligar) vem da referência pública, que o define e não usa. A seção "Luz da bomba" escolhe a saída ARGB onde a bomba está plugada (`isengard.rgb_output`, `aparelho|saída`) e reusa o `ZoneRow`; o CH340 não controla RGB. **Nada testado no display real**; a causa do apagão é hipótese (junto com os detectores Arctic/Skydimo que mexiam na mesma porta).
 
+- **Ajustes de 24/12/2026** (pedido do usuário, **nada testado no aparelho**): rodinha jogo/voz do JBL é 0-16 (meio 8 = 100%/100%; o `QuantumEngine` usa `MaxValue 16`; qual ponta é a voz não foi conferida); anéis do fone reagem ao pico de saída (`audio_win.OutputMeter`, só com a página na tela); a página do fone lembra a tela aberta; `gui/battery.py` no mouse e no fone; 3º lateral do M686 por Raw Input das teclas do próprio mouse (`gui/raw_mouse.py`, só acende se o botão mandar tecla/multimídia); `corsair_off` só com a opção do iCUE ligada **e** o iCUE instalado (`icue.installed`); "Reiniciar o USB" desativa/reativa o CH340 (não corta os 5 V). O `Install_iCUE.exe` enviado é só o baixador da Corsair (sem driver). Falta: gravar botões/macros do M686; som espacial (é do driver da JBL, não dá para reproduzir).
+
 ## Decisões do usuário
 
 - **Só Windows.** Não gastar tempo com Linux/macOS (CI, empacotamento, udev).

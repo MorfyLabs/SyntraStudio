@@ -99,8 +99,13 @@ class Manager:
             config_path = getattr(self.openrgb, "config_dir", None)
             if config_path is not None:
                 # Todos os detectores ligados (versões antigas desligavam Razer e Nollie)
-                openrgb.write_openrgb_settings(Path(config_path), [],
-                                               corsair_off=bool(getattr(self.config, "icue_enabled", False)))
+                use_icue = bool(getattr(self.config, "icue_enabled", False))
+                if use_icue:
+                    from .devices import icue
+
+                    use_icue = icue.installed()   # iCUE desinstalado: o Syntra volta a procurar a Corsair sozinho
+                    log.info("Corsair: opção do iCUE ligada; iCUE instalado: %s", use_icue)
+                openrgb.write_openrgb_settings(Path(config_path), [], corsair_off=use_icue)
             self.openrgb.start()
             self.openrgb_error = ""
 

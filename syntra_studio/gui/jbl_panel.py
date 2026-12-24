@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QSli
 
 from .. import eq_apo, jbl_hid, jbl_proto as jp
 from . import theme
+from .battery import BatteryGauge
 from .pages import section
 from .widgets import ChipGroup, ColorButton, ToggleSwitch, button, label
 
@@ -135,13 +136,56 @@ class _Curve(QWidget):
 
 
 class _Hero(QWidget):
-    """O fone no alto, com anéis nas cores do tema."""
+    """O fone no alto, com anéis que pulsam com o som que sai para ele."""
 
     def __init__(self, win) -> None:
         super().__init__()
         self.win = win
-        self.photo = QPixmap(str(PHOTO))
+        photo = QPixmap(str(PHOTO))
+        self.photo = photo if photo.isNull() else photo.scaled(460, 344, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.setFixedHeight(190)
+        self.level = 0.0
+        self.meter = None
+        self.timer = QTimer(self, interval=60)
+        self.timer.timeout.connect(self._tick)
+
+    def showEvent(self, ev) -> None:  # noqa: N802
+        super().showEvent(ev)
+        if sys.platform == "win32":
+            self.timer.start()
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        self.timer.stop()
+        if self.meter is not None:
+            self.meter.close()
+            self.meter = None
+        super().hideEvent(ev)
+
+    def _tick(self) -> None:
+        from .. import audio_win
+
+        try:
+            if self.meter is None:
+                self.meter = audio_win.OutputMeter(MIC_WORDS)
+            peak = self.meter.peak()
+        except OSError as exc:   # sem áudio agora: tenta de novo daqui a pouco
+            jbl_hid.log.debug("JBL: medidor: %s", exc)
+            self.meter, peak = None, 0.0
+            self.timer.setInterval(2000)
+        else:
+            self.timer.setInterval(60 if self.meter.found else 2000)
+            if not self.meter.found:
+                self.meter.close()
+                self.meter = None
+        self.set_level(peak)
+
+    def set_level(self, peak: float) -> None:
+        """Sobe na hora e desce devagar; parado, não redesenha."""
+        level = max(min(1.0, peak) ** 0.5, self.level * 0.82)
+        level = 0.0 if level < 0.02 else level
+        if abs(level - self.level) > 0.005:
+            self.level = level
+            self.update()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         pal = self.win.palette
@@ -150,10 +194,13 @@ class _Hero(QWidget):
         g.setRenderHint(QPainter.SmoothPixmapTransform)
         center = QPointF(self.width() / 2, self.height() * 0.55)
         for i in range(1, 10):
+            lit = max(0.0, self.level * 10 - (i - 1))          # quanto mais alto, mais anéis acendem
+            lit = min(1.0, lit)
             ring = QColor(pal.accent if i % 2 else pal.amber)
-            ring.setAlpha(max(6, 48 - i * 5))
-            g.setPen(QPen(ring, 2))
-            g.drawEllipse(center, 70 + i * 22, 70 + i * 22)
+            ring.setAlpha(min(255, round(max(6, 48 - i * 5) + lit * (190 - i * 14))))
+            g.setPen(QPen(ring, 2 + lit * 2))
+            radius = 70 + i * 22 + self.level * 6
+            g.drawEllipse(center, radius, radius)
         if not self.photo.isNull():
             size = self.photo.size().scaled(230, 172, Qt.KeepAspectRatio)
             g.drawPixmap(QRectF(center.x() - size.width() / 2, center.y() - size.height() / 2, size.width(),
@@ -257,18 +304,21 @@ class _Stops(QWidget):
 
 
 class _Dial(QWidget):
-    """A rodinha jogo/voz do fone, só para ver: o ponto anda para o lado que está mais alto."""
+    """A rodinha jogo/voz do fone, só para ver: no meio os dois lados ficam em 100%."""
 
     def __init__(self, win) -> None:
         super().__init__()
         self.win = win
-        self.voice: int | None = None
+        self.raw: int | None = None
         self.setFixedHeight(46)
         self.setAccessibleName("Balanço entre jogo e voz")
 
-    def show_value(self, voice: int | None) -> None:
-        if voice != self.voice:
-            self.voice = voice
+    def show_value(self, raw: int | None) -> None:
+        if raw != self.raw:
+            self.raw = raw
+            if raw is not None:
+                jbl_hid.log.info("JBL: rodinha jogo/voz = %d", raw)
+                self.setToolTip(f"Posição da rodinha: {raw} de {jp.BALANCE_MAX}")
             self.update()
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
@@ -276,28 +326,28 @@ class _Dial(QWidget):
         g = QPainter(self)
         g.setRenderHint(QPainter.Antialiasing)
         w = self.width()
-        voice = 50 if self.voice is None else self.voice
+        raw = jp.BALANCE_MAX // 2 if self.raw is None else self.raw
+        voice, game = jp.mix(raw)
         x0, x1, y = 12.0, w - 12.0, 32.0
-        x = x0 + (x1 - x0) * (100 - voice) / 100     # mais jogo: ponto para a direita
+        x = x0 + (x1 - x0) * (jp.BALANCE_MAX - raw) / jp.BALANCE_MAX     # mais jogo: ponto para a direita
         middle = (x0 + x1) / 2
         g.setPen(Qt.NoPen)
-        track = QColor(pal.line)
-        g.setBrush(track)
+        g.setBrush(QColor(pal.line))
         g.drawRoundedRect(QRectF(x0, y - 4, x1 - x0, 8), 4, 4)
         tone = QColor(pal.accent if x >= middle else pal.amber)
-        if self.voice is not None:
+        if self.raw is not None:
             g.setBrush(tone)
             g.drawRoundedRect(QRectF(min(x, middle), y - 4, abs(x - middle), 8), 4, 4)
         g.setBrush(QColor(pal.muted))
         g.drawRect(QRectF(middle - 1, y - 9, 2, 18))
-        if self.voice is not None:
+        if self.raw is not None:
             g.setBrush(QColor("#FFFFFF"))
             g.setPen(QPen(tone, 3))
             g.drawEllipse(QPointF(x, y), 9, 9)
         g.setPen(QColor(pal.amber))
-        g.drawText(QRectF(0, 0, w / 2, 18), Qt.AlignLeft, "Voz" if self.voice is None else f"Voz {voice}%")
+        g.drawText(QRectF(0, 0, w / 2, 18), Qt.AlignLeft, "Voz" if self.raw is None else f"Voz {voice}%")
         g.setPen(QColor(pal.accent))
-        g.drawText(QRectF(w / 2, 0, w / 2, 18), Qt.AlignRight, "Jogo" if self.voice is None else f"Jogo {100 - voice}%")
+        g.drawText(QRectF(w / 2, 0, w / 2, 18), Qt.AlignRight, "Jogo" if self.raw is None else f"Jogo {game}%")
 
 
 class JblPanel(QWidget):
@@ -335,12 +385,17 @@ class JblPanel(QWidget):
         self._add_page("light", self._detail("Iluminação", self._light_body()))
         self._show_sound()
         self._show_blocks()
+        # a página pode ser recriada (nova busca de aparelhos): volta para a mesma tela em vez de pular para a entrada
+        self.open(getattr(win, "jbl_view", {}).get(dev_id, "home"))
 
     def _add_page(self, key: str, page: QWidget) -> None:
         self.pages[key] = self.stack.addWidget(page)
 
     def open(self, key: str) -> None:
         self.stack.setCurrentIndex(self.pages[key])
+        if not hasattr(self.win, "jbl_view"):
+            self.win.jbl_view = {}
+        self.win.jbl_view[self.dev_id] = key
 
     def _more(self, key: str) -> QWidget:
         b = button("Mais  ›", "quiet")
@@ -353,10 +408,14 @@ class JblPanel(QWidget):
         col = QVBoxLayout(page)
         col.setContentsMargins(16, 6, 16, 16)
         col.setSpacing(12)
-        col.addWidget(_Hero(self.win))
+        hero = _Hero(self.win)
+        col.addWidget(hero)
         self.status = label("Lendo o fone…", None, wrap=True)
         self.status.setAlignment(Qt.AlignCenter)
         col.addWidget(self.status)
+        self.battery = BatteryGauge(self.win)     # no canto esquerdo, embaixo do nome do fone
+        self.battery.setParent(hero)
+        self.battery.move(4, 40)
         dial, dl = _card("Balanço jogo / voz")
         self.dial = _Dial(self.win)
         dl.addWidget(self.dial)
@@ -426,6 +485,9 @@ class JblPanel(QWidget):
         self.light_preset = _combo([(k, v[0]) for k, v in jp.PRESETS.items()] + [("custom", "Personalizada")])
         self.light_preset.currentIndexChanged.connect(lambda _=0: self._change(preset=self.light_preset.currentData()))
         ll.addWidget(self.light_preset)
+        self.preview = BlockBar()
+        self.preview.picked.connect(lambda i: (self._pick_block(i), self.open("light")))
+        ll.addWidget(self.preview)
         ll.addStretch(1)
         ll.addWidget(self._more("light"), 0, Qt.AlignRight)
         grid.addWidget(light, 1, 0)
@@ -616,6 +678,7 @@ class JblPanel(QWidget):
         self.block = min(self.block, len(keys) - 1)
         key = keys[self.block]
         self.bar.show_keys(keys, self.block)
+        self.preview.show_keys(keys, -1)
         self.well.set_color(key.color)
         _pick(self.effect, key.effect)
         self.speed.set_value(str(min((v for _n, v in jp.SPEEDS), key=lambda v: abs(v - speed))))
@@ -705,6 +768,7 @@ class JblPanel(QWidget):
             self.refresh_state()
 
     def _show(self, state: jbl_hid.State) -> None:
+        self.battery.set_level(state.battery if state.connected else None)
         if state.connected is None:
             self.status.setText("O dongle não respondeu à leitura. O registro do Syntra guarda o que veio.")
             return
@@ -718,8 +782,6 @@ class JblPanel(QWidget):
             self.on.setChecked(state.light_on)
             self.on.blockSignals(False)
         parts = ["<b>Fone ligado</b>"]
-        if state.battery is not None:
-            parts.append(f"bateria {state.battery}%")
         if state.firmware:
             parts.append(f"firmware {state.firmware}")
         if self._error:

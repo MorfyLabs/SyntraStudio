@@ -74,6 +74,11 @@ def test_blocks_split_remove_and_start_from_a_preset():
 
 
 def test_dial_reads_voice_share_and_rejects_garbage():
-    assert jbl_hid.Headset(Fake({jp.BALANCE: bytes((30,))})).balance() == 30
+    assert jbl_hid.Headset(Fake({jp.BALANCE: bytes((12,))})).balance() == 12
     assert jbl_hid.Headset(Fake({jp.BALANCE: bytes((200,))})).balance() is None
     assert jp.BALANCE not in jp.WRITE_ALLOWED
+
+
+def test_dial_mix_is_full_on_both_sides_at_the_middle():
+    assert jp.mix(8) == (100, 100) and jp.mix(0) == (0, 100) and jp.mix(16) == (100, 0)
+    assert jp.mix(4) == (50, 100) and jp.mix(200) == (100, 0)

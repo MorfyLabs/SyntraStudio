@@ -1446,11 +1446,11 @@ def test_mouse_panel_shows_battery_slot_even_without_reading(qapp, window):
     win._periph_done(found)
     win.go(f"periph:{next(p for p in found if p.kind == 'mouse').key}")
     panel = win.periph_page.panel
-    assert not panel.battery.isHidden() and "sem leitura" in panel.battery.text()   # visível em qualquer aba
+    assert not panel.battery.isHidden() and panel.battery.text() == "Sem leitura"   # visível em qualquer aba
     panel.set_battery(90)
-    assert panel.battery.text() == "Bateria: 90%"
+    assert panel.battery.text() == "90%"
     panel.set_battery(None)
-    assert "sem leitura" in panel.battery.text()
+    assert panel.battery.text() == "Sem leitura"
 
 
 def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, window, monkeypatch, tmp_path):
@@ -1490,14 +1490,14 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
             time.sleep(0.01)
 
     assert not panel.write_btn.isEnabled()                        # sem leitura não grava
-    assert "sem leitura" in panel.battery.text()
+    assert panel.battery.text() == "Sem leitura"
     panel.battery_btn.click()
     wait()
-    assert panel.battery.text() == "Bateria: 80%" and not fake.writes
+    assert panel.battery.text() == "80%" and not fake.writes
     fake.battery = 5
     panel.diag_read.click()
     wait()
-    assert panel.battery.text() == "Bateria: 50%"
+    assert panel.battery.text() == "50%"
     assert [r["sl"].value() for r in panel.dpi_rows] == [1000, 2000, 4000, 8000, 16000]   # o mouse manda, não o padrão do Syntra
     assert panel.state_pill.property("tone") == "ok" and not panel.write_btn.isEnabled()
     assert list(tmp_path.glob("mouse-backup-*.txt")) and not fake.writes

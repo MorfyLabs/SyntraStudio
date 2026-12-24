@@ -106,15 +106,24 @@ def encode_status_packet(temperature: float, pump_rpm: float, fan_rpm: float) ->
 
 
 def restart_usb_adapter() -> bool:
-    """Pede ao Windows para reiniciar o dispositivo USB do CH340 (o Syntra roda como administrador)."""
+    """Desativa e reativa o CH340 no Windows (o Syntra roda como administrador). Não corta a energia da telinha."""
     if sys.platform != "win32":
         return False
     script = ("$d = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\\VID_1A86&PID_7523*' }); "
-              "if (-not $d) { exit 2 }; foreach ($x in $d) { pnputil /restart-device $x.InstanceId; "
-              "if ($LASTEXITCODE -ne 0) { exit 1 } }")
-    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
-                          timeout=40, creationflags=0x08000000)
-    log.info("Isengard: reinício do USB terminou com código %s", done.returncode)
+              "if (-not $d) { exit 2 }; $code = 0; foreach ($x in $d) { try { "
+              "Disable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false -ErrorAction Stop; Start-Sleep -Seconds 3 "
+              "} catch { Write-Output $_.Exception.Message; $code = 1 } finally { "
+              "Enable-PnpDevice -InstanceId $x.InstanceId -Confirm:$false -ErrorAction SilentlyContinue } }; "
+              "if ($code -ne 0) { foreach ($x in $d) { pnputil /restart-device $x.InstanceId; $code = $LASTEXITCODE } }; "
+              "exit $code")
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                              timeout=40, creationflags=0x08000000)
+    except subprocess.TimeoutExpired:
+        log.warning("Isengard: reinício do USB não terminou em 40 s")
+        return False
+    log.info("Isengard: reinício do USB terminou com código %s: %s", done.returncode,
+             (done.stdout or b"").decode("utf-8", "replace").strip()[:300])
     return done.returncode == 0
 
 

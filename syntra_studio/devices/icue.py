@@ -11,6 +11,7 @@ import ctypes
 import io
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -42,6 +43,17 @@ CDPI_DEVICE_LEDS, CDPI_DEVICE_TYPES, CT_INT32_ARRAY = 12, 13, 17
 
 def dll_path() -> Path:
     return config_dir() / "icue" / DLL_NAME
+
+
+def installed() -> bool:
+    """O programa iCUE está neste PC? Sem ele não há quem controle a Corsair pelo SDK."""
+    if sys.platform != "win32":
+        return True
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = Path(os.environ.get(var, "")) / "Corsair"
+        if root.is_dir() and any("icue" in p.name.lower() for p in root.iterdir()):
+            return True
+    return False
 
 
 def available() -> bool:

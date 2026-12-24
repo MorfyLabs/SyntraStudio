@@ -307,3 +307,52 @@ def capture_volume(words: tuple[str, ...], value: int | None = None) -> int | No
         _release(col)
         _release(e)
     return None
+
+
+IID_METER = GUID.of("C02216F6-8C67-4B5B-9D00-D008E73E0064")
+
+
+class OutputMeter:
+    """Pico (0 a 1) das saídas de som cujo nome tem todas as ``words`` (o medidor do Windows; não grava nada)."""
+
+    def __init__(self, words: tuple[str, ...]) -> None:
+        co_init()
+        self._meters: list = []
+        e = _enumerator()
+        col = c_void_p()
+        try:
+            _call(e, 3, E_RENDER, DEVICE_STATE_ACTIVE, byref(col),
+                  argtypes=(ctypes.c_int, wintypes.DWORD, POINTER(c_void_p)))
+            n = c_uint32()
+            _call(col, 3, byref(n), argtypes=(POINTER(c_uint32),))
+            for i in range(n.value):
+                dev, meter = c_void_p(), c_void_p()
+                _call(col, 4, i, byref(dev), argtypes=(c_uint32, POINTER(c_void_p)))
+                try:
+                    name = _device_name(dev).lower()
+                    if all(w in name for w in words):
+                        _call(dev, 3, byref(IID_METER), CLSCTX_ALL, None, byref(meter),
+                              argtypes=(POINTER(GUID), wintypes.DWORD, c_void_p, POINTER(c_void_p)))
+                        self._meters.append(meter)
+                finally:
+                    _release(dev)
+        finally:
+            _release(col)
+            _release(e)
+
+    @property
+    def found(self) -> bool:
+        return bool(self._meters)
+
+    def peak(self) -> float:
+        best = 0.0
+        for meter in self._meters:
+            value = ctypes.c_float()
+            _call(meter, 3, byref(value), argtypes=(POINTER(ctypes.c_float),))
+            best = max(best, value.value)
+        return best
+
+    def close(self) -> None:
+        for meter in self._meters:
+            _release(meter)
+        self._meters = []

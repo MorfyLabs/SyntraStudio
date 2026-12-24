@@ -34,4 +34,6 @@ Inclusive se o fone guarda a luz ao ser desligado (o Syntra reenvia ao reconecta
 
 ## Rodinha jogo/voz
 
-Feature `0x62` (só leitura no 610): 0 a 100 é a parte da voz; o jogo é `100 - valor`. O programa da JBL também recebe mudanças pelo Input `0x10`; o Syntra só relê o `0x62` a cada 0,4 s com a página aberta. Não testado no fone.
+Feature `0x62` (só leitura no 610): posição de 0 a 16 (o `QuantumEngine` desenha o controle com `MaxValue = 16`), meio em 8.
+No meio voz e jogo ficam em 100%; virando para um lado, o outro abaixa. O usuário viu o valor 8 com a rodinha no meio. Qual
+ponta é a voz ainda não foi conferida no fone.

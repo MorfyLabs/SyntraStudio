@@ -20,6 +20,7 @@ from .. import config, mouse_hid, mouse_mem, mouse_model as mm
 from .effect_tiles import SWATCHES, EffectTiles, HueStrip, Swatch
 from .mouse_card import MouseCard, m686
 from .pages import section
+from .battery import BatteryGauge
 from .widgets import ChipGroup, FlowLayout, LightBar, SegmentedTabs, ToggleSwitch, button, label, repolish
 
 NOTE = ("Aperte <b>Ler do mouse</b> primeiro. O botão <b>Gravar no mouse</b> leva DPI, luz, luz do DPI e polling. Botões, macros e logo ficam guardados aqui como rascunho.")
@@ -185,9 +186,7 @@ class MousePanel(QWidget):
         self._status_busy = False
         level, charging, active = found
         if level is not None:
-            self.set_battery(level)
-            if charging:
-                self.battery.setText(self.battery.text() + " · carregando")
+            self.set_battery(level, bool(charging))
         before = self._live_stage
         if active is not None and before is not None and active != before:   # reserva caso o mouse não avise
             self.card.shot.flash("DPI +" if active > before else "DPI −")
@@ -299,12 +298,11 @@ class MousePanel(QWidget):
         status.setSpacing(14)
         self.live_dpi = label("DPI em uso: sem leitura")
         self.live_dpi.setTextFormat(Qt.RichText)
-        self.battery = label(mm.battery_text(None), wrap=True)
-        self.battery.setAccessibleName("Bateria do mouse")
-        status.addWidget(self.live_dpi)
-        status.addWidget(self.battery, 1)
+        self.battery = BatteryGauge(self.win)
+        status.addWidget(self.live_dpi, 1)
         status.addWidget(self.battery_btn)
         bl.addLayout(status)
+        bl.addWidget(self.battery)
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
         self.profile_chips.changed.connect(self._pick_profile)
         bl.addWidget(self.profile_chips)
@@ -621,9 +619,9 @@ class MousePanel(QWidget):
         bl.addWidget(self.polling)
         return box
 
-    def set_battery(self, level: int | None) -> None:
+    def set_battery(self, level: int | None, charging: bool = False) -> None:
         """Mostra a bateria (0-100) lida do mouse; ``None`` = sem leitura."""
-        self.battery.setText(mm.battery_text(level))
+        self.battery.set_level(level, charging)
 
     def _poll(self, key: str) -> None:
         self.prof.polling = int(key)
