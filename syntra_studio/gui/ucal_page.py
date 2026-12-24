@@ -50,7 +50,7 @@ class UcalCalibration:
         self.live_switch.setChecked(bool(win.manager.config.ucal_live))
         self.live_switch.setAccessibleName("Modo ao vivo")
         self.live_switch.toggled.connect(self._toggle_live)
-        live_row.addWidget(label("Modo ao vivo (teste)"))
+        live_row.addWidget(label("Modo ao vivo"))
         live_row.addWidget(self.live_switch)
         live_row.addStretch()
         ml.addLayout(live_row)
@@ -107,26 +107,11 @@ class UcalCalibration:
         win, d = self.win, self.d
         if on:
             self.finish()                       # calibração em andamento grava na memória: encerra antes
-            s = win.manager.settings(d)
-            mode = s.mode
-            if mode.startswith("hw:"):          # modo do próprio teclado: ao vivo vale o efeito equivalente do app
-                mode = f"sw:{d.app_effect_for_native(mode[3:]) or 'rainbow'}"
-            if not d.start_live():
-                self.live_switch.blockSignals(True)
-                self.live_switch.setChecked(False)
-                self.live_switch.blockSignals(False)
-                extra = ""
-                if d.live_listing:              # para a pessoa colar na conversa de suporte
-                    QGuiApplication.clipboard().setText("Ucal Pro, canal ao vivo não encontrado\n" + d.live_listing)
-                    extra = " (copiei a lista de canais: cole para quem for ajustar)"
-                win.toast(f"Modo ao vivo: {d.live_error}{extra}", "error")
-                return
-            s.mode = mode
-        win.manager.config.ucal_live = on
-        win.request_apply([d], f"live:{d.id}", final=True, quiet=True)
-        if not on:
-            d.stop_live()
-            win.ucal_sync.edited(d)             # o que ficou na tela vira rascunho: dá para gravar na memória
+        if not win.set_ucal_live(d, on):
+            self.live_switch.blockSignals(True)
+            self.live_switch.setChecked(False)
+            self.live_switch.blockSignals(False)
+            return
         QTimer.singleShot(0, win, lambda: win.go(f"dev:{d.id}"))
 
     def set_sync(self, info) -> None:

@@ -6,6 +6,7 @@ import logging
 import time
 from pathlib import Path
 
+from . import memory_light
 from .color import BLACK, RGB, calibrate
 from .config import Config, DeviceSettings, config_dir
 from .devices import Device
@@ -316,6 +317,28 @@ class Manager:
                 brightness=float(z.get("brightness", s.brightness)),
             )
         self.engine.set_job(device, job)
+
+    def store_memory(self, device: Device, choice: str) -> None:
+        """Grava na memória do aparelho a luz que acende ao ligar o PC (só pelo botão) e volta ao efeito de agora.
+
+        ``choice``: id de ``memory_effects`` ou "off". Cores, velocidade e brilho são os escolhidos na página."""
+        s = self.settings(device)
+        colors = _parse_colors(s.colors) or [RGB(255, 255, 255)]
+        own = {}
+        for key, z in (s.zones or {}).items():
+            if key.isdigit() and str(z.get("mode", "sw:static")) in ("sw:static", "static"):
+                own.update({int(key): c for c in _parse_colors(z.get("colors"))[:1]})
+        if choice == "off":
+            choice, colors, own = memory_light.solid(device.memory_effects()), [BLACK, BLACK], {}
+        gains = device.calibration
+        own = {k: calibrate([c], gains)[0] for k, c in own.items()}
+        self.engine.set_job(device, None)
+        try:
+            device.store_memory(choice, calibrate(colors, gains), speed=round(s.speed * 2) or 1, direction=s.direction,
+                                brightness=s.brightness, zone_colors=own)
+            log.info("memória do aparelho: %s gravou %s", device.name, choice)
+        finally:
+            self.apply(device)
 
     def identify(self, device: Device, zone: int | None = None, seconds: float = 3.0) -> None:
         """Pisca o dispositivo (ou uma zona) em branco; depois reaplica o que estava."""

@@ -62,6 +62,19 @@ class RamGroup(ZoneOrder, Device):
         for stick in self.sticks:
             stick.apply_hardware_effect(effect_id, colors, speed=speed, direction=direction)
 
+    def memory_effects(self) -> list[HardwareEffect]:
+        names = [{e.id: e.name for e in s.memory_effects()} for s in self.sticks]
+        return [e for e in self.sticks[0].memory_effects() if all(n.get(e.id) == e.name for n in names)]
+
+    def store_memory(self, effect_id: str, colors: list[RGB], speed: int = 2, direction: int = 1, brightness: float = 1.0,
+                     zone_colors: dict[int, RGB] | None = None) -> None:
+        parts: list[dict[int, RGB]] = [{} for _ in self.sticks]
+        for gi, (si, zi) in enumerate(self._where):
+            if gi in (zone_colors or {}):
+                parts[si][zi] = zone_colors[gi]
+        for stick, part in zip(self.sticks, parts):
+            stick.store_memory(effect_id, colors, speed, direction, brightness, part)
+
     def invalidate(self) -> None:
         for stick in self.sticks:
             stick.invalidate()

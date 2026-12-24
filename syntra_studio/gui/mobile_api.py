@@ -456,6 +456,8 @@ def _a_game(win: "MainWindow", args: dict) -> str:
 def _a_rgb_on_game(win: "MainWindow", args: dict) -> str:
     on = _flag(args)
     win.games.set_rgb_on_game(on)
+    if on:
+        win.ucal_live_for_games()
     win._save_timer.start()
     win.games_page.refresh()
     return "RGB ON GAME " + ("ativado" if on else "desativado")

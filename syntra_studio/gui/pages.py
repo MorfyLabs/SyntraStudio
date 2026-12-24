@@ -22,7 +22,7 @@ from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
 from .mobile_card import MobileBox
-from . import outputs
+from . import memory_box, outputs
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -274,6 +274,7 @@ class AllPage(QWidget):
         self.columns.addWidget(self.right, 0, 1)
         self.columns.setColumnStretch(1, 1)
         self._narrow = None
+        self._built: tuple = ()
         self._tab("fx")
 
     def resizeEvent(self, ev) -> None:  # noqa: N802
@@ -304,8 +305,21 @@ class AllPage(QWidget):
         self.win.apply_to_all(True)
         self.refresh()
 
+    def _include(self, d, on: bool) -> None:
+        if on and getattr(d, "static_only", False) and not self.win.set_ucal_live(d, True):
+            QTimer.singleShot(0, self, self.rebuild)   # não ligou: a chave volta
+            return
+        self.win.set_included(d.id, on)
+        if on and getattr(d, "kind", "") == "ucal":    # entra já com o efeito dos outros
+            self.win.follow_all(d)
+        self._summary()
+
+    def _memory_state(self) -> tuple:
+        return tuple((d.id, getattr(d, "static_only", False)) for d in self.win.devices)
+
     def rebuild(self) -> None:
         win = self.win
+        self._built = self._memory_state()
         clear_layout(self.rows)
         clear_layout(self.paint_buttons)
         for d in win.devices:
@@ -328,16 +342,15 @@ class AllPage(QWidget):
             pw.setAccessibleName(f"Ligar ou desligar {name}")
             pw.clicked.connect(lambda _=False, d=d: win.toggle_device_power(d))
             rl.addWidget(pw)
-            memory = getattr(d, "static_only", False)  # Ucal: a luz fica na memória do teclado, não segue "Todos"
+            memory = getattr(d, "static_only", False)  # Ucal fora do modo ao vivo: não segue "Todos"
             sw = ToggleSwitch("", d.id not in win.prefs.all_excluded and not memory)
             sw.setAccessibleName(f"Incluir {name} no efeito de todos")
-            sw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele" if memory
+            sw.setToolTip("Ligar o modo ao vivo do teclado e seguir o efeito de todos" if memory
                           else "Segue o efeito de todos")
-            sw.setEnabled(not memory)
             if memory:
                 pw.setEnabled(False)
                 pw.setToolTip("Guarda a luz na memória do teclado: ajuste na página dele")
-            sw.toggled.connect(lambda on, d=d: win.set_included(d.id, on))
+            sw.toggled.connect(lambda on, d=d: self._include(d, on))
             win.theme_widget(sw)
             rl.addWidget(sw)
             self.rows.addWidget(row)
@@ -373,6 +386,8 @@ class AllPage(QWidget):
         self._summary()
 
     def tick(self) -> None:
+        if self._built != self._memory_state():   # o modo ao vivo do teclado ligou ou desligou
+            self.rebuild()
         cols: list = []
         for d in self.win.included_devices():
             frame = self.win.frames.get(d.id)
@@ -896,6 +911,11 @@ class DevicePage(QWidget):
                 zl.addWidget(r)
             lay.addWidget(zs)
             self._controlled.append(zs)
+        self.memory = None
+        if memory_box.available(d):  # luz guardada no próprio aparelho (RAM, placa-mãe)
+            self.memory = memory_box.MemoryBox(win, d)
+            lay.addWidget(self.memory)
+            self._controlled.append(self.memory)
         self.ucal = None
         if getattr(d, "kind", "") == "ucal":  # Redragon Ucal Pro direto por USB: calibração tecla -> LED
             from .ucal_page import UcalCalibration

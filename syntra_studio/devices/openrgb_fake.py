@@ -132,6 +132,9 @@ class FakeBackend:
         parsed = o.parse_mode(o._Reader(payload[8:]), 4)
         self.received.append(Received("mode", index, (mode_idx, parsed)))
 
+    def save_mode(self, index: int) -> None:
+        self.received.append(Received("save", index, ()))
+
     def resize_zone(self, index: int, zone_idx: int, size: int) -> None:
         c = self.controllers_data[index]
         c.zones[zone_idx].leds_count = size

@@ -233,6 +233,24 @@ PRISMA_API int prisma_orgb_update_mode(int index, uint32_t protocol, const uint8
     return 0;
 }
 
+PRISMA_API int prisma_orgb_save_mode(int index)
+{
+    RGBController* c = controller_at(index);
+    if(!c)
+    {
+        return -1;
+    }
+    /* trocar modo e cores vai para a fila do aparelho; gravar antes disso guardaria a luz antiga */
+    c->WaitForDeviceUpdate();
+    unsigned int flags = c->GetModeFlags(c->GetActiveMode());
+    if(flags & MODE_FLAG_MANUAL_SAVE)
+    {
+        c->SaveMode();
+        return 0;
+    }
+    return (flags & MODE_FLAG_AUTOMATIC_SAVE) ? 0 : -2;
+}
+
 PRISMA_API int prisma_orgb_resize_zone(int index, int zone, int size)
 {
     RGBController* c = controller_at(index);

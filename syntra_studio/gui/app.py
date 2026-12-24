@@ -1234,7 +1234,7 @@ class MainWindow(QMainWindow):
         if status in ("indisponível", "desativado"):
             err = self.manager.openrgb_error
             return "error", "Detecção indisponível" + (f": {err}" if err else "")
-        n = len(self.devices)
+        n = self.connected_count()
         return "ok", f"Conectado, {n} dispositivo{'s' if n != 1 else ''}"
 
     def _update_status(self) -> None:
@@ -1360,6 +1360,45 @@ class MainWindow(QMainWindow):
         seguir "Todos" só mudaria a prévia na tela, sem o teclado acompanhar."""
         return [d for d in self.devices if d.id not in self.prefs.all_excluded
                 and not self.manager.settings(d).released and not getattr(d, "static_only", False)]
+
+    def set_ucal_live(self, device: Device, on: bool) -> bool:
+        """Liga ou desliga o modo ao vivo do Ucal Pro; falso (com aviso) se o teclado não abriu o canal."""
+        if on:
+            s = self.manager.settings(device)
+            mode = s.mode
+            if mode.startswith("hw:"):          # modo do próprio teclado: ao vivo vale o efeito equivalente do app
+                mode = f"sw:{device.app_effect_for_native(mode[3:]) or 'rainbow'}"
+            if not device.start_live():
+                extra = ""
+                if device.live_listing:         # para a pessoa colar na conversa de suporte
+                    QApplication.clipboard().setText("Ucal Pro, canal ao vivo não encontrado\n" + device.live_listing)
+                    extra = " (copiei a lista de canais: cole para quem for ajustar)"
+                self.toast(f"Modo ao vivo: {device.live_error}{extra}", "error")
+                return False
+            s.mode = mode
+        self.manager.config.ucal_live = on
+        self.request_apply([device], f"live:{device.id}", final=True, quiet=True)
+        if not on:
+            device.stop_live()
+            self.ucal_sync.edited(device)       # o que ficou na tela vira rascunho: dá para gravar na memória
+        return True
+
+    def ucal_live_for_games(self) -> None:
+        """RGB ON GAME foi ligado: sem o modo ao vivo o teclado Ucal não recebe as cores do jogo."""
+        for d in self.devices:
+            if getattr(d, "kind", "") == "ucal" and d.static_only:
+                self.set_ucal_live(d, True)
+
+    def follow_all(self, device: Device) -> None:
+        """Copia o efeito de "Todos" para um aparelho que acabou de ser incluído."""
+        g, s = self.manager.config.global_settings, self.manager.settings(device)
+        s.mode, s.colors, s.speed, s.brightness = g.mode, list(g.colors), g.speed, g.brightness
+        self.request_apply([device], f"follow:{device.id}", True, quiet=True)
+
+    def connected_count(self) -> int:
+        """Todos os aparelhos que o Início mostra: com luz, mouse, fone, controles e water cooler."""
+        page = getattr(self, "home_page", None)
+        return len(page._entries()) if page is not None else len(self.devices)
 
     def set_included(self, dev_id: str, on: bool) -> None:
         ex = set(self.prefs.all_excluded)

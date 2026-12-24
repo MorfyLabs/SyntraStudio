@@ -175,6 +175,7 @@ def _light(win: "MainWindow", d) -> list[dict]:
     if ucal:
         out.append(_ucal_memory(win, d))
     out += _outputs(win, d)
+    out += _stored_light(win, d)
     if not getattr(d, "static_only", False):
         out.append(_calibration(win, d))
     kind = getattr(d, "type_name", "")
@@ -183,6 +184,20 @@ def _light(win: "MainWindow", d) -> list[dict]:
     if kind == "Teclado" or ucal:
         out += _keyboard(win, key)
     return out
+
+
+def _stored_light(win: "MainWindow", d) -> list[dict]:
+    """Luz ao ligar o PC, na memória do aparelho (RAM, placa-mãe); um botão por efeito, com confirmação."""
+    from .. import memory_light
+    from . import memory_box
+
+    fields = []
+    for key, name in memory_light.options(d.memory_effects()):
+        def save(key=key) -> str:
+            memory_box.store(win, d, key)
+            return "Gravando na memória do aparelho…"
+        fields.append(press(f"mem.{key}", f"Gravar: {name}", save, confirm=memory_box.store_request(win, d, key)[1]))
+    return [section("Luz ao ligar o PC", fields, "chip")] if fields else []
 
 
 def _ucal_memory(win: "MainWindow", d) -> dict:
