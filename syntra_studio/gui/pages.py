@@ -907,6 +907,7 @@ class DevicePage(QWidget):
             lay.insertWidget(lay.indexOf(self.main), self.ucal.memory_box)
             self.ucal_macros = UcalMacroPanel(win, d)
             lay.addWidget(self.ucal_macros.box)
+            lay.addWidget(self.ucal.report_box)
             lay.addWidget(self.ucal.calibration_box)
             self._controlled.extend([
                 self.ucal.memory_box, self.ucal_macros.box, self.ucal.calibration_box

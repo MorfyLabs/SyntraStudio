@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit
 
+from .. import __version__, ucal_report
 from ..color import RGB
+from ..config import config_dir
 from ..devices.ucal import SLOTS
 from .pages import section
 from .widgets import KeyMap, button, label, repolish
@@ -52,6 +56,7 @@ class UcalCalibration:
         controls.addWidget(self.read_button)
         controls.addStretch()
         ml.addLayout(controls)
+        self._build_report()
         self.calibration_box, lay = section(
             "Calibrar teclas",
             "O teclado não informa qual LED é qual tecla. Clique em Começar: um LED acende em branco; clique no "
@@ -95,6 +100,71 @@ class UcalCalibration:
         self.read_button.setEnabled(info.can_read)
         for widget in self.editable_sections:
             widget.setEnabled(not info.busy)
+
+    # -- relatório: o que o teclado diz x o que a pessoa vê (só leitura) -------------------------------------
+    def _build_report(self) -> None:
+        self.notes: list[str] = []
+        self._effect_text = ""
+        self.report_box, rl = section(
+            "Conferir efeitos e gerar relatório",
+            "Troque o efeito no próprio teclado (Fn + Ins), clique em Ler efeito atual, escreva o que está vendo e "
+            "clique em Anotar. No fim, Copiar relatório e cole na conversa. Nada é gravado no teclado.",
+        )
+        self.report_state = label("Nenhum efeito lido ainda.", "muted", wrap=True)
+        rl.addWidget(self.report_state)
+        row = QHBoxLayout()
+        read = button("Ler efeito atual", "primary")
+        read.clicked.connect(self._read_effect)
+        row.addWidget(read)
+        self.seen = QLineEdit()
+        self.seen.setPlaceholderText("O que você vê (ex.: onda da esquerda para a direita)")
+        self.seen.setAccessibleName("O que o teclado está mostrando")
+        self.seen.returnPressed.connect(self._note)
+        row.addWidget(self.seen, 1)
+        self.note_button = button("Anotar")
+        self.note_button.setEnabled(False)
+        self.note_button.clicked.connect(self._note)
+        row.addWidget(self.note_button)
+        rl.addLayout(row)
+        self.copy_report = button("Copiar relatório", "quiet")
+        self.copy_report.clicked.connect(self._copy_report)
+        rl.addWidget(self.copy_report, 0, Qt.AlignLeft)
+
+    def _read_effect(self) -> None:
+        def done(res, exc) -> None:
+            if exc is not None:
+                self._effect_text = ""
+                self.report_state.setText(f"Não consegui ler: {exc}")
+            else:
+                self._effect_text = res[1]
+                self.report_state.setText(f"O teclado diz: {res[1]}")
+            self.note_button.setEnabled(exc is None)
+        self.win.worker.submit(lambda: ucal_report.current_effect(self.d), done)
+
+    def _note(self) -> None:
+        if not self._effect_text:
+            return
+        seen = self.seen.text().strip() or "igual ao nome"
+        self.notes.append(f"- {self._effect_text} -> visto: {seen}")
+        self.seen.clear()
+        self.report_state.setText(f"Anotado ({len(self.notes)}). Troque o efeito no teclado e leia de novo.")
+        self._effect_text = ""
+        self.note_button.setEnabled(False)
+
+    def _copy_report(self) -> None:
+        notes = list(self.notes)
+
+        def done(text, exc) -> None:
+            if exc is not None:
+                self.win.toast(f"Ucal Pro: {exc}", "error")
+                return
+            QGuiApplication.clipboard().setText(text)
+            try:
+                (config_dir() / "ucal-relatorio.txt").write_text(text, encoding="utf-8")
+            except OSError:
+                pass   # a cópia na área de transferência já basta
+            self.win.toast("Relatório copiado: é só colar na conversa.", "success")
+        self.win.worker.submit(lambda: ucal_report.build(self.d, notes, __version__), done)
 
     def _store(self) -> None:
         if self.on_store is not None and self.save_button.isEnabled():
