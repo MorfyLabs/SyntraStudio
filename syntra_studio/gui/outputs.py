@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QMimeData, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QDrag, QFontMetricsF, QImage, QLinearGradient, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPolygonF)
 from PySide6.QtWidgets import QAbstractButton, QApplication, QGridLayout, QSizePolicy, QWidget
 
 from ..devices import commander_xt
@@ -51,6 +53,25 @@ def default_kind(device: Device, zi: int) -> str:
         return "strip" if zi == 0 else "fan"
     lo_hi = {z: (lo, hi) for z, lo, hi in device.resizable_zones()}
     return "light" if zi not in lo_hi and device.zones[zi].led_count <= 1 else "strip"
+
+
+_BOARD_WORDS = (("aorus", {"aorus"}), ("eagle", {"aguia", "eagle"}), ("ramslot", {"ram", "memoria", "dimm"}),
+                ("pcie", {"pcie", "pci"}))
+
+
+def kind_from_name(name: str) -> str | None:
+    """O desenho que o nome da luz da placa pede ("Águia", "Memória RAM", "Luz do PCIe"...)."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    words = set(re.findall(r"[a-z0-9]+", plain))
+    return next((kind for kind, keys in _BOARD_WORDS if words & keys), None)
+
+
+def card_kind(device: Device, zi: int, meta: dict, shown: str) -> str:
+    """A escolha da pessoa vence; senão o nome da luz da placa; senão o tipo automático. ``shown`` é o nome na tela."""
+    own = default_kind(device, zi)
+    if own == "ram":
+        return own
+    return meta.get("kind") or (kind_from_name(shown) if own == "light" else None) or own
 
 
 def can_move(device: Device, i: int, j: int) -> bool:
@@ -161,16 +182,108 @@ def _draw_stick(g: QPainter, r: QRectF, colors: list) -> None:
             g.drawRoundedRect(QRectF(cell.left() + 1, cell.top() + 1, cell.width() - 2, cell.height() * .3), 1, 1)
 
 
+def _draw_lettering(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
+    """O letreiro AORUS aceso, como vem escrito na placa."""
+    font = QFont(g.font())
+    font.setPixelSize(40)
+    font.setWeight(QFont.Black)
+    font.setItalic(True)
+    font.setLetterSpacing(QFont.PercentageSpacing, 112)
+    path = QPainterPath()
+    path.addText(0, 0, font, "AORUS")
+    box = path.boundingRect()
+    k = min((r.width() - 4) / box.width(), r.height() * .62 / box.height())
+    g.save()
+    g.translate(r.center())
+    g.scale(k, k)
+    g.translate(-box.center())
+    if lit:
+        for width, alpha in ((9, .12), (5, .22)):
+            g.setPen(QPen(art._a(color, alpha), width / k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            g.drawPath(path)
+    g.setPen(Qt.NoPen)
+    g.setBrush(color)
+    g.drawPath(path)
+    g.restore()
+
+
+# Cabeça de águia de perfil, em coordenadas de 0 a 100 (desenho próprio, não é a arte da marca).
+_EAGLE = ((4, 58), (20, 34), (44, 20), (70, 18), (96, 6), (84, 30), (98, 28), (80, 48), (94, 50), (70, 64),
+          (82, 70), (54, 76), (40, 96), (36, 68), (48, 56), (30, 54), (22, 70), (20, 52))
+
+
+def _draw_eagle(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
+    k = min(r.width(), r.height()) / 100
+    o = QPointF(r.center().x() - 50 * k, r.center().y() - 50 * k)
+    head = QPolygonF([o + QPointF(x * k, y * k) for x, y in _EAGLE])
+    if lit:
+        art._halo(g, r.center(), 56 * k, 46 * k, color, .4)
+    g.setPen(QPen(art._a(color, .55), 3 * k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    g.setBrush(color)
+    g.drawPolygon(head)
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor("#0E1024"))
+    g.drawEllipse(o + QPointF(43 * k, 36 * k), 4.6 * k, 4.6 * k)   # o olho
+
+
+def _draw_ram_slots(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
+    """Quatro encaixes de memória em pé, com a luz correndo ao lado de cada um."""
+    h = min(r.height(), 96.0)
+    w = min(r.width(), h * 1.05)
+    left, top = r.center().x() - w / 2, r.center().y() - h / 2
+    step = w / 4
+    for i in range(4):
+        x = left + i * step + step * .14
+        if lit:
+            art._halo(g, QPointF(x + step * .58, r.center().y()), step * .5, h * .5, color, .34)
+        g.setPen(QPen(QColor(255, 255, 255, 60), 1))
+        g.setBrush(QColor("#171A2E"))
+        g.drawRoundedRect(QRectF(x, top + 7, step * .42, h - 14), 2, 2)
+        g.setPen(Qt.NoPen)
+        g.setBrush(QColor("#6E7491"))
+        for y in (top, top + h - 9):                                   # as travas
+            g.drawRoundedRect(QRectF(x - 1, y, step * .42 + 2, 9), 2, 2)
+        g.setBrush(color)
+        g.drawRoundedRect(QRectF(x + step * .52, top + 9, step * .13, h - 18), 2, 2)
+
+
+def _draw_pcie(g: QPainter, r: QRectF, color: QColor, lit: bool) -> None:
+    """O encaixe longo da placa de vídeo, com a trava na ponta e a luz na borda."""
+    w = min(r.width(), 190.0)
+    left, y = r.center().x() - w / 2, r.center().y()
+    slot = QRectF(left, y - 9, w - 13, 18)
+    if lit:
+        art._halo(g, QPointF(slot.center().x(), slot.bottom() + 5), w * .5, 20, color, .5)
+    g.setPen(QPen(QColor(255, 255, 255, 80), 1))
+    g.setBrush(QColor("#171A2E"))
+    g.drawRoundedRect(slot, 3, 3)
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor("#050610"))
+    groove = slot.adjusted(6, 6, -6, -6)
+    g.drawRect(groove)
+    g.setBrush(QColor("#6E7491"))
+    g.drawRect(QRectF(groove.left() + groove.width() * .15, groove.top() - 1, 3, groove.height() + 2))  # a chave
+    g.drawRoundedRect(QRectF(slot.right() + 3, y - 14, 10, 28), 3, 3)                                  # a trava
+    g.setBrush(color)
+    g.drawRoundedRect(QRectF(slot.left() + 4, slot.bottom() + 4, slot.width() - 8, 4), 2, 2)
+
+
+_BOARD_ART = {"aorus": _draw_lettering, "eagle": _draw_eagle, "ramslot": _draw_ram_slots, "pcie": _draw_pcie}
+
+
 def _draw(g: QPainter, r: QRectF, kind: str, colors: list, dark: bool, photo: bool = False) -> None:
     """A peça acesa com as cores que estão saindo agora."""
     body = QColor("#0E1024" if dark else "#2A2F4A")
     if kind == "ram":
         if not (photo and _draw_dominator(g, r, colors)):
             _draw_stick(g, r, colors)
+    elif kind in _BOARD_ART:
+        lit = bool(colors) and any(c.r + c.g + c.b > 12 for c in colors)
+        _BOARD_ART[kind](g, r, art.sample(colors, 1)[0], lit)
     elif kind in ("fan", "pump", "cooler"):
         size = min(r.width(), r.height())
         ring = QRectF(r.center().x() - size / 2, r.center().y() - size / 2, size, size)
-        g.setPen(Qt.NoPen)
+        g.setPen(QPen(QColor(255, 255, 255, 46), 1))     # a moldura aparece mesmo com a luz fraca
         g.setBrush(body)
         g.drawEllipse(ring)
         art.draw_ring(g, ring, colors)

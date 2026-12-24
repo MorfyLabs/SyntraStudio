@@ -15,6 +15,16 @@ from ..color import RGB
 UNLIT = QColor(104, 112, 160)
 
 
+def screen_color(r: int, g: int, b: int) -> QColor:
+    """A cor como aparece nos desenhos. O LED a 20% brilha bem na sala; o mesmo valor na tela some no fundo, então o
+    desenho clareia sem mudar o tom. Só a tela: o que vai para o aparelho não passa por aqui."""
+    top = max(r, g, b)
+    if not top:
+        return QColor(0, 0, 0)
+    k = (.55 * 255 + .45 * top) / top
+    return QColor(min(255, round(r * k)), min(255, round(g * k)), min(255, round(b * k)))
+
+
 def sample(colors: list[RGB], n: int) -> list[QColor]:
     """``n`` cores espalhadas pelos LEDs do aparelho; apagado vira um cinza azulado."""
     if not colors or not any(c.r + c.g + c.b > 12 for c in colors):
@@ -22,7 +32,7 @@ def sample(colors: list[RGB], n: int) -> list[QColor]:
     out = []
     for i in range(n):
         c = colors[min(len(colors) - 1, i * len(colors) // n)]
-        out.append(QColor(c.r, c.g, c.b) if c.r + c.g + c.b > 12 else QColor(UNLIT))
+        out.append(screen_color(c.r, c.g, c.b) if c.r + c.g + c.b > 12 else QColor(UNLIT))
     return out
 
 

@@ -182,9 +182,12 @@ XINPUT_BATTERY = {0: 5, 1: 30, 2: 65, 3: 100}
 
 
 def xinput_battery(kind: int, level: int) -> int | None:
-    """O nível só vale para bateria de tipo conhecido (2 = pilha alcalina, 3 = NiMH). Com o cabo (1), desconectado (0)
-    ou desconhecido (255) o Windows costuma mandar 0, que viraria um "5%" falso."""
-    return XINPUT_BATTERY.get(level) if kind in (2, 3) else None
+    """Tipo 2 (alcalina) e 3 (NiMH) valem sempre. No tipo desconhecido (255), comum em dongle de outra marca, vale o
+    nível acima de zero: o zero é o que o Windows manda sem saber, e viraria um "5%" falso. Cabo (1) e desconectado (0)
+    não têm nível."""
+    if kind == 255 and not level:
+        return None
+    return XINPUT_BATTERY.get(level) if kind in (2, 3, 255) else None
 
 
 def parse_xinput(buttons: int, lt: int, rt: int, lx: int, ly: int, rx: int, ry: int) -> PadState:

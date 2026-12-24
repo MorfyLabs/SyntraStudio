@@ -16,6 +16,7 @@ from ..isengard import (
     temperature_options,
 )
 from .pages import ZoneRow, page_base, section
+from . import art
 from .widgets import ThemedWidget, ToggleSwitch, button, label
 
 
@@ -35,7 +36,8 @@ class DisplayPreview(QWidget, ThemedWidget):
         self.update()
 
     def set_colors(self, colors: list) -> None:
-        picked = [colors[i * len(colors) // 24].to_hex() for i in range(24)] if colors else []
+        picked = [art.screen_color(c.r, c.g, c.b).name() for c in (colors[i * len(colors) // 24] for i in range(24))] \
+            if colors else []
         if picked != self.colors:
             self.colors = picked
             self.update()

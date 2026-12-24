@@ -145,10 +145,14 @@ class GamepadPage(QWidget):
         self.diag = label("", "muted", wrap=True)
         self.diag.setVisible(self.link is not None)
         self.diag.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.diag_copy = button("Copiar diagnóstico", "quiet")
+        self.diag_copy.setVisible(self.link is not None)
+        self.diag_copy.clicked.connect(self._copy_diag)
         self.pressed = label("Nenhum botão apertado", "muted")
         self.pressed.setAlignment(Qt.AlignHCenter)
         sl.addWidget(self.pressed)
         sl.addWidget(self.diag)
+        sl.addWidget(self.diag_copy, 0, Qt.AlignHCenter)
         self.editing = label("", "muted", wrap=True)
         self.editing.setVisible(bool(self.edit_game))
         if self.edit_game:
@@ -758,6 +762,13 @@ class GamepadPage(QWidget):
         return gp.apply_drift(pad.state, d) if d.get("on") else pad.state
 
     # -- ao vivo (chamado pelo relógio de 40 ms da janela) ------------------------------------
+    def _diag_text(self) -> str:
+        return f"{self.link.status()}\n{self.win.gamepads.xinput_battery_note()}"
+
+    def _copy_diag(self) -> None:
+        QGuiApplication.clipboard().setText(self._diag_text())
+        self.win.toast("Diagnóstico copiado: é só colar na conversa.", "success")
+
     def tick(self) -> None:
         self._tick()
 
@@ -777,7 +788,7 @@ class GamepadPage(QWidget):
                 self._finish_calibration()
         now = time.monotonic()
         if self.link is not None:
-            self.diag.setText(self.link.status())
+            self.diag.setText(self._diag_text())
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now
             self._update_virtual_info()

@@ -254,6 +254,11 @@ class GamepadService:
         err = self.vpads.error if self.vpads is not None else ""
         return f"Controle virtual indisponível: {err}" if err else "Ligando o controle virtual…"
 
+    def xinput_battery_note(self) -> str:
+        """O que o XInput respondeu sobre a bateria, sem interpretação (para o diagnóstico)."""
+        got = "; ".join(f"slot {slot}: tipo {t}, nível {n}" for slot, (t, n) in sorted(self._battery_raw.items()))
+        return f"XInput bateria: {got or 'sem resposta'}"
+
     def _feed_virtual(self, pad: Pad) -> None:
         cfg = self.drift_cfg(pad.id)
         on = bool(cfg.get("on")) and pad.family in ("ps5", "ps4", "xbox") and pad.id not in self._drift_blocked

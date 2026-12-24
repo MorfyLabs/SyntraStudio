@@ -281,6 +281,7 @@ def test_virtual_slot_never_steals_the_real_pad_and_loop_guard():
 
 def test_xinput_battery_level_only_counts_for_a_known_battery():
     assert [gp.xinput_battery(k, 0) for k in (0, 1, 2, 3, 255)] == [None, None, 5, 5, None]
+    assert [gp.xinput_battery(255, n) for n in (1, 2, 3)] == [30, 65, 100]
     assert [gp.xinput_battery(3, n) for n in (0, 1, 2, 3)] == [5, 30, 65, 100]
 
 

@@ -107,9 +107,11 @@ class Journal:
         return True
 
 
-def beat_for(pid: int, turn: int) -> bytes:
+def beat_for(pid: int, turn: int, size: int = 0) -> bytes:
+    """O aviso, completado até o tamanho do relatório de saída: o controle ignora o curto, mesmo que o Windows aceite."""
     other = EXTRA_BEATS.get(pid)
-    return other if other is not None and turn % 2 else HEARTBEAT
+    beat = other if other is not None and turn % 2 else HEARTBEAT
+    return beat.ljust(size, b"\0")
 
 
 class _Gip:
@@ -194,7 +196,13 @@ class GamesirLink:
         self.gip: set[int] = set()                 # PIDs que chegaram pelo XboxGIP
         self.gip_open: bool | None = None
         self.frames = {"HID": 0, "GIP": 0}         # quadros com o formato esperado
-        self.refused = False
+        self.state = "parado"
+        self.opened = 0
+        self.out_len = 0
+        self.sent = {True: 0, False: 0}
+        self.raw: dict[int, int] = {}
+        self.empty = 0
+        self.last = ""
         self._listed: set[str] = set()
         self._stop: threading.Event | None = None
 
@@ -232,7 +240,7 @@ class GamesirLink:
                 if now - beat >= BEAT:
                     beat, turn = now, turn + 1
                     for _tag, handle, _vendor, pid in handles:
-                        handle.write(beat_for(pid, turn))
+                        self._beat(handle, pid, turn)
                 for _tag, handle, _vendor, pid in handles:
                     found = parse_hid(handle.read(50) or b"", now, pid)
                     if found is not None and found.battery is not None:
@@ -244,13 +252,31 @@ class GamesirLink:
             for _tag, handle, _vendor, _pid in handles:
                 handle.close()
 
+    def _beat(self, handle, pid: int, turn: int) -> bool:
+        size = handle.pad.output_len
+        ok = bool(handle.write(beat_for(pid, turn, size)))
+        self.sent[ok] += 1
+        self.out_len = size
+        return ok
+
+    def _count(self, report: bytes) -> None:
+        """Tudo o que chega pelo HID, válido ou não (sem isto "0 quadros" não diz nada)."""
+        rid = report[0]
+        self.raw[rid] = self.raw.get(rid, 0) + 1
+        if rid == 0x12 and len(report) > 4 and not any(report[1:5]):
+            self.empty += 1
+        self.last = (report[:8] + (report[34:38] if len(report) > 37 else b"") + report[58:64]).hex(" ")
+
     def status(self) -> str:
-        """Uma linha para a página do controle: é o que falta para saber por que não lê."""
+        """Para a página do controle e o botão Copiar: é o que falta para saber por que não lê."""
         hid = "; ".join(f"{pid:04X} ({', '.join(f'{u:04X}' for u in sorted(pages))})"
                         for pid, pages in sorted(self.collections.items())) or "nada"
-        gip = ", ".join(f"{p:04X}" for p in sorted(self.gip)) or ("nada" if self.gip_open else "fechado")
-        text = f"Diagnóstico GameSir · USB: {hid} · Xbox: {gip} · quadros: {self.frames['HID']}/{self.frames['GIP']}"
-        return text + (" · aviso recusado" if self.refused else "")
+        got = ", ".join(f"{rid:02X}×{n}" for rid, n in sorted(self.raw.items())) or "nada"
+        return (f"Diagnóstico GameSir · USB: {hid}\n"
+                f"canal {self.state} · abertos: {self.opened} · saída: {self.out_len} bytes · "
+                f"avisos ok/falha: {self.sent[True]}/{self.sent[False]}\n"
+                f"recebidos: {got} · vazios: {self.empty} · válidos: {self.frames['HID']}/{self.frames['GIP']}\n"
+                f"último: {self.last or '-'}")
 
     def forget(self) -> None:
         self.reading = None
@@ -287,6 +313,7 @@ class GamesirLink:
             h = hidwin.open_path(path)
             if h is None:
                 log.info("GameSir: coleção que não abre: %s", path)
+                self.last = "uma coleção não abriu" 
                 continue
             try:
                 caps = hidwin.caps(h)
@@ -324,6 +351,8 @@ class GamesirLink:
             from .trigger_rumble import TriggerRumble
 
             handles = self._open_hid()
+            self.opened = len(handles)
+            self.state = "lendo"
             try:
                 gip = _Gip()
                 self.gip_open = True
@@ -344,8 +373,7 @@ class GamesirLink:
                             self._raw("GIP não aceitou o aviso", bytes([sequence]), 3)
                     turn += 1
                     for tag, handle, vendor, pid in handles:
-                        if vendor and not handle.write(beat_for(pid, turn)):
-                            self.refused = True
+                        if vendor and not self._beat(handle, pid, turn):
                             self._raw(f"{tag} não aceitou o aviso", bytes([sequence]), 3)
                     for i, value in enumerate(windows.buttons()):
                         self._raw(f"Windows controle {i} botões", value.to_bytes(4, "big"))
@@ -385,13 +413,15 @@ class GamesirLink:
                         handle.close()
                         continue
                     if report:
+                        self._count(report)
                         if vendor:
                             found = parse_hid(report, now, pid)
                             self.frames["HID"] += found is not None
                             self._take(found)
                         self._raw(tag, report, 60, (5, 6, 58, 59, 60, 61, 63) if pid in PIDS_8K else (5, 6, 58, 59, 60, 61))
                 stop.wait(.002)
-        except Exception:  # noqa: BLE001 - leitura extra nunca derruba o app
+        except Exception as exc:  # noqa: BLE001 - leitura extra nunca derruba o app
+            self.state = f"parou com erro: {type(exc).__name__}: {exc}"
             log.exception("GameSir: canal próprio")
         finally:
             for _tag, handle, _vendor, _pid in handles:

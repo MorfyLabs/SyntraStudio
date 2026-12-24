@@ -282,7 +282,9 @@ DEVICE_ICONS = [("keyboard", "Teclado"), ("mouse", "Mouse"), ("motherboard", "Pl
                 ("cooler", "Radiador / cooler"), ("strip", "Fita de LED"), ("case", "Gabinete"), ("headset", "Headset"),
                 ("speaker", "Caixa de som"), ("light", "Luminária"), ("generic", "Outro")]
 ZONE_KINDS = [("strip", "Fita de LED"), ("fan", "Fan"), ("pump", "Bomba do water cooler"), ("cooler", "Radiador / cooler"),
-              ("case", "Gabinete"), ("light", "Luminária"), ("generic", "Outro")]
+              ("case", "Gabinete"), ("light", "Luminária"),
+              ("aorus", "Letreiro AORUS"), ("eagle", "Símbolo da águia"), ("ramslot", "Slots de memória"),
+              ("pcie", "Slot PCI Express"), ("generic", "Outro")]
 ICON_NAMES = dict(DEVICE_ICONS)
 
 
@@ -299,6 +301,13 @@ def _draw_icons() -> None:
                 for q in pts[1:]:
                     p.lineTo(*q)
         return fn
+
+    add("aorus", lines([(3, 18), (8, 6), (13, 18)], [(5, 14), (11, 14)], [(16, 7), (21, 7)], [(16, 12), (20, 12)],
+                       [(16, 17), (21, 17)]))
+    add("eagle", lines([(3, 14), (7, 8), (13, 6), (21, 3), (18, 9), (21, 10), (15, 15), (10, 21), (9, 15), (12, 12),
+                        (7, 12), (5, 17), (3, 14)]))
+    add("ramslot", lines([(5, 4), (5, 20)], [(10, 4), (10, 20)], [(14, 4), (14, 20)], [(19, 4), (19, 20)]))
+    add("pcie", lines([(3, 9), (18, 9), (18, 15), (3, 15), (3, 9)], [(7, 12), (15, 12)], [(20, 7), (20, 17)]))
 
     def user(p):
         p.addEllipse(QPointF(12, 8), 4, 4)

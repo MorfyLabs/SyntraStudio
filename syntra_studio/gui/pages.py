@@ -524,8 +524,9 @@ class ZoneRow(QFrame):
         self._sync_power()
 
     def _update_kind(self) -> None:
-        kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind") or (
-            outputs.default_kind(self.device, self.zi) if self.card is not None else "strip")
+        meta = self.win.prefs.zone_meta(self.device.id, self.zi)
+        kind = (outputs.card_kind(self.device, self.zi, meta, meta.get("name") or self.page.output_name(self.zi))
+                if self.card is not None else meta.get("kind") or "strip")
         self.kind.setIcon(make_icon(kind, self.win.palette.text, 20))
         self.kind.setToolTip(f"Tipo: {dict(ZONE_KINDS).get(kind, 'Outro')} (clique para mudar)")
 
@@ -539,6 +540,7 @@ class ZoneRow(QFrame):
         self.win.prefs.set_zone(self.device.id, self.zi, name=self.name.text().strip())
         self.win.save_prefs()
         self._update_card()
+        self._update_kind()
         self.win.canvas_page.refresh()
 
     def _update_card(self) -> None:
@@ -558,9 +560,8 @@ class ZoneRow(QFrame):
             state = dict(commander_xt.FAN_TYPES).get(n, f"{n} LEDs").split(" (")[0]
         else:
             state = f"{n} LED{'s' if n != 1 else ''}"
-        own_kind = outputs.default_kind(d, zi)
-        kind = own_kind if own_kind == "ram" else meta.get("kind") or own_kind
-        self.card.set_info(meta.get("name") or self.page.output_name(zi), state, kind, not n or self._is_off())
+        name = meta.get("name") or self.page.output_name(zi)
+        self.card.set_info(name, state, outputs.card_kind(d, zi, meta, name), not n or self._is_off())
 
     def _resize(self) -> None:
         if self.spin.value() != self.device.zones[self.zi].led_count:
