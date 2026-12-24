@@ -144,13 +144,12 @@ _G7_ROUND = {"south": (344.4, 98.5, 14.8, 14.0), "east": (375.2, 70.4, 14.7, 14.
              "west": (313.8, 69.8, 14.7, 14.2), "north": (344.5, 42.1, 14.5, 14.1),     # foto ampliada
              "select": (173.4, 34.8, 9.9, 8.9), "start": (282.4, 34.8, 9.9, 8.9), "home": (228.0, 46.9, 17.2, 15.2)}
 _G7_DPAD = (166.6, 134.4, 32.6, 30.6)
+_G7_PILLS = {"share": (215.3, 74.0, 25.2, 13.0), "m": (215.0, 160.5, 26.0, 14.0)}
 _G7_DPAD_ANGLE = {"right": 0, "up": 90, "left": 180, "down": 270}
 # de costas (385x274): a esquerda da imagem é o lado direito do controle. Travas, pás e contatos ficam parados.
 _PHOTO_BACK = _PHOTO.parent.parent / "gamesir-g7-costas.png"
 _G7_BACK_MINI = {"R5": ((114.7, 32.2), (115.6, 25.0), (119.4, 18.9), (126.7, 15.6), (135.6, 15.0), (142.2, 17.8), (144.7, 22.2), (144.4, 30.0), (140.0, 32.4), (128.9, 32.9), (117.8, 33.9)),
                     "L5": ((241.1, 21.7), (243.9, 17.2), (250.0, 15.6), (260.6, 16.1), (267.8, 21.1), (269.7, 26.7), (270.0, 32.2), (266.1, 33.9), (258.3, 32.8), (247.2, 31.7), (241.4, 30.6))}
-_G7_BACK_BUMPERS = {"r1": ((63.9, 21.1), (68.9, 13.9), (78.9, 9.4), (93.3, 5.8), (108.9, 4.9), (124.4, 6.4), (131.7, 11.7), (130.6, 15.0), (116.7, 22.0), (97.8, 21.8), (76.7, 20.4)),
-                    "l1": ((255.0, 8.3), (261.7, 5.6), (280.6, 5.0), (296.1, 7.2), (309.4, 11.1), (322.8, 19.4), (326.7, 24.7), (309.4, 21.8), (282.8, 22.0), (269.4, 22.2), (261.7, 15.6), (253.9, 14.4))}
 _G7_FRONT_BUMPERS = {"l1": ((70, 22), (80, 12), (95, 5), (112, .5), (140, 0), (151, 3), (140, 5.5), (120, 8), (100, 12), (82, 18)),
                      "r1": ((386, 22), (377, 12), (362, 5), (345, .5), (315, 0), (302, 3), (315, 5.5), (335, 8), (355, 12),
                             (374, 18))}
@@ -476,6 +475,10 @@ class PadView(QWidget, ThemedWidget):
                 g.setPen(lit_pen)
                 g.setBrush(fill(170))
                 g.drawEllipse(c, rx, ry)
+        for key, (x, y, w, h) in _G7_PILLS.items():   # Share e M: sem sinal no XInput, só acendem se ele existir
+            g.setPen(lit_pen if key in b else QPen(QColor(255, 255, 255, 190), 1.0, Qt.DashLine))
+            g.setBrush(fill(170) if key in b else Qt.NoBrush)
+            g.drawRoundedRect(QRectF(x, y, w, h), h / 2, h / 2)
         cx, cy, rx, ry = _G7_DPAD
         disc = QRectF(cx - rx, cy - ry, 2 * rx, 2 * ry)
         for key, angle in _G7_DPAD_ANGLE.items():
@@ -514,12 +517,19 @@ class PadView(QWidget, ThemedWidget):
             g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, f"{name}  {round(min(1.0, math.hypot(x, y)) * 100)}%", 21, "#FFFFFF")
 
+        for name, key, x in (("LB", "l1", 112.0), ("RB", "r1", 344.0)):     # nomes em cima das peças, na frente
+            on = key in b
+            chip = QRectF(ox + x * k - 29, oy - 40, 58, 34)
+            g.setPen(QPen(QColor("#FFFFFF" if on else self.palette_.line), 1.5))
+            g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
+            g.drawRoundedRect(chip, 17, 17)
+            self._text(g, chip, name, 20, "#FFFFFF")
         self._photo_g7_back(g, QRectF(540, 115, 452, 452 * 274 / 385))
         for r, text in ((QRectF(ox, 462, 500, 30), "Frente"), (QRectF(540, 462, 452, 30), "Costas")):
             self._text(g, r, text, 22, self.palette_.muted)
 
     def _photo_g7_back(self, g: QPainter, target: QRectF) -> None:
-        """De costas: LB/RB acendem e LT/RT enchem de cima para baixo conforme o aperto, com a % em cima."""
+        """De costas: LT/RT enchem de cima para baixo conforme o aperto, com a % em cima; L4/R4/L5/R5 contornados."""
         photo = _g7_back()
         if photo.isNull():
             return
@@ -544,16 +554,12 @@ class PadView(QWidget, ThemedWidget):
                 g.setPen(QPen(QColor("#FFFFFF"), 1.4))
                 g.setBrush(Qt.NoBrush)
                 g.drawPath(path)
-        for key, points in _G7_BACK_BUMPERS.items():
-            if key in b:
-                color = QColor(accent)
-                color.setAlpha(210)
-                g.setPen(QPen(QColor("#FFFFFF"), 1.6))
-                g.setBrush(color)
-                g.drawPath(_contour(points))
-        for points in (*_G7_PADDLES.values(), *_G7_BACK_MINI.values()):
-            g.setPen(QPen(QColor(255, 255, 255, 190), 1.4, Qt.DashLine))
-            g.setBrush(Qt.NoBrush)
+        for name, points in (*_G7_PADDLES.items(), *_G7_BACK_MINI.items()):
+            on = name.lower() in b
+            g.setPen(QPen(QColor("#FFFFFF"), 1.6) if on else QPen(QColor(255, 255, 255, 190), 1.4, Qt.DashLine))
+            color = QColor(accent)
+            color.setAlpha(190)
+            g.setBrush(color if on else Qt.NoBrush)
             g.drawPath(_contour(points))
         g.restore()
         for name, points in (*_G7_PADDLES.items(), *_G7_BACK_MINI.items()):
@@ -571,13 +577,6 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(self._grad(chip) if value > .004 else QColor(self.palette_.bg))
             g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, f"{name}  {round(value * 100)}%", 21, "#FFFFFF")
-        for name, key, x in (("LB", "l1", 228.0), ("RB", "r1", 157.0)):     # ao lado de LT e RT
-            on = key in b
-            chip = QRectF(target.left() + x * target.width() / photo.width() - 29, target.top() - 44, 58, 34)
-            g.setPen(QPen(QColor("#FFFFFF" if on else self.palette_.line), 1.5))
-            g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
-            g.drawRoundedRect(chip, 17, 17)
-            self._text(g, chip, name, 20, "#FFFFFF")
 
     # ------------------------------------------------------------------ desenho a partir do SVG
     def _svg_pad(self, g: QPainter, name: str, spec: dict) -> None:

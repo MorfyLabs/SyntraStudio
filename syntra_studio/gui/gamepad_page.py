@@ -129,7 +129,7 @@ class GamepadPage(QWidget):
 
         # -- esquerda: o controle, sempre à vista -----------------------------------------------
         real = pad is not None and photo_model(pad) is not None
-        hint = ("Os botões acendem na foto de frente, LB e RB nas duas, LT e RT na de costas. L4, R4, L5, R5, o M "
+        hint = ("Os botões acendem na foto de frente, inclusive LB e RB; LT e RT na de costas. L4, R4, L5, R5, o M "
                 "e o Share ainda não são identificados." if real else
                 "Aperte qualquer botão: ele acende no desenho. Gatilhos e analógicos mostram quanto estão "
                 "apertados/inclinados.")
