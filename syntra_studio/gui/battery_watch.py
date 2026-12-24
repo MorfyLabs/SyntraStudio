@@ -13,8 +13,10 @@ from ..config import config_dir
 
 log = logging.getLogger(__name__)
 
-TICK_MS = 30_000
-USB_EVERY = 300.0       # mouse e fone: uma pergunta a cada 5 min (só leitura)
+TICK_MS = 5_000
+USB_EVERY = 60.0        # mouse e fone: uma pergunta por minuto (só leitura)
+USB_RETRY = 20.0        # não respondeu (dormindo): tenta de novo logo
+GAMESIR_EVERY = 300.0
 
 
 class BatteryWatch(QObject):
@@ -27,6 +29,8 @@ class BatteryWatch(QObject):
         self.read.connect(self.take)
         self._next_usb = 0.0
         self._busy = False
+        self._next_gamesir = 0.0
+        self._seen: frozenset = frozenset()
         self.timer = QTimer(self, interval=TICK_MS)
         self.timer.timeout.connect(self.tick)
         self.timer.start()
@@ -45,35 +49,86 @@ class BatteryWatch(QObject):
                 self.take(pad.id, name, state.battery, state.charging, coarse=pad.kind != "dualsense")
         self._ask_usb()
         self.book.save()
+        self.apply()
         self._tray()
 
+    def _device(self, kind: str):
+        if kind == "mouse":
+            return next((p for p in self.win.peripherals if p.controllable), None)
+        return next((p for p in self.win.peripherals if jbl_proto.USB_ID in p.ids), None)
+
+    def peripherals_changed(self) -> None:
+        """Mouse ou fone apareceu: pergunta já, sem esperar o relógio."""
+        seen = frozenset(p.key for p in self.win.peripherals)
+        if seen - self._seen:
+            self._next_usb = 0.0
+            self._ask_usb()
+        self._seen = seen
+        self.apply()
+
+    def feed(self, kind: str, level, charging: bool = False) -> None:
+        """Leitura que uma página fez: vale também para os cartões."""
+        p = self._device(kind)
+        if p is not None and level is not None:
+            self.take(p.key, self.win.prefs.device_name(p.key, p.name), level, charging, coarse=kind == "mouse")
+
+    def level(self, kind: str) -> tuple[int, bool] | None:
+        p = self._device(kind)
+        item = self.book.items.get(p.key) if p is not None else None
+        return (item["level"], item.get("charging", False)) if item else None
+
+    def apply(self) -> None:
+        """Põe o selo em cada cartão: faixa de Dispositivos e Início."""
+        now = time.time()
+        cards = [(key.split(":", 1)[1], it) for key, it in self.win.nav_items.items()
+                 if key.startswith(("dev:", "pad:", "periph:"))]
+        home = getattr(self.win, "home_page", None)
+        cards += list(home.bars.items()) if home is not None else []
+        for dev_id, card in cards:
+            item = self.book.items.get(dev_id)
+            found = None if item is None else (item["level"], item.get("charging", False),
+                                               now - item.get("at", 0) > STALE)
+            if found != card.battery:
+                card.battery = found
+                card.update()
+
     def _ask_usb(self) -> None:
-        gamesir = any(self.win.gamepads.is_gamesir(p) for p in self.win.gamepads.pads())
-        mouse = next((p for p in self.win.peripherals if p.controllable), None)
-        phone = next((p for p in self.win.peripherals if jbl_proto.USB_ID in p.ids), None)
         now = time.monotonic()
-        if self._busy or now < self._next_usb or not (mouse or phone or gamesir):
+        gamesir = (any(self.win.gamepads.is_gamesir(p) for p in self.win.gamepads.pads())
+                   and now >= self._next_gamesir)
+        mouse, phone = self._device("mouse"), self._device("headset")
+        if self._busy or not ((mouse or phone) and now >= self._next_usb or gamesir):
             return
-        self._busy, self._next_usb = True, now + USB_EVERY
-        wanted = [(p.key, self.win.prefs.device_name(p.key, p.name), p is mouse) for p in (mouse, phone) if p]
+        wanted = []
+        if now >= self._next_usb:
+            wanted = [(p.key, self.win.prefs.device_name(p.key, p.name), p is mouse) for p in (mouse, phone) if p]
+        self._busy = True
+        if wanted:
+            self._next_usb = now + USB_EVERY
+        if gamesir:
+            self._next_gamesir = now + GAMESIR_EVERY
 
         def job() -> None:
             try:
-                if gamesir:
-                    try:
-                        self.win.gamepads.gamesir.poll_battery()
-                    except Exception as exc:       # noqa: BLE001
-                        log.info("bateria do GameSir: %s", exc)
-                for key, name, is_mouse in wanted:
+                for key, name, is_mouse in wanted:       # antes do GameSir, que demora mais
+                    level, charging = None, False
                     try:
                         if is_mouse:
                             level, charging, _stage = mouse_hid.read_status()
                         else:
                             state = jbl_hid.run(lambda head: head.read())
-                            level, charging = (state.battery, False) if state and state.connected else (None, False)
-                        self.read.emit(key, name, level, bool(charging))
+                            level = state.battery if state and state.connected else None
                     except Exception as exc:       # noqa: BLE001 - aparelho que caiu não derruba nada
                         log.info("bateria de %s: %s", name, exc)
+                    if level is None:
+                        self._next_usb = min(self._next_usb, time.monotonic() + USB_RETRY)
+                    else:
+                        self.read.emit(key, name, level, bool(charging))
+                if gamesir:
+                    try:
+                        self.win.gamepads.gamesir.poll_battery()
+                    except Exception as exc:       # noqa: BLE001
+                        log.info("bateria do GameSir: %s", exc)
             except RuntimeError:
                 pass                               # o app fechou no meio
             finally:
@@ -82,7 +137,10 @@ class BatteryWatch(QObject):
         threading.Thread(target=job, name="bateria", daemon=True).start()
 
     def take(self, key: str, name: str, level, charging: bool = False, coarse: bool = False) -> None:
-        if self.book.update(key, name, level, charging, low=self.win.prefs.battery_low, coarse=coarse):
+        coarse = coarse or key.startswith("mouse-")
+        warn = self.book.update(key, name, level, charging, low=self.win.prefs.battery_low, coarse=coarse)
+        self.apply()
+        if warn:
             text = f"{name}: bateria em {level}%"
             self.win.toast(text, "warning")
             if self.win.tray:

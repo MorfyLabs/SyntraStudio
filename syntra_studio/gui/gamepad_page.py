@@ -142,9 +142,13 @@ class GamepadPage(QWidget):
         self.view.setMinimumHeight(350 if real else 430)
         sl.addWidget(self.view, 1)
         self.link = win.gamepads.gamesir if real else None
+        self.diag = label("", "muted", wrap=True)
+        self.diag.setVisible(self.link is not None)
+        self.diag.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.pressed = label("Nenhum botão apertado", "muted")
         self.pressed.setAlignment(Qt.AlignHCenter)
         sl.addWidget(self.pressed)
+        sl.addWidget(self.diag)
         self.editing = label("", "muted", wrap=True)
         self.editing.setVisible(bool(self.edit_game))
         if self.edit_game:
@@ -772,6 +776,8 @@ class GamepadPage(QWidget):
             if time.monotonic() >= self._cal_until:
                 self._finish_calibration()
         now = time.monotonic()
+        if self.link is not None:
+            self.diag.setText(self.link.status())
         if now - getattr(self, "_vinfo_at", 0) > 1.0:
             self._vinfo_at = now
             self._update_virtual_info()

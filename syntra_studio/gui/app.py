@@ -801,6 +801,7 @@ class MainWindow(QMainWindow):
         log.info("mouse/fone: %s", [f"{p.name} [{p.ids}]" for p in self.peripherals] or "nenhum")
         self._rebuild_periph_nav()
         self.home_page.rebuild()
+        self.battery_watch.peripherals_changed()
         if self.current.startswith("periph:") and not any(f"periph:{p.key}" == self.current for p in self.peripherals):
             self.go("all")
         self._mark_nav()
@@ -830,6 +831,8 @@ class MainWindow(QMainWindow):
             if not self.scanning:
                 self.scan()
         self._rebuild_pad_nav()
+        if getattr(self, "battery_watch", None) is not None:
+            self.battery_watch.apply()
         self.dev_empty.setVisible(not self.devices and not self.gamepads.pads()
                                   and not (self.isengard.status().detected))
         if self.current.startswith("pad:") and self.gamepads.pad(self.current[4:]) is None:

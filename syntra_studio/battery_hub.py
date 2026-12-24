@@ -16,6 +16,7 @@ MAX_SAMPLES = 400           # por aparelho
 AGAIN = 600                 # mesmo nível: anota de novo só depois disto
 STALE = 900                 # leitura mais velha que isso é "última leitura"
 MIN_SPAN = 20 * 60          # menos que isso não dá previsão
+RISE = 3                    # leituras mais altas seguidas para valer como recarga
 
 
 class BatteryBook:
@@ -40,8 +41,16 @@ class BatteryBook:
         now = time.time() if now is None else now
         item = self.items.setdefault(key, {"samples": []})
         samples = item["samples"]
-        if charging or (samples and level > samples[-1][1] + 2):
-            samples.clear()                              # carregou: a descarga recomeça
+        rising = bool(samples) and level > samples[-1][1] + 2
+        item["rise"] = item.get("rise", 0) + 1 if rising and not charging else 0
+        if charging or item["rise"] >= RISE:             # carregou de verdade: a descarga recomeça
+            samples.clear()
+            item["rise"] = 0
+            if charging or level > low + 5:
+                self._warned.discard(key)
+        elif rising:                                     # o nível balança (20/30/20): espera se firmar
+            item.update(name=name, level=level, charging=False, at=now, coarse=coarse)
+            return False
         if not samples or samples[-1][1] != level or now - samples[-1][0] >= AGAIN:
             samples.append([now, level])
             del samples[:-MAX_SAMPLES]
@@ -49,8 +58,6 @@ class BatteryBook:
         while samples and now - samples[0][0] > KEEP:
             samples.pop(0)
         item.update(name=name, level=level, charging=bool(charging), at=now, coarse=coarse)
-        if charging or (low and level > low + 5):
-            self._warned.discard(key)
         if low and not charging and level <= low and key not in self._warned:
             self._warned.add(key)
             return True

@@ -28,7 +28,8 @@ BEAT = .5                       # intervalo do "estou aqui"
 FRESH = 1.0                     # botões mais velhos que isso não valem
 BATTERY_FRESH = 600.0           # bateria mais velha que isso não é mais "agora"
 PIDS_8K = {0x10B8, 0x10C8}      # só neles o L5/R5 do HID está no byte 63
-HEARTBEATS = (b"\x0f\x0b\x00", b"\x0f\xf2\x00")   # um por vez: o controle descarta comandos colados
+HEARTBEAT = b"\x0f\xf2\x00"
+EXTRA_BEATS = {0x6701: b"\x0f\x0b\x00"}   # o receptor do G7 Pro comum pede os dois, um por vez
 MAX_LINES = 600                 # linhas de registro por sessão
 PER_KEY = 150                   # por origem
 MIN_GAP = .25
@@ -104,6 +105,11 @@ class Journal:
         self._count[key] = self._count.get(key, 0) + 1
         self.left -= 1
         return True
+
+
+def beat_for(pid: int, turn: int) -> bytes:
+    other = EXTRA_BEATS.get(pid)
+    return other if other is not None and turn % 2 else HEARTBEAT
 
 
 class _Gip:
@@ -184,6 +190,12 @@ class GamesirLink:
     def __init__(self) -> None:
         self.reading: Reading | None = None
         self.journal = Journal()
+        self.collections: dict[int, set] = {}      # PID -> usage pages HID vistas
+        self.gip: set[int] = set()                 # PIDs que chegaram pelo XboxGIP
+        self.gip_open: bool | None = None
+        self.frames = {"HID": 0, "GIP": 0}         # quadros com o formato esperado
+        self.refused = False
+        self._listed: set[str] = set()
         self._stop: threading.Event | None = None
 
     def start(self) -> None:
@@ -219,8 +231,8 @@ class GamesirLink:
                 now = time.monotonic()
                 if now - beat >= BEAT:
                     beat, turn = now, turn + 1
-                    for _tag, handle, _vendor, _pid in handles:
-                        handle.write(HEARTBEATS[turn % 2])
+                    for _tag, handle, _vendor, pid in handles:
+                        handle.write(beat_for(pid, turn))
                 for _tag, handle, _vendor, pid in handles:
                     found = parse_hid(handle.read(50) or b"", now, pid)
                     if found is not None and found.battery is not None:
@@ -231,6 +243,14 @@ class GamesirLink:
         finally:
             for _tag, handle, _vendor, _pid in handles:
                 handle.close()
+
+    def status(self) -> str:
+        """Uma linha para a página do controle: é o que falta para saber por que não lê."""
+        hid = "; ".join(f"{pid:04X} ({', '.join(f'{u:04X}' for u in sorted(pages))})"
+                        for pid, pages in sorted(self.collections.items())) or "nada"
+        gip = ", ".join(f"{p:04X}" for p in sorted(self.gip)) or ("nada" if self.gip_open else "fechado")
+        text = f"Diagnóstico GameSir · USB: {hid} · Xbox: {gip} · quadros: {self.frames['HID']}/{self.frames['GIP']}"
+        return text + (" · aviso recusado" if self.refused else "")
 
     def forget(self) -> None:
         self.reading = None
@@ -281,8 +301,11 @@ class GamesirLink:
             except ValueError:
                 pid = 0
             tag = f"{pid:04X} {caps.UsagePage:04X}:{caps.Usage:04X} #{len(found)}"
-            log.info("GameSir: coleção %s, entrada %d, saída %d, %s", tag, caps.InputReportByteLength,
-                     caps.OutputReportByteLength, path)
+            self.collections.setdefault(pid, set()).add(caps.UsagePage)
+            if path not in self._listed:
+                self._listed.add(path)
+                log.info("GameSir: coleção %s, entrada %d, saída %d, %s", tag, caps.InputReportByteLength,
+                         caps.OutputReportByteLength, path)
             if caps.InputReportByteLength:
                 pad = gw.HidPad(path, GAMESIR, 0, "", "", caps.Usage, caps.InputReportByteLength,
                                 caps.OutputReportByteLength, 0)
@@ -303,8 +326,10 @@ class GamesirLink:
             handles = self._open_hid()
             try:
                 gip = _Gip()
+                self.gip_open = True
                 log.info("GameSir: XboxGIP aberto")
             except OSError as exc:
+                self.gip_open = False
                 log.info("GameSir: XboxGIP %s", exc)
             windows = TriggerRumble()                 # o Windows.Gaming.Input tem bits próprios para as pás
             pads: set[int] = set()                    # aparelhos GIP da GameSir
@@ -318,8 +343,9 @@ class GamesirLink:
                         if not gip.write(gip_message(device, GIP_VENDOR_OUT, sequence, b"\xf2\x00")):
                             self._raw("GIP não aceitou o aviso", bytes([sequence]), 3)
                     turn += 1
-                    for tag, handle, vendor, _pid in handles:
-                        if vendor and not handle.write(HEARTBEATS[turn % 2]):
+                    for tag, handle, vendor, pid in handles:
+                        if vendor and not handle.write(beat_for(pid, turn)):
+                            self.refused = True
                             self._raw(f"{tag} não aceitou o aviso", bytes([sequence]), 3)
                     for i, value in enumerate(windows.buttons()):
                         self._raw(f"Windows controle {i} botões", value.to_bytes(4, "big"))
@@ -341,9 +367,12 @@ class GamesirLink:
                             log.info("GameSir: XboxGIP aparelho %04X:%04X", vid, pid)
                             if vid == GAMESIR:
                                 pads.add(device)
+                                self.gip.add(pid)
                         elif device in pads:
                             if command == GIP_VENDOR_IN:
-                                self._take(parse_vendor(payload, now))
+                                found = parse_vendor(payload, now)
+                                self.frames["GIP"] += found is not None
+                                self._take(found)
                             self._raw(f"GIP comando {command:02X}", payload, 60,
                                       (51, 52, 53, 54) if command == GIP_VENDOR_IN else ())
                 for entry in list(handles):
@@ -357,7 +386,9 @@ class GamesirLink:
                         continue
                     if report:
                         if vendor:
-                            self._take(parse_hid(report, now, pid))
+                            found = parse_hid(report, now, pid)
+                            self.frames["HID"] += found is not None
+                            self._take(found)
                         self._raw(tag, report, 60, (5, 6, 58, 59, 60, 61, 63) if pid in PIDS_8K else (5, 6, 58, 59, 60, 61))
                 stop.wait(.002)
         except Exception:  # noqa: BLE001 - leitura extra nunca derruba o app

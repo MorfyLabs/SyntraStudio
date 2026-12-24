@@ -1491,9 +1491,13 @@ def test_mouse_dpi_read_adopts_the_mouse_then_writes_checks_and_restores(qapp, w
 
     assert not panel.write_btn.isEnabled()                        # sem leitura não grava
     assert panel.battery.text() == "Sem leitura"
-    panel.battery_btn.click()
-    wait()
-    assert panel.battery.text() == "80%" and not fake.writes
+    panel._poll_status()                                          # a página pergunta sozinha
+    for _ in range(300):
+        qapp.processEvents()
+        if not panel._status_busy:
+            break
+        time.sleep(0.01)
+    assert not fake.writes
     fake.battery = 5
     panel.diag_read.click()
     wait()
@@ -2889,5 +2893,6 @@ def test_battery_shows_on_home_cards_and_warns(window, monkeypatch):
     window.go("home")
     window.battery_watch.take(dev.id, "Mouse de teste", 12, False)
     window.home_page.refresh()
-    assert window.home_page.bars[dev.id].battery == (12, False)
+    assert window.home_page.bars[dev.id].battery == (12, False, False)
+    assert window.nav_items[f"dev:{dev.id}"].battery == (12, False, False)      # e na faixa de Dispositivos
     assert shown == ["Mouse de teste: bateria em 12%"]

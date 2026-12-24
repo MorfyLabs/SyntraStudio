@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 
 from collections import deque
 from typing import TYPE_CHECKING
@@ -11,7 +10,6 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from ..battery_hub import STALE
 from .. import fans as fan_model
 from .. import overlay as overlay_model
 from ..games import GAMES
@@ -43,7 +41,7 @@ class DeviceCard(QAbstractButton, ThemedWidget):
         self.name = name
         self.icon_name = icon
         self.colors: list = []
-        self.battery: tuple[int, bool] | None = None
+        self.battery: tuple[int, bool, bool] | None = None     # (nível, carregando, leitura velha)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(name)
@@ -78,38 +76,7 @@ class DeviceCard(QAbstractButton, ThemedWidget):
         hot = self.underMouse() or self.hasFocus()
         paint_device_card(self, g, r, p, self.name, self.icon_name, self.photo() if self.photo else None,
                           self.colors, hot)
-        if self.battery is not None:
-            self._paint_battery(g, p)
         g.end()
-
-    def set_battery(self, level: int | None, charging: bool = False, text: str = "") -> None:
-        found = None if level is None else (level, charging)
-        if text:
-            self.setToolTip(f"Abrir {self.name}\n{text}")
-        if found != self.battery:
-            self.battery = found
-            self.update()
-
-    def _paint_battery(self, g: QPainter, p) -> None:
-        level, charging = self.battery
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor(0, 0, 0, 120))                      # legível por cima da foto
-        g.drawRoundedRect(QRectF(7, 9, 66, 21), 10, 10)
-        body = QRectF(12, 14, 22, 11)
-        g.setPen(QPen(QColor(p.muted), 1.2))
-        g.setBrush(Qt.NoBrush)
-        g.drawRoundedRect(body, 3, 3)
-        g.setPen(Qt.NoPen)
-        g.setBrush(QColor(p.muted))
-        g.drawRect(QRectF(body.right() + 1.5, 17, 2, 5))
-        g.setBrush(QColor(p.ok if charging or level > 50 else "#ffb020" if level > 20 else "#ff4d5e"))
-        g.drawRoundedRect(QRectF(14, 16, 18 * level / 100, 7), 1.5, 1.5)
-        font = g.font()
-        font.setPixelSize(11)
-        font.setBold(True)
-        g.setFont(font)
-        g.setPen(QColor("#ffffff"))
-        g.drawText(QRectF(40, 11, 34, 17), Qt.AlignVCenter | Qt.AlignLeft, f"{level}%")
 
 
 class Ring(QWidget, ThemedWidget):
@@ -640,21 +607,10 @@ class HomePage(QWidget):
         self.count_btn.setText(f"{n} dispositivo{'s' if n != 1 else ''} conectado{'s' if n != 1 else ''}  ›")
         self.no_devices.setVisible(not entries)
         self.no_devices.setText("Procurando dispositivos…" if win.scanning else "Nenhum dispositivo encontrado.")
-        self._refresh_batteries(entries)
+        if getattr(self.win, "battery_watch", None) is not None:
+            self.win.battery_watch.apply()
         self._refresh_game()
         self._refresh_sensors()
-
-    def _refresh_batteries(self, entries) -> None:
-        watch = getattr(self.win, "battery_watch", None)
-        if watch is None:
-            return
-        for key, _name, _icon, dev_id in entries:
-            card = self.bars.get(dev_id)
-            item = watch.book.items.get(dev_id)
-            if card is not None and item is not None:
-                recent = time.time() - item.get("at", 0) <= STALE       # leitura velha não vira selo
-                card.set_battery(item["level"] if recent else None, item.get("charging", False),
-                                 watch.book.describe(dev_id))
 
     def _refresh_game(self) -> None:
         svc = self.win.games

@@ -32,3 +32,13 @@ def test_coarse_levels_give_no_estimate():
     book.update("p", "Controle", 65, now=0, coarse=True)
     book.update("p", "Controle", 30, now=3600, coarse=True)
     assert book.hours_left("p") is None
+
+
+def test_jittering_level_warns_only_once_and_real_recharge_rearms():
+    book = BatteryBook()
+    warns = [book.update("mouse-x", "Mouse", level, now=i * 60, coarse=True)
+             for i, level in enumerate([20, 30, 20, 30, 20, 30, 20])]
+    assert warns.count(True) == 1
+    for i in range(3):                                           # subiu e ficou: recarregou
+        book.update("mouse-x", "Mouse", 90, now=1000 + i * 60)
+    assert book.update("mouse-x", "Mouse", 20, now=2000)

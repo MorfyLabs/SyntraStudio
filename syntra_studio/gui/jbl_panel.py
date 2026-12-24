@@ -768,7 +768,11 @@ class JblPanel(QWidget):
             self.refresh_state()
 
     def _show(self, state: jbl_hid.State) -> None:
-        self.battery.set_level(state.battery if state.connected else None)
+        watch = getattr(self.win, "battery_watch", None)
+        level = state.battery if state.connected else None
+        self.battery.set_level(level)
+        if watch is not None:
+            watch.feed("headset", level)
         if state.connected is None:
             self.status.setText("O dongle não respondeu à leitura. O registro do Syntra guarda o que veio.")
             return

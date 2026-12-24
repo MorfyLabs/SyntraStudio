@@ -158,6 +158,10 @@ class MousePanel(QWidget):
     def showEvent(self, ev) -> None:  # noqa: N802
         super().showEvent(ev)
         self._status_timer.start()
+        watch = getattr(self.win, "battery_watch", None)
+        known = watch.level("mouse") if watch is not None else None
+        if known is not None and self.battery.level is None:
+            self.set_battery(*known)                  # o que já foi lido em segundo plano
         self._poll_status()
         if self._listening is None:
             stop = self._listening = threading.Event()
@@ -202,6 +206,9 @@ class MousePanel(QWidget):
             active = self._live_stage
         if level is not None:
             self.set_battery(level, bool(charging))
+            watch = getattr(self.win, "battery_watch", None)
+            if watch is not None:
+                watch.feed("mouse", level, bool(charging))
         before = self._live_stage
         if active is not None and before is not None and active != before:   # reserva caso o mouse não avise
             self.card.shot.flash("DPI +" if active > before else "DPI −")
@@ -323,8 +330,6 @@ class MousePanel(QWidget):
                                   tip="Devolve o mouse ao que ele tinha na primeira leitura desta sessão.")
         self.restore_btn.setEnabled(False)
         self.restore_btn.clicked.connect(self._restore_mouse)
-        self.battery_btn = button("Ler bateria", "quiet", tip="Pergunta só o nível da bateria (comando de leitura, como o software do fabricante).")
-        self.battery_btn.clicked.connect(self._battery_read)
         for b in (self.diag_read, self.write_btn, self.restore_btn):
             main.addWidget(b)
         bl.addLayout(main)
@@ -334,7 +339,6 @@ class MousePanel(QWidget):
         self.live_dpi.setTextFormat(Qt.RichText)
         self.battery = BatteryGauge(self.win)
         status.addWidget(self.live_dpi, 1)
-        status.addWidget(self.battery_btn)
         bl.addLayout(status)
         bl.addWidget(self.battery)
         self.profile_chips = ChipGroup([(str(i), p.name) for i, p in enumerate(self.draft.profiles)])
@@ -804,7 +808,6 @@ class MousePanel(QWidget):
         self._result = None
         self.diag_list.setEnabled(False)
         self.diag_read.setEnabled(False)
-        self.battery_btn.setEnabled(False)
         self._refresh_sync()
         self.diag_out.setPlainText(text)
 
@@ -827,10 +830,7 @@ class MousePanel(QWidget):
         self.diag_out.setPlainText(text)
         kind, res = self._result or (None, None)
         self._result = None
-        self.battery_btn.setEnabled(True)
-        if kind == "battery":
-            self.set_battery(res)
-        elif kind == "read":
+        if kind == "read":
             self.set_battery(res.battery)
             said = self._after_read(res)
             self.diag_out.appendPlainText("\n" + said)
@@ -1068,14 +1068,6 @@ class MousePanel(QWidget):
             return "\n".join(lines)
 
         self._diag_start("Listando…", work)
-
-    def _battery_read(self) -> None:
-        def work() -> str:
-            level, msg = mouse_hid.read_battery()
-            self._result = ("battery", level)
-            return f"Bateria: {level}%" if level is not None else msg
-
-        self._diag_start("Perguntando a bateria…", work)
 
     def _diag_read(self) -> None:
         self._ask_and_run(self.read_request())

@@ -1854,6 +1854,7 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.photo = None  # função que devolve a foto do aparelho, quando houver
         self.colors: list[RGB] = []
         self.subtitle = ""
+        self.battery: tuple[int, bool, bool] | None = None     # ver ``paint_battery``
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
@@ -1863,7 +1864,7 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         self.setAccessibleName(text)
         self.err = QLabel(self)
         self.err.setObjectName("error")
-        self.err.move(8, 8)
+        self.err.move(8, 30)
         self.err.resize(16, 16)
         self.err.raise_()
 
@@ -1912,6 +1913,33 @@ class DeviceTile(QAbstractButton, ThemedWidget):
         super().leaveEvent(ev)
 
 
+def paint_battery(g: QPainter, p: Palette, r: QRectF, battery: tuple) -> None:
+    """Selo pequeno no canto esquerdo do card: pilha e porcentagem; cinza quando a leitura é velha."""
+    level, charging, stale = battery
+    g.save()
+    x, y = r.left() + 7, r.top() + 7
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor(0, 0, 0, 130))                        # legível por cima da foto
+    g.drawRoundedRect(QRectF(x, y, 58, 18), 9, 9)
+    body = QRectF(x + 7, y + 4.5, 18, 9)
+    g.setPen(QPen(QColor("#b9bfd6"), 1.1))
+    g.setBrush(Qt.NoBrush)
+    g.drawRoundedRect(body, 2.5, 2.5)
+    g.setPen(Qt.NoPen)
+    g.setBrush(QColor("#b9bfd6"))
+    g.drawRect(QRectF(body.right() + 1.2, y + 7, 1.8, 4))
+    color = "#8b90a8" if stale else p.ok if charging or level > 50 else "#ffb020" if level > 20 else "#ff4d5e"
+    g.setBrush(QColor(color))
+    g.drawRoundedRect(QRectF(body.left() + 1.8, body.top() + 1.8, max(1.5, 14.4 * level / 100), 5.4), 1, 1)
+    font = g.font()
+    font.setPixelSize(11)
+    font.setBold(True)
+    g.setFont(font)
+    g.setPen(QColor("#b9bfd6" if stale else "#ffffff"))
+    g.drawText(QRectF(x + 30, y, 28, 18), Qt.AlignVCenter | Qt.AlignLeft, f"{level}%")
+    g.restore()
+
+
 def paint_device_card(widget, g: QPainter, r: QRectF, p: Palette, name: str, icon: str, img, colors: list,
                       selected: bool, note: str = "") -> None:
     """O card de um aparelho, usado no Início e em Dispositivos."""
@@ -1923,6 +1951,8 @@ def paint_device_card(widget, g: QPainter, r: QRectF, p: Palette, name: str, ico
         art.draw_ring(g, area, colors)
     else:
         art.draw_device(g, area, icon, colors)
+    if getattr(widget, "battery", None) is not None:
+        paint_battery(g, p, r, widget.battery)
     font = QFont(widget.font())
     font.setPixelSize(13)
     font.setWeight(QFont.DemiBold)
