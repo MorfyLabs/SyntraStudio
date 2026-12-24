@@ -834,7 +834,7 @@ class GamepadPage(QWidget):
         s = pad.state
         self.battery.set_level(s.battery, s.charging, "Com fio" if s.battery is None and s.charging else "")
         known = pad.family == "xbox" or s.battery is not None or s.charging
-        if photo_model(pad):                     # no G7 Pro a bateria vai no desenho, entre os dois controles
+        if photo_model(pad):                     # no G7 Pro a bateria vai no desenho, em cima dos dois controles
             self.view.set_battery(self.battery)
             self.battery.setVisible(False)
         else:

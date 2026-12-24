@@ -239,7 +239,7 @@ class PadView(QWidget, ThemedWidget):
         self.update()
 
     def set_battery(self, gauge) -> None:
-        """Bateria desenhada entre os dois controles (usa as cores e o texto do medidor das outras páginas)."""
+        """Bateria desenhada em cima dos dois controles (usa as cores e o texto do medidor das outras páginas)."""
         found = (gauge.level, gauge.charging, gauge.text(), gauge.tone(100 if gauge.level is None else gauge.level))
         if found != self.battery:
             self.battery = found
@@ -261,8 +261,7 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(QColor(tone))
             g.drawRoundedRect(QRectF(body.left() + 4, body.top() + 4, (body.width() - 8) * level / 100,
                                      body.height() - 8), 4, 4)
-        size = 23 if text.endswith("%") else 17                    # "Sem leitura" precisa caber entre as fotos
-        self._text(g, QRectF(center.x() - 60, body.bottom() + 6, 120, 30), text, size, self.palette_.text)
+        self._text(g, QRectF(center.x() - 90, body.bottom() + 6, 180, 30), text, 23, self.palette_.text)
 
     # ================================================================== peças comuns
     def _grad(self, r: QRectF) -> QLinearGradient:
@@ -427,7 +426,7 @@ class PadView(QWidget, ThemedWidget):
         g.setRenderHint(QPainter.Antialiasing)
         g.setRenderHint(QPainter.TextAntialiasing)
         photo = self.pad is not None and photo_model(self.pad) is not None and _g7_pieces() is not None
-        high = 500.0 if photo else H          # as duas fotos são mais baixas: encostam no topo, sem vão em cima
+        high = 512.0 if photo else H          # as duas fotos são mais baixas: encostam no topo, sem vão em cima
         scale = min(self.width() / W, self.height() / high)
         g.translate((self.width() - W * scale) / 2, 0 if photo else (self.height() - H * scale) / 2)
         g.scale(scale, scale)
@@ -472,8 +471,8 @@ class PadView(QWidget, ThemedWidget):
         chegam pelo XInput: ficam parados."""
         s, b, raw = self.state, self.state.buttons, self.raw
         base, caps = _g7_pieces()
-        k = 440 / base.width()          # frente à esquerda, costas à direita, bateria no meio
-        ox, oy = 0.0, 110.0
+        k = 500 / base.width()          # frente à esquerda, costas à direita, bateria em cima dos dois
+        ox, oy = 8.0, 122.0
 
         g.save()
         g.translate(ox, oy)
@@ -551,9 +550,9 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
             g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, name, 20, "#FFFFFF")
-        self._photo_g7_back(g, QRectF(562, 124, 436, 436 * 274 / 385))
-        self._photo_battery(g, QPointF(490, 270))
-        for r, text in ((QRectF(ox, 462, 440, 30), "Frente"), (QRectF(562, 462, 436, 30), "Costas")):
+        self._photo_g7_back(g, QRectF(540, 136, 452, 452 * 274 / 385))
+        self._photo_battery(g, QPointF(500, 34))
+        for r, text in ((QRectF(ox, 476, 500, 30), "Frente"), (QRectF(540, 476, 452, 30), "Costas")):
             self._text(g, r, text, 22, self.palette_.muted)
 
     def _photo_g7_back(self, g: QPainter, target: QRectF) -> None:
