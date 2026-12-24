@@ -147,13 +147,18 @@ _G7_DPAD = (166.6, 134.4, 32.6, 30.6)
 _G7_DPAD_ANGLE = {"right": 0, "up": 90, "left": 180, "down": 270}
 # de costas (385x274): a esquerda da imagem é o lado direito do controle. Travas, pás e contatos ficam parados.
 _PHOTO_BACK = _PHOTO.parent.parent / "gamesir-g7-costas.png"
-_G7_BACK_BUMPERS = {"r1": ((114.7, 32.2), (115.6, 25.0), (119.4, 18.9), (126.7, 15.6), (135.6, 15.0), (142.2, 17.8), (144.7, 22.2), (144.4, 30.0), (140.0, 32.4), (128.9, 32.9), (117.8, 33.9)),
-                    "l1": ((241.1, 21.7), (243.9, 17.2), (250.0, 15.6), (260.6, 16.1), (267.8, 21.1), (269.7, 26.7), (270.0, 32.2), (266.1, 33.9), (258.3, 32.8), (247.2, 31.7), (241.4, 30.6))}
+_G7_BACK_MINI = {"R5": ((114.7, 32.2), (115.6, 25.0), (119.4, 18.9), (126.7, 15.6), (135.6, 15.0), (142.2, 17.8), (144.7, 22.2), (144.4, 30.0), (140.0, 32.4), (128.9, 32.9), (117.8, 33.9)),
+                    "L5": ((241.1, 21.7), (243.9, 17.2), (250.0, 15.6), (260.6, 16.1), (267.8, 21.1), (269.7, 26.7), (270.0, 32.2), (266.1, 33.9), (258.3, 32.8), (247.2, 31.7), (241.4, 30.6))}
+_G7_BACK_BUMPERS = {"r1": ((63.9, 21.1), (68.9, 13.9), (78.9, 9.4), (93.3, 5.8), (108.9, 4.9), (124.4, 6.4), (131.7, 11.7), (130.6, 15.0), (116.7, 22.0), (97.8, 21.8), (76.7, 20.4)),
+                    "l1": ((255.0, 8.3), (261.7, 5.6), (280.6, 5.0), (296.1, 7.2), (309.4, 11.1), (322.8, 19.4), (326.7, 24.7), (309.4, 21.8), (282.8, 22.0), (269.4, 22.2), (261.7, 15.6), (253.9, 14.4))}
+_G7_FRONT_BUMPERS = {"l1": ((70, 22), (80, 12), (95, 5), (112, .5), (140, 0), (151, 3), (140, 5.5), (120, 8), (100, 12), (82, 18)),
+                     "r1": ((386, 22), (377, 12), (362, 5), (345, .5), (315, 0), (302, 3), (315, 5.5), (335, 8), (355, 12),
+                            (374, 18))}
 _G7_BACK_TRIGGERS = {"r": ((52.8, 37.2), (60.0, 31.3), (73.3, 23.7), (76.7, 22.7), (102.2, 23.8), (113.6, 29.1), (114.2, 33.3), (111.1, 40.0), (105.6, 50.0), (100.0, 60.6), (94.4, 71.1), (89.4, 73.8), (73.3, 74.9), (62.2, 74.2), (58.3, 70.9), (54.4, 60.0), (52.4, 46.7)),
                      "l": ((271.7, 29.1), (277.2, 24.4), (282.8, 23.3), (308.3, 22.0), (321.7, 26.7), (331.7, 32.2), (334.3, 37.8), (333.4, 50.0), (331.2, 62.2), (327.2, 71.7), (320.6, 74.4), (300.6, 74.4), (291.7, 71.1), (283.9, 60.0), (277.2, 48.9), (272.8, 37.8))}
 
 
-# pás de trás: o XInput não informa, então só ficam contornadas (sem acender)
+# pás (L4/R4) e mini botões (L5/R5): o XInput não informa, então só ficam contornados (sem acender)
 _G7_PADDLES = {"R4": ((90.0, 137.5), (97.0, 133.5), (105.0, 132.8), (110.0, 135.5), (114.0, 145.0), (117.5, 153.0), (117.5, 158.0), (111.0, 164.0), (102.0, 174.0), (94.0, 181.0), (87.0, 186.0), (81.0, 186.5), (75.0, 182.0), (72.5, 174.0), (73.0, 165.0), (77.0, 158.0), (83.0, 147.0)),
                "L4": ((275.0, 134.5), (280.0, 133.0), (290.0, 135.5), (298.0, 141.0), (304.0, 151.0), (310.0, 162.0), (312.5, 170.0), (311.5, 179.0), (307.0, 186.0), (300.0, 188.0), (292.0, 182.0), (280.0, 168.0), (270.0, 160.0), (267.0, 154.0), (270.0, 148.0), (273.0, 140.0))}
 
@@ -437,8 +442,8 @@ class PadView(QWidget, ThemedWidget):
 
     # ------------------------------------------------------------------ foto real do G7 Pro
     def _photo_g7(self, g: QPainter) -> None:
-        """De frente: analógicos e botões (LT/RT e LB/RB ficam no desenho de costas). O M, o Share e as pás não chegam
-        pelo XInput: ficam parados."""
+        """De frente: analógicos, botões e LB/RB na borda de cima (LT/RT ficam no desenho de costas). O M e o Share não
+        chegam pelo XInput: ficam parados."""
         s, b, raw = self.state, self.state.buttons, self.raw
         base, caps = _g7_pieces()
         k = 500 / base.width()          # frente à esquerda, costas à direita
@@ -457,6 +462,11 @@ class PadView(QWidget, ThemedWidget):
             return c
 
         lit_pen = QPen(QColor("#FFFFFF"), 1.4)
+        for key, points in _G7_FRONT_BUMPERS.items():               # LB e RB aparecem na borda de cima
+            if key in b:
+                g.setPen(lit_pen)
+                g.setBrush(fill(215))
+                g.drawPath(_contour(points))
         for key, (x, y, rx, ry) in _G7_ROUND.items():
             if key in b:
                 c = QPointF(x, y)
@@ -541,12 +551,12 @@ class PadView(QWidget, ThemedWidget):
                 g.setPen(QPen(QColor("#FFFFFF"), 1.6))
                 g.setBrush(color)
                 g.drawPath(_contour(points))
-        for points in _G7_PADDLES.values():
+        for points in (*_G7_PADDLES.values(), *_G7_BACK_MINI.values()):
             g.setPen(QPen(QColor(255, 255, 255, 190), 1.4, Qt.DashLine))
             g.setBrush(Qt.NoBrush)
             g.drawPath(_contour(points))
         g.restore()
-        for name, points in _G7_PADDLES.items():
+        for name, points in (*_G7_PADDLES.items(), *_G7_BACK_MINI.items()):
             box = _contour(points).boundingRect()
             chip = QRectF(target.left() + box.center().x() * target.width() / photo.width() - 29,
                           target.top() + box.bottom() * target.height() / photo.height() + 4, 58, 30)
@@ -561,13 +571,12 @@ class PadView(QWidget, ThemedWidget):
             g.setBrush(self._grad(chip) if value > .004 else QColor(self.palette_.bg))
             g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, f"{name}  {round(value * 100)}%", 21, "#FFFFFF")
-        for name, key, x in (("LB", "l1", 252.0), ("RB", "r1", 133.0)):   # logo abaixo de cada um
+        for name, key, x in (("LB", "l1", 228.0), ("RB", "r1", 157.0)):     # ao lado de LT e RT
             on = key in b
-            chip = QRectF(target.left() + x * target.width() / photo.width() - 29,
-                          target.top() + 40 * target.height() / photo.height(), 58, 30)
+            chip = QRectF(target.left() + x * target.width() / photo.width() - 29, target.top() - 44, 58, 34)
             g.setPen(QPen(QColor("#FFFFFF" if on else self.palette_.line), 1.5))
             g.setBrush(self._grad(chip) if on else QColor(0, 0, 0, 185))
-            g.drawRoundedRect(chip, 15, 15)
+            g.drawRoundedRect(chip, 17, 17)
             self._text(g, chip, name, 20, "#FFFFFF")
 
     # ------------------------------------------------------------------ desenho a partir do SVG

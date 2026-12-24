@@ -2857,11 +2857,12 @@ def test_g7_pro_live_view_uses_the_real_photo(qapp):
     boxes = {name: changed(rest, shot(buttons={name})) for name in
              ("south", "east", "west", "north", "up", "down", "select", "start", "home", "l1", "r1")}
     for name, (x0, y0, x1, y1) in boxes.items():
-        assert x1 - x0 < 200 and y1 - y0 < 100, name                  # só a peça apertada muda
+        if name not in ("l1", "r1"):                                  # esses acendem na frente e nas costas
+            assert x1 - x0 < 200 and y1 - y0 < 100, name              # só a peça apertada muda
     assert boxes["west"][0] < boxes["east"][0] and boxes["north"][1] < boxes["south"][1]
     assert boxes["up"][1] < boxes["down"][1]
-    # gatilhos só no desenho de costas (à direita); visto de trás, o RB fica à esquerda da foto e o LB à direita
-    assert 540 < boxes["r1"][0] < boxes["r1"][2] < 780 < boxes["l1"][0]
+    # LB/RB acendem nas duas fotos; visto de trás, o RB fica à esquerda da foto e o LB à direita
+    assert boxes["l1"][0] < 250 and 780 < boxes["l1"][2] and boxes["r1"][2] < 780
     assert changed(rest, shot(lx=-1.0))[2] < changed(rest, shot(rx=1.0))[0] < 540
     lt, rt = changed(rest, shot(lt=1.0)), changed(rest, shot(rt=1.0))
     assert 540 < rt[0] and rt[2] < 780 < lt[0]
