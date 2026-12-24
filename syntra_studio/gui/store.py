@@ -108,6 +108,14 @@ class UiPrefs:
             else:
                 z[k] = v
 
+    def swap_zones(self, dev_id: str, i: int, j: int) -> None:
+        zones = self.devices.get(dev_id, {}).get("zones", {})
+        a, b = zones.pop(str(i), None), zones.pop(str(j), None)
+        if a:
+            zones[str(j)] = a
+        if b:
+            zones[str(i)] = b
+
     def save(self, path: Path | None = None) -> None:
         _write_json(path or config_dir() / "ui.json", asdict(self))
 
@@ -328,7 +336,7 @@ class ProfileStore:
                 zones = d.resizable_zones()
                 if saved.zones is not None and zones and saved.zones != _current_zones(manager, d):
                     # zone_sizes guarda todas as zonas, na ordem do dispositivo
-                    manager.resize_zones(d, {zi: saved.zones[zi] for zi, _lo, _hi in zones if zi < len(saved.zones)})
+                    manager.restore_zones(d, saved.zones)
                 else:
                     manager.apply(d)
                 report.applied.append(d.name)

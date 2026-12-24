@@ -9,15 +9,15 @@ from __future__ import annotations
 NAME = "Corsair Commander Core XT"
 HEADER = "Corsair RGB Header"
 
-# (LEDs por porta, texto)
+# (LEDs por porta, texto), com os nomes da "Configuração manual" do iCUE
 FAN_TYPES: tuple[tuple[int, str], ...] = (
     (0, "Nada ligado"),
-    (4, "ML PRO (4)"),
-    (8, "8 LEDs"),
-    (10, "Fita (10)"),
+    (4, "ML RGB PRO (4)"),
+    (8, "8 LEDs (8)"),
+    (10, "Fita de LED (10)"),
     (12, "HD (12)"),
     (16, "LL / fan comum (16)"),
-    (34, "QL (34)"),
+    (34, "QL RGB (34)"),
 )
 DEFAULT = 16    # as fans genéricas do usuário acendiam no iCUE configuradas como LL
 PORTS_VERSION = 1

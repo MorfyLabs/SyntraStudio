@@ -21,6 +21,9 @@ from ..color import RGB
 from ..isengard import fan_rpm_options, pump_rpm_options, selected_values, temperature_options
 from ..mobile_server import ActionError
 from .editor import APP_EFFECTS, mode_info, norm_mode, slider_to_speed, speed_to_slider
+from ..devices import commander_xt
+from . import outputs
+from .device_photos import board_name
 from .widgets import DEVICE_ICONS, ZONE_KINDS
 
 if TYPE_CHECKING:
@@ -290,9 +293,16 @@ def _outputs(win: "MainWindow", d) -> list[dict]:
             return "Ordem trocada"
 
         p = f"zone.{zi}"
-        fields = [text(f"{p}.name", "Nome", meta.get("name", ""), set_name, placeholder=zone.name),
-                  choice(f"{p}.kind", "Tipo", meta.get("kind", "strip"), ZONE_KINDS, set_kind)]
-        if zi in resizable:
+        kind = meta.get("kind") or outputs.default_kind(d, zi)
+        kind = kind if kind in dict(ZONE_KINDS) else "generic"
+        factory = outputs.output_name(d, zi, board_name())
+        fields = [text(f"{p}.name", "Nome", meta.get("name", ""), set_name, placeholder=factory),
+                  choice(f"{p}.kind", "Tipo", kind, ZONE_KINDS, set_kind)]
+        if commander_xt.is_xt(d.name) and zi:
+            fields.append(choice(f"{p}.fan", "Tipo de fan", str(commander_xt.port_size(zone.led_count)),
+                                 [(str(n), t) for n, t in commander_xt.FAN_TYPES],
+                                 lambda v, set_leds=set_leds: set_leds(int(v))))
+        elif zi in resizable:
             lo, hi = resizable[zi]
             fields.append(slider(f"{p}.leds", "Quantidade de LEDs", zone.led_count, lo, hi, set_leds))
         else:
@@ -314,12 +324,12 @@ def _outputs(win: "MainWindow", d) -> list[dict]:
                 ]
         fields.append(press(f"{p}.identify", "Piscar só esta saída", identify))
         if hasattr(d, "move_zone") and len(d.zones) > 1:
-            if zi > 0:
+            if outputs.can_move(d, zi, zi - 1):
                 fields.append(press(f"{p}.up", "Subir esta saída", lambda move=move, to=zi - 1: move(to)))
-            if zi < len(d.zones) - 1:
+            if outputs.can_move(d, zi, zi + 1):
                 fields.append(press(f"{p}.down", "Descer esta saída", lambda move=move, to=zi + 1: move(to)))
-        name = meta.get("name") or zone.name
-        out.append(section(f"Saída {zi + 1}: {name} ({zone.led_count} LEDs)", fields, meta.get("kind", "strip")))
+        name = meta.get("name") or factory
+        out.append(section(f"Saída {zi + 1}: {name} ({zone.led_count} LEDs)", fields, kind))
     return out
 
 

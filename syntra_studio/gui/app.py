@@ -37,7 +37,7 @@ from ..config import config_dir
 from ..devices.base import Device
 from ..effects import EffectState
 from ..manager import Manager
-from . import glass
+from . import glass, outputs
 from . import theme as themes
 from .editor import norm_mode, preview_frame, preview_time
 from ..fans import FanService
@@ -502,6 +502,7 @@ class MainWindow(QMainWindow):
         self.photos.register("round5", "ROUND5 Zephyro", "")  # o WC e o Isengard aparecem fora da lista de OpenRGB
         self.photos.register("isengard", "SuperFrame Isengard", "")
         self.device_page: DevicePage | None = None
+        self.picked_output: dict[str, int] = {}   # saída escolhida na página de cada aparelho
         for p in (self.home_page, self.all_page, self.canvas_page, self.games_page, self.fans_page, self.isengard_page,
                   self.round5_page, self.overlay_page, self.optimize_page,
                   self.profiles_page, self.settings_page):
@@ -836,7 +837,13 @@ class MainWindow(QMainWindow):
 
     # ======================================================== personalização
     def device_name(self, d: Device) -> str:
-        return self.prefs.device_name(d.id, d.name)
+        return self.prefs.device_name(d.id, self.factory_name(d))
+
+    @staticmethod
+    def factory_name(d: Device) -> str:
+        from .device_photos import board_name
+
+        return outputs.device_title(d, board_name())
 
     def device_icon(self, d: Device) -> str:
         return self.prefs.device_icon(d.id, default_icon(d.type_name))
@@ -1446,7 +1453,17 @@ class MainWindow(QMainWindow):
 
     def move_zone(self, device: Device, i: int, j: int) -> None:
         """Troca a ordem de duas saídas; pisca a que mudou de lugar para conferir na hora."""
+        if not outputs.can_move(device, i, j):
+            return
         self.manager.move_zone(device, i, j)
+        # nome e ícone são da peça e vão com ela; efeito próprio e lugar no Canvas ficam na posição
+        self.prefs.swap_zones(device.id, i, j)
+        pump = self.manager.config.isengard
+        spots = {f"{device.id}|{i}": f"{device.id}|{j}", f"{device.id}|{j}": f"{device.id}|{i}"}
+        if pump.get("rgb_output") in spots:
+            pump["rgb_output"] = spots[pump["rgb_output"]]
+        self.save_prefs()
+        self.picked_output[device.id] = j
         self._save_timer.start()
         self.canvas_page.rebuild()
         self.go(f"dev:{device.id}")

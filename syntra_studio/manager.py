@@ -209,7 +209,10 @@ class Manager:
             # diagnóstico: saídas e quantos LEDs cada uma tem (0 LEDs = a cor não vai a lugar nenhum)
             log.info("%s: %s", dev.name, ", ".join(f"{z.name}={z.led_count}" for z in dev.zones) or "sem zonas")
             result.append(dev)
-        return self._group_ram(result)
+        result = self._group_ram(result)
+        for dev in result:  # ordem das saídas escolhida pela pessoa (pentes, fans, saídas da placa)
+            dev.set_order(self.config.zone_order.get(dev.id))
+        return result
 
     @staticmethod
     def _group_ram(devices: list[Device]) -> list[Device]:
@@ -335,6 +338,12 @@ class Manager:
         else:
             self.config.zone_sizes[device.id] = [z.led_count for z in device.zones]
         self.apply(device)
+
+    def restore_zones(self, device: Device, saved: list[int]) -> None:
+        """Volta aos LEDs guardados por saída (``zone_sizes`` segue a ordem do aparelho, não a da tela)."""
+        order = getattr(device, "order", None) or list(range(len(saved)))
+        movable = {zi for zi, _lo, _hi in device.resizable_zones()}
+        self.resize_zones(device, {pos: saved[k] for pos, k in enumerate(order) if pos in movable and k < len(saved)})
 
     def move_zone(self, device: Device, i: int, j: int) -> None:
         """Troca a ordem de duas saídas (pentes, fans) e salva."""

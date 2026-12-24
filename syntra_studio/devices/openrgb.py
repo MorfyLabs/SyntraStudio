@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..color import BLACK, RGB
-from .base import Device, HardwareEffect, Zone
+from . import commander_xt
+from .base import Device, HardwareEffect, Zone, ZoneOrder
 
 log = logging.getLogger(__name__)
 
@@ -414,7 +415,7 @@ def display_name(ctrl: ORGBController) -> str:
     return f"{ctrl.vendor.strip()} {kind}".strip() if ctrl.vendor and ctrl.vendor.strip() else kind
 
 
-class OpenRGBDevice(Device):
+class OpenRGBDevice(ZoneOrder, Device):
     """Um dispositivo controlado pelo núcleo do OpenRGB embutido."""
 
     kind = "openrgb"
@@ -427,6 +428,7 @@ class OpenRGBDevice(Device):
         self._last: list | None = None   # último quadro enviado: quadro igual não vai de novo ao USB
         self._last_at = 0.0
         self._hw_mode: tuple[int, ORGBMode] | None = None  # modo do OpenRGB ativo
+        self.order = list(range(len(ctrl.zones)))
         self._build_zones()
 
     @property
@@ -457,6 +459,23 @@ class OpenRGBDevice(Device):
                 self._maps.append(None)
             start += z.leds_count
         self.total_leds = start
+        if sorted(self.order) != list(range(len(self._zones))):
+            self.order = list(range(len(self._zones)))
+        self._zones = [self._zones[k] for k in self.order]
+        self._maps = [self._maps[k] for k in self.order]
+
+    def _piece_count(self) -> int:
+        return len(self.ctrl.zones)
+
+    def _reorder(self) -> None:
+        with self.lock:
+            self._last = None
+            self._build_zones()
+
+    def can_move(self, i: int, j: int) -> bool:
+        if commander_xt.is_xt(self.ctrl.name) and 0 in (i, j):  # a entrada RGB não é uma porta de fan
+            return False
+        return super().can_move(i, j)
 
     @property
     def zones(self) -> list[Zone]:
@@ -467,7 +486,7 @@ class OpenRGBDevice(Device):
         for z in self.ctrl.zones:
             out.append(start)
             start += z.leds_count
-        return out
+        return [out[k] for k in self.order]
 
     def set_frame(self, frame: dict[int, list[RGB]]) -> None:
         colors = [BLACK] * self.total_leds
@@ -564,11 +583,13 @@ class OpenRGBDevice(Device):
 
     # -- zonas de tamanho configurável (headers ARGB) ------------------------
     def resizable_zones(self) -> list[tuple[int, int, int]]:
-        return [(i, z.leds_min, z.leds_max) for i, z in enumerate(self.ctrl.zones) if z.leds_min != z.leds_max]
+        zones = [self.ctrl.zones[k] for k in self.order]
+        return [(i, z.leds_min, z.leds_max) for i, z in enumerate(zones) if z.leds_min != z.leds_max]
 
     def resize_zones(self, sizes: dict[int, int]) -> None:
         with self.lock:
-            for zi, size in sizes.items():
+            for pos, size in sizes.items():
+                zi = self.order[pos]
                 z = self.ctrl.zones[zi]
                 size = max(z.leds_min, min(z.leds_max, int(size)))
                 if size != z.leds_count:

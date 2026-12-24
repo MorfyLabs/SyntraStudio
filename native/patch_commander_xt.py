@@ -9,9 +9,22 @@ projeto OpenLinkHub (GPL-3.0-or-later); só os valores do protocolo foram usados
 _DIR = "Controllers/CorsairCommanderCoreController/"
 _CPP = _DIR + "CorsairCommanderCoreController.cpp"
 _H = _DIR + "CorsairCommanderCoreController.h"
+_DRAM = "Controllers/CorsairDRAMController/CorsairDRAMControllerDetect.cpp"
 _RGB = _DIR + "RGBController_CorsairCommanderCore.cpp"
 
 PATCHES = [
+    # um pente some da lista se uma única leitura do barramento falhar: tenta de novo antes de desistir
+    (_DRAM, """                if(TestForCorsairDRAMController(buses[bus], addr))
+""", """                bool found = TestForCorsairDRAMController(buses[bus], addr);
+
+                for(int retry = 0; retry < 2 && !found; retry++)
+                {
+                    std::this_thread::sleep_for(10ms);
+                    found = TestForCorsairDRAMController(buses[bus], addr);
+                }
+
+                if(found)
+"""),
     (_H, "    void        SendCommit();\n", """    void        SendCommit();
 
     /* Syntra: tipo de fan por porta na Commander Core XT */

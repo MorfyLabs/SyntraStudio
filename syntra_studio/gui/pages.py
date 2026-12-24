@@ -22,6 +22,7 @@ from . import art
 from .device_photos import photo_menu
 from .editor import LightingEditor, Target, mode_info, norm_mode, settings_target
 from .mobile_card import MobileBox
+from . import outputs
 from .effect_tiles import EffectTiles, SyncPreview
 from .store import Profile
 from .widgets import (
@@ -424,13 +425,12 @@ class ZoneRow(QFrame):
         if src is None or src == self.zi:
             return
         ev.acceptProposedAction()
-        step = 1 if self.zi > src else -1
-        for i in range(src, self.zi - step, step):  # desloca a peça até o lugar onde foi solta
-            self.win.manager.move_zone(self.device, i, i + step)
-        QTimer.singleShot(0, lambda: self.win.move_zone(self.device, self.zi - step, self.zi))
+        QTimer.singleShot(0, lambda: self.win.move_zone(self.device, src, self.zi))
 
-    def __init__(self, page: "DevicePage", zi: int, first: bool) -> None:
+    def __init__(self, page: "DevicePage", zi: int, first: bool, card: outputs.OutputCard | None = None) -> None:
+        """``card``: a saída aparece como cartão e esta linha é só o painel de ajustes dela."""
         super().__init__()
+        self.card = card
         self.setObjectName("row")
         self.setProperty("first", first)
         self.page = page
@@ -444,14 +444,14 @@ class ZoneRow(QFrame):
         lay.setSpacing(8)
         top = QHBoxLayout()
         top.setSpacing(10)
-        if hasattr(d, "move_zone") and len(d.zones) > 1:  # alça para arrastar a saída para outra posição
+        if card is None and hasattr(d, "move_zone") and len(d.zones) > 1:  # alça para arrastar a saída
             grip = label("⠿", "channel")
             grip.setToolTip("Arraste para mudar a ordem")
             grip.setCursor(Qt.CursorShape.OpenHandCursor)
             grip.mousePressEvent = self._start_drag
             top.addWidget(grip)
             self.setAcceptDrops(True)
-        num = label(str(zi + 1), "channel")
+        num = label(card.number if card else str(zi + 1), "channel")
         num.setFixedWidth(18)
         num.setToolTip(f"Saída {zi + 1} ({zone.name})")
         top.addWidget(num)
@@ -465,7 +465,7 @@ class ZoneRow(QFrame):
         top.addWidget(self.kind)
         self.name = QLineEdit(meta.get("name", ""))
         self.name.setObjectName("inline")
-        self.name.setPlaceholderText(zone.name)
+        self.name.setPlaceholderText(page.output_name(zi) if card else zone.name)
         self.name.setAccessibleName(f"Nome da saída {zi + 1}")
         self.name.setToolTip("Dê um nome para esta saída (ex.: Bomba do water cooler)")
         self.name.editingFinished.connect(self._rename)
@@ -486,11 +486,13 @@ class ZoneRow(QFrame):
         else:
             top.addWidget(label(f"{zone.led_count} LEDs", "value"))
         if hasattr(d, "move_zone") and len(d.zones) > 1:  # trocar a ordem: a saída 1 passa a ser a peça certa
-            for text, delta, tip in (("↑", -1, "Subir esta saída"), ("↓", 1, "Descer esta saída")):
+            for text, delta, tip in ((("◀", -1, "Trocar com a da esquerda"), ("▶", 1, "Trocar com a da direita")) if card else
+                                     (("↑", -1, "Subir esta saída"), ("↓", 1, "Descer esta saída"))):
                 mv = button(text, "square", tip=tip)
                 mv.setFixedSize(30, 30)
                 to = zi + delta
-                mv.setEnabled(0 <= to < len(d.zones))
+                mv.setAccessibleName(tip)
+                mv.setEnabled(outputs.can_move(d, zi, to))
                 mv.clicked.connect(lambda _=False, to=to: win.move_zone(d, zi, to))
                 top.addWidget(mv)
         blink = button("", "icon", tip="Piscar só esta saída", size=34, icon=make_icon("light", win.palette.text, 18))
@@ -513,13 +515,17 @@ class ZoneRow(QFrame):
         bl.setContentsMargins(28, 0, 0, 0)
         bl.addWidget(self.bar)
         lay.addLayout(bl)
+        if card is not None:  # a luz já está no cartão
+            self.bar.hide()
+            lay.setContentsMargins(0, 0, 0, 0)
         self.editor_box = None
         self._update_kind()
         self._build_editor()
         self._sync_power()
 
     def _update_kind(self) -> None:
-        kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind", "strip")
+        kind = self.win.prefs.zone_meta(self.device.id, self.zi).get("kind") or (
+            outputs.default_kind(self.device, self.zi) if self.card is not None else "strip")
         self.kind.setIcon(make_icon(kind, self.win.palette.text, 20))
         self.kind.setToolTip(f"Tipo: {dict(ZONE_KINDS).get(kind, 'Outro')} (clique para mudar)")
 
@@ -527,11 +533,34 @@ class ZoneRow(QFrame):
         self.win.prefs.set_zone(self.device.id, self.zi, kind=kind)
         self.win.save_prefs()
         self._update_kind()
+        self._update_card()
 
     def _rename(self) -> None:
         self.win.prefs.set_zone(self.device.id, self.zi, name=self.name.text().strip())
         self.win.save_prefs()
+        self._update_card()
         self.win.canvas_page.refresh()
+
+    def _update_card(self) -> None:
+        """Nome, situação e desenho do cartão desta saída."""
+        if self.card is None:
+            return
+        d, zi = self.device, self.zi
+        n = d.zones[zi].led_count
+        meta = self.win.prefs.zone_meta(d.id, zi)
+        if not n:
+            state = "Nada ligado"
+        elif self._is_off():
+            state = "Desligada"
+        elif self.own.isChecked():
+            state = "Efeito próprio"
+        elif commander_xt.is_xt(d.name) and zi:
+            state = dict(commander_xt.FAN_TYPES).get(n, f"{n} LEDs").split(" (")[0]
+        else:
+            state = f"{n} LED{'s' if n != 1 else ''}"
+        own_kind = outputs.default_kind(d, zi)
+        kind = own_kind if own_kind == "ram" else meta.get("kind") or own_kind
+        self.card.set_info(meta.get("name") or self.page.output_name(zi), state, kind, not n or self._is_off())
 
     def _resize(self) -> None:
         if self.spin.value() != self.device.zones[self.zi].led_count:
@@ -582,6 +611,7 @@ class ZoneRow(QFrame):
         self.win.request_apply([self.device], f"zone:{self.device.id}", final=True, quiet=True)
 
     def _build_editor(self) -> None:
+        self._update_card()
         if self.editor_box is not None:
             self.editor_box.hide()
             self.editor_box.deleteLater()
@@ -662,7 +692,7 @@ class DevicePage(QWidget):
         self.title = QLineEdit(win.device_name(d))
         self.title.setCursorPosition(0)  # nome comprido aparece do começo
         self.title.setObjectName("title")
-        self.title.setPlaceholderText(d.name)
+        self.title.setPlaceholderText(win.factory_name(d))
         self.title.setAccessibleName("Nome do dispositivo")
         self.title.setToolTip("Clique para renomear; apague o nome para voltar ao original")
         self.title.editingFinished.connect(self._rename)
@@ -684,7 +714,7 @@ class DevicePage(QWidget):
         name_row.addWidget(self.title, 1)
         mid.addLayout(name_row)
         n = led_count(d)
-        sub = (f"{d.name}, " if win.device_name(d) != d.name else "") + f"{n} LED{'s' if n != 1 else ''}" + (
+        sub = (f"{win.factory_name(d)}, " if win.device_name(d) != win.factory_name(d) else "") + f"{n} LED{'s' if n != 1 else ''}" + (
             f" em {len(d.zones)} saídas" if len(d.zones) > 1 else "")
         self.subtitle = label(sub, "muted", wrap=True)
         self.subtitle.setToolTip(getattr(getattr(d, "ctrl", None), "location", ""))
@@ -775,12 +805,17 @@ class DevicePage(QWidget):
         stack.setSpacing(16)
         stack.addWidget(effects, 1)
         self.is_mouse = getattr(d, "type_name", "") == "Mouse"
+        # várias saídas (pentes, fans, placa-mãe): cartões no alto e os ajustes só da saída escolhida
+        self.cards: list[outputs.OutputCard] = []
+        self.use_cards = len(d.zones) > 1 and not has_matrix and not self.is_mouse
         self.calibration = None
         if not getattr(d, "static_only", False):  # o Ucal grava na memória interna: sem correção ao vivo
             from .calibration_box import CalibrationBox
 
             if self.is_mouse:   # mouse: linha só com o resumo, depois de cores e controles
                 self.calibration = CalibrationBox(win, d, collapsed=True)
+            elif self.use_cards:
+                stack.addWidget(CalibrationBox(win, d, collapsed=True))
             else:
                 stack.addWidget(CalibrationBox(win, d))
         self.columns.addWidget(left, 0, 0)
@@ -837,23 +872,21 @@ class DevicePage(QWidget):
         empty = [d.zones[zi].name for zi, _lo, _hi in d.resizable_zones() if zi < len(d.zones) and not d.zones[zi].led_count]
         if commander_xt.is_xt(d.name):  # porta vazia ali é normal: a pessoa escolhe "Nada ligado"
             empty = []
+        if self.use_cards and led_count(d):  # o cartão da saída vazia já diz "Nada ligado"
+            empty = []
         if empty:  # a cor não chega a lugar nenhum até a pessoa informar os LEDs
             warn = label(f"⚠ {len(empty)} saída(s) com 0 LEDs ({', '.join(empty[:4])}{'…' if len(empty) > 4 else ''}). "
                          "Este dispositivo não informa sozinho quantos LEDs há em cada saída: preencha o número de LEDs "
                          "em Saídas, logo abaixo, senão a luz não muda.", "error", wrap=True)
             lay.insertWidget(lay.indexOf(self.main), warn)
-        if len(d.zones) > 1 or d.resizable_zones():
+        if self.use_cards:
+            zs = self._outputs_section()
+            lay.insertWidget(lay.indexOf(self.main), zs)
+            self._controlled.append(zs)
+            self._controlled.remove(self.bar)  # a luz ao vivo já está nos cartões
+            self.bar.hide()
+        elif len(d.zones) > 1 or d.resizable_zones():
             zs, zl = section("Saídas", "Dê nome e tipo a cada saída (fan, bomba, fita…). Cada uma pode seguir o dispositivo ou ter efeito próprio.")
-            if commander_xt.is_xt(d.name):
-                ports = [i for i, z in enumerate(d.zones) if z.name != commander_xt.HEADER]
-                counts = {d.zones[i].led_count for i in ports}
-                line = QHBoxLayout()
-                line.addWidget(label("Tipo das fans em todas as portas", "small"), 1)
-                every = fan_type_combo(counts.pop() if len(counts) == 1 else -1, "Tipo das fans em todas as portas",
-                                       lambda n: win.resize_zones(d, {i: n for i in ports}))
-                every.setPlaceholderText("Vários tipos")
-                line.addWidget(every)
-                zl.addLayout(line)
             for zi in range(len(d.zones)):
                 if d.zones[zi].matrix and has_matrix and zi == 0:
                     continue
@@ -899,6 +932,61 @@ class DevicePage(QWidget):
             win.ucal_sync.attach(d)  # perfil/Todos podem ter mexido nas configurações: isso também é rascunho
             self.sync_changed(False)
         self.refresh()
+
+    def output_name(self, zi: int) -> str:
+        from .device_photos import board_name
+
+        return outputs.output_name(self.device, zi, board_name())
+
+    def _outputs_section(self) -> QFrame:
+        d, win = self.device, self.win
+        xt, ram = commander_xt.is_xt(d.name), d.type_name == "Memória RAM"
+        every = None
+        if xt:
+            ports = list(range(1, len(d.zones)))
+            counts = {d.zones[i].led_count for i in ports}
+            every = QWidget()
+            every.setObjectName("clear")
+            line = QHBoxLayout(every)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(10)
+            line.addWidget(label("Tipo em todas", "field"))
+            box = fan_type_combo(counts.pop() if len(counts) == 1 else -1, "Tipo das fans em todas as portas",
+                                 lambda n: win.resize_zones(d, {i: n for i in ports}))
+            box.setPlaceholderText("Vários tipos")
+            line.addWidget(box)
+        title = "Pentes" if ram else "Fans" if xt else "Saídas"
+        hint = ("Clique para ajustar só um. Arraste um sobre o outro para trocar os dois de lugar."
+                if hasattr(d, "move_zone") else "Clique para ajustar só uma.")
+        frame, lay = section(title, hint, every, icon="ram" if ram else "fan" if xt else "motherboard")
+        order = [*range(1, len(d.zones)), 0] if xt else list(range(len(d.zones)))
+        for k, zi in enumerate(order):
+            card = outputs.OutputCard(d, zi, "" if xt and zi == 0 else str(k + 1))
+            card.swapped.connect(lambda i, j: QTimer.singleShot(0, lambda: win.move_zone(d, i, j)))
+            card.clicked.connect(lambda _=False, zi=zi: self.pick_output(zi))
+            self.cards.append(card)
+        lay.addWidget(outputs.OutputGrid(self.cards))
+        panel = QFrame()
+        panel.setObjectName("zoneEditor")
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(16, 10, 16, 10)
+        by_zone = {c.zi: c for c in self.cards}
+        for zi in range(len(d.zones)):
+            row = ZoneRow(self, zi, True, card=by_zone[zi])
+            self.zone_rows.append(row)
+            pl.addWidget(row)
+        lay.addWidget(panel)
+        self.pick_output(win.picked_output.get(d.id, order[0]))
+        return frame
+
+    def pick_output(self, zi: int) -> None:
+        if not 0 <= zi < len(self.zone_rows):
+            zi = self.cards[0].zi
+        self.win.picked_output[self.device.id] = zi
+        for row in self.zone_rows:
+            row.setVisible(row.zi == zi)
+        for card in self.cards:
+            card.setChecked(card.zi == zi)
 
     def _mouse_layout(self, lay: QVBoxLayout) -> None:
         """Mouse: cartão com a foto (contorno nos botões, luz no logo) e abas Luz | Ponteiro e rolagem."""
@@ -1003,9 +1091,9 @@ class DevicePage(QWidget):
     def _rename(self) -> None:
         name = self.title.text().strip()
         if not name:
-            self.title.setText(self.device.name)
+            self.title.setText(self.win.factory_name(self.device))
         self.title.setCursorPosition(0)
-        self.win.prefs.set_device(self.device.id, name=None if name in ("", self.device.name) else name)
+        self.win.prefs.set_device(self.device.id, name=None if name in ("", self.win.factory_name(self.device)) else name)
         self.win.save_prefs()
         self.win.device_meta_changed()
 
@@ -1104,7 +1192,7 @@ class DevicePage(QWidget):
             self.keys.colors = frame.get(0, [])
             self.keys.update()
         for r in self.zone_rows:
-            r.bar.set_colors(frame.get(r.zi, []))
+            (r.card or r.bar).set_colors(frame.get(r.zi, []))
 
 
 # =================================================================== Perfis

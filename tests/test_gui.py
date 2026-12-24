@@ -2731,3 +2731,42 @@ def test_corsair_blocked_by_icue_option_is_offered_in_one_click(qapp, window, mo
 
     window._offer_native_corsair()              # opção desligada, núcleo ainda sem a Corsair: falta reiniciar
     assert not bar.isHidden() and [b.text() for b in bar.buttons] == ["Reiniciar o Syntra"]
+
+
+def test_output_cards_pick_and_swap(qapp, window):
+    win = window
+    mb = win.devices[1]
+    win.prefs.set_zone(mb.id, 1, name="Bomba")
+    win.manager.config.isengard["rgb_output"] = f"{mb.id}|1"
+    win.go(f"dev:{mb.id}")
+    page = win.device_page
+    assert page.use_cards and len(page.cards) == 2 and page.cards[1].name == "Bomba"
+    page.cards[1].click()
+    assert page.zone_rows[1].isVisibleTo(page) and not page.zone_rows[0].isVisibleTo(page)
+    page.cards[1].swapped.emit(1, 0)
+    assert _wait(qapp, lambda: win.device_page is not page)
+    idle(qapp, win)
+    page = win.device_page
+    assert mb.order == [1, 0] and page.cards[0].name == "Bomba" and page.cards[0].isChecked()
+    assert win.manager.config.isengard["rgb_output"] == f"{mb.id}|0"
+    assert not page.cards[0].grab().isNull()
+
+
+def test_dominator_stick_photo_shows_live_colors(qapp):
+    from types import SimpleNamespace
+
+    from syntra_studio.color import RGB
+    from syntra_studio.gui import outputs
+
+    dev = SimpleNamespace(name="Corsair Dominator Platinum RGB DDR4", id="x")
+    card = outputs.OutputCard(dev, 0, "1")
+    card.set_info("Pente 1", "12 LEDs", "ram", False)
+    card.resize(270, 176)
+
+    def red(img):
+        return sum(img.pixelColor(x, y).red() > 200 and img.pixelColor(x, y).green() < 60
+                   for x in range(0, img.width(), 2) for y in range(0, img.height(), 2))
+
+    assert outputs._STICK.is_file() and red(card.grab().toImage()) == 0
+    card.set_colors([RGB(255, 0, 0)] * 12)
+    assert red(card.grab().toImage()) > 50
