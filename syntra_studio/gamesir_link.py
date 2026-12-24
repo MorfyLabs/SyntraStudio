@@ -427,7 +427,9 @@ class GamesirLink:
                             found = parse_hid(report, now, pid)
                             self.frames["HID"] += found is not None
                             self._take(found)
-                        self._raw(tag, report, 60, (5, 6, 58, 59, 60, 61, 63) if pid in PIDS_8K else (5, 6, 58, 59, 60, 61))
+                        mask = (5, 6, 58, 59, 60, 61, 63) if pid in PIDS_8K else (5, 6, 58, 59, 60, 61)
+                        # a máscara é do relatório longo; nos curtos (teclas de mídia) ela escondia toda mudança
+                        self._raw(tag, report, 60, mask if len(report) > 40 else ())
                 stop.wait(.002)
         except Exception as exc:  # noqa: BLE001 - leitura extra nunca derruba o app
             self.state = f"parou com erro: {type(exc).__name__}: {exc}"
