@@ -11,6 +11,7 @@ import ctypes
 import math
 import sys
 import threading
+import time
 from dataclasses import dataclass
 
 from .color import RGB
@@ -304,7 +305,9 @@ def game_actions(game_id: str, overrides: dict | None = None) -> tuple[Action, .
 class Inputs:
     """Teclas e botões do mouse apertados agora, e se a janela da frente é a do jogo."""
 
-    def __init__(self) -> None:
+    def __init__(self, name_of_pid=None) -> None:
+        self._name_of_pid = name_of_pid
+        self._tried = 0.0
         self._user32 = self._kernel = None
         self._front: tuple[int, str] = (0, "")
         if sys.platform == "win32":
@@ -334,8 +337,9 @@ class Inputs:
         from ctypes import wintypes
 
         hwnd = self._user32.GetForegroundWindow() or 0
-        if hwnd == self._front[0]:
+        if hwnd == self._front[0] and (self._front[1] or time.monotonic() - self._tried < 2.0):
             return self._front[1]
+        self._tried = time.monotonic()
         name = ""
         pid = wintypes.DWORD()
         self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -345,6 +349,8 @@ class Inputs:
             if self._kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
                 name = buf.value.rsplit("\\", 1)[-1].lower()
             self._kernel.CloseHandle(handle)
+        if not name and self._name_of_pid is not None:
+            name = self._name_of_pid(pid.value)
         self._front = (hwnd, name)
         return name
 

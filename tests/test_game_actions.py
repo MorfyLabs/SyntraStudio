@@ -1,7 +1,9 @@
 """Ações de cada jogo no RGB ON GAME: teclas, efeitos, dados de Dota/LoL/CS2/Forza/Rocket League."""
 
 import json
+import os
 import struct
+import sys
 
 import pytest
 
@@ -233,3 +235,54 @@ def test_screen_paints_every_device_only_in_games_without_data():
     assert not games.GameService({}).screen_on("cs2") and games.GameService({}).screen_on("eldenring")
     svc.set_screen_on("tlou1", False)
     assert svc.scene().screen is None
+
+
+def test_damage_in_an_already_dark_scene_is_not_death():
+    an = screen_fx.Analyzer()
+    an.feed(frame((60, 60, 60)), 0.0)
+    for i in range(20):
+        an.feed(frame((6, 6, 6)), 1 + i / 10)
+    assert an.feed(frame((6, 6, 6), edge=(90, 5, 5)), 4.0)[1] == ["damage"]
+    assert [e for i in range(20) for e in an.feed(frame((6, 6, 6)), 4.1 + i / 10)[1]] == []
+
+
+def test_respawn_in_a_dark_place_does_not_stay_dead():
+    an = screen_fx.Analyzer()
+    for i in range(10):
+        an.feed(frame((80, 90, 80)), i / 10)
+    an.feed(frame((80, 90, 80), edge=(160, 20, 20)), 1.1)
+    events = [e for i in range(120) for e in an.feed(frame((10, 10, 10)), 1.3 + i / 10)[1]]
+    assert events == ["death", "respawn"] and not an.dead
+
+
+def test_cs2_round_result_still_shows_when_dead():
+    svc = games.GameService({"enabled": {"cs2": True}})
+    svc.push(gsi_cs2())
+    svc.push(gsi_cs2(steamid="2"))
+    dead = gsi_cs2(steamid="2")
+    dead.round_phase, dead.win_team = "over", "CT"
+    svc.push(dead)
+    assert svc._state.team == "CT" and svc._result[0] == (games.WIN_GREEN, games.WIN_LIGHT)
+
+
+def test_forza_neutral_keeps_the_gear():
+    packet = bytearray(324)
+    struct.pack_into("<i", packet, 0, 1)
+    struct.pack_into("<fff", packet, 8, 8000.0, 1000.0, 3000.0)
+    svc = games.GameService({"enabled": {"forza5": True}})
+    for gear in (2, 11):
+        packet[319] = gear
+        svc.push(games.parse_forza(bytes(packet)))
+    assert svc._state.gear == 2 and [e[0] for e in svc._events] == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="só no Windows")
+def test_windows_screen_grab_and_front_window():
+    gdi = screen_fx._Gdi()
+    try:
+        data = gdi.grab()
+    finally:
+        gdi.close()
+    assert len(data) in (0, screen_fx.WIDTH * screen_fx.HEIGHT * 3)  # sem monitor no servidor: vazio
+    assert isinstance(ga.Inputs(games.process_name).front_process(), str)
+    assert games.process_name(os.getpid()).endswith(".exe")

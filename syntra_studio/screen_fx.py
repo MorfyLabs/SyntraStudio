@@ -22,6 +22,7 @@ COLUMNS = 8
 INTERVAL = 0.1
 RED_JUMP = 0.16        # fração das bordas que precisa ficar vermelha de repente
 DARK = 18.0            # brilho médio (0-255) de tela apagada
+DEAD_MAX = 8.0         # depois disso o escuro passa a ser o normal (renasceu num lugar escuro)
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ class Analyzer:
         self.seen = False              # já veio alguma imagem que não era preta
         self.red: float | None = None  # vermelho de costume nas bordas
         self.light: float | None = None
-        self.hurt_at = self.dark_since = -1e9
+        self.hurt_at = self.dark_since = self.died_at = -1e9
         self.dead = False
         self._dark = False
 
@@ -72,9 +73,13 @@ class Analyzer:
         if dark and not self._dark:
             self.dark_since = now
         self._dark = dark
-        if not self.dead and dark and now - self.dark_since > 0.5 and self.dark_since - self.hurt_at < 6.0:
-            self.dead = True
+        # só conta como morte o escuro que começou logo depois de apanhar (não o que já estava escuro)
+        if not self.dead and dark and now - self.dark_since > 0.5 and 0 <= self.dark_since - self.hurt_at < 6.0:
+            self.dead, self.died_at, self.hurt_at = True, now, -1e9
             events.append("death")
+        elif self.dead and now - self.died_at > DEAD_MAX:
+            self.dead, self.red, self.light = False, red, light
+            events.append("respawn")
         elif self.dead and not dark:
             self.dead = False
             events.append("respawn")
@@ -143,8 +148,21 @@ class _Gdi:
         head = HEADER(ctypes.sizeof(HEADER), WIDTH, -HEIGHT, 1, 32, 0, 0, 0, 0, 0, 0)
         self.bits = ctypes.c_void_p()
         self.bitmap = g.CreateDIBSection(self.screen, ctypes.byref(head), 0, ctypes.byref(self.bits), None, 0)
+        g.DeleteDC.argtypes, g.DeleteObject.argtypes = [H], [H]
+        if not (self.screen and self.mem and self.bitmap and self.bits):
+            self.close()
+            raise OSError("GDI não criou a imagem")
         g.SelectObject(self.mem, self.bitmap)
         g.SetStretchBltMode(self.mem, 3)
+
+    def close(self) -> None:
+        if self.mem:
+            self.g.DeleteDC(self.mem)
+        if self.bitmap:
+            self.g.DeleteObject(self.bitmap)
+        if self.screen:
+            self.u.ReleaseDC(None, self.screen)
+        self.mem = self.bitmap = self.screen = None
 
     def grab(self) -> bytes:
         info = self._info()
@@ -171,13 +189,14 @@ class ScreenWatcher:
         self._look: Look | None = None
         self._events: list[tuple[str, float]] = []
         self._wanted = 0.0
+        self._broken = False  # o Windows não deixou ler a tela: não fica tentando
         self._thread: threading.Thread | None = None
 
     def read(self, now: float | None = None) -> tuple[Look | None, list[tuple[str, float]]]:
         """O que a tela mostra e os eventos recentes (tipo, quando). Liga a captura se estava parada."""
         now = time.monotonic() if now is None else now
         self._wanted = now
-        if sys.platform == "win32" and (self._thread is None or not self._thread.is_alive()):
+        if sys.platform == "win32" and not self._broken and (self._thread is None or not self._thread.is_alive()):
             self._thread = threading.Thread(target=self._run, name="tela", daemon=True)
             self._thread.start()
         with self.lock:
@@ -195,10 +214,14 @@ class ScreenWatcher:
             gdi = _Gdi()
         except (OSError, AttributeError) as exc:  # pragma: no cover
             log.warning("não foi possível ler a tela: %s", exc)
+            self._broken = True
             return
-        while time.monotonic() - self._wanted < 2.0:
-            self.feed(gdi.grab(), time.monotonic())
-            time.sleep(INTERVAL)
+        try:
+            while time.monotonic() - self._wanted < 2.0:
+                self.feed(gdi.grab(), time.monotonic())
+                time.sleep(INTERVAL)
+        finally:
+            gdi.close()
         with self.lock:
             self._look, self._events = None, []
         self.analyzer.reset()

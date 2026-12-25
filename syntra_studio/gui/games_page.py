@@ -506,10 +506,13 @@ class GameDetail(QWidget):
         elif self.info.id in snap.running:
             self.status.setText("Jogo aberto, esperando a partida começar." if self.info.kind in ("gsi", "riot", "forza", "rlstats")
                                 else "Jogo aberto. As teclas destacadas já valem.")
+            if self.info.kind == "forza":
+                self.status.setText(f"Sem dados ainda. {self.info.install_hint}")
         elif self.info.kind == "chroma" and not snap.chroma_ok:
             self.status.setText(snap.error or "A porta do Chroma está ocupada.")
         else:
-            self.status.setText("Ativo. Abra o jogo para a luz reagir.")
+            self.status.setText("Ativo. Abra o jogo para a luz reagir." +
+                                (f" {self.info.install_hint}" if self.info.kind in ("forza", "rlstats") else ""))
         self._dll_refresh()
     def _dll_refresh(self) -> None:
         if self.dll_status is None:

@@ -310,18 +310,22 @@ def render_reload(zone, out: list[RGB], t: float) -> list[RGB]:
     return [c.lerp(RGB(255, 190, 0), 0.9 * math.exp(-((pos[i] - front) / 0.16) ** 2)) for i, c in enumerate(out)]
 
 
-def render_screen(zone, look, t: float) -> list[RGB]:
+def render_screen(zone, look, t: float, theme: Theme | None = None) -> list[RGB]:
     """Cores da tela espalhadas pelo aparelho (esquerda -> direita); morto, vermelho escuro respirando."""
     if look.dead:
-        k = 0.25 + 0.2 * (0.5 + 0.5 * math.sin(t * 2.2))
+        k = 0.45 + 0.35 * (0.5 + 0.5 * math.sin(t * 2.2))
         return [RGB(150, 0, 10).scaled(k)] * zone.led_count
     cols = look.columns
     last = len(cols) - 1
     out = []
-    for p in positions(zone):
+    for p in positions(zone) if zone.led_count > 1 else [0.5]:  # um LED só: o meio da tela
         x = max(0.0, min(1.0, p)) * last
         i = min(int(x), last - 1)
         out.append(cols[i].lerp(cols[i + 1], x - i))
+    bright = max(max(c.r, c.g, c.b) for c in cols)
+    if theme is not None and bright < 60:  # tela quase preta: um pouco do tema, para o PC não apagar
+        k = 0.55 * (1 - bright / 60)
+        out = [c.lerp(d, k) for c, d in zip(out, render_theme(zone, theme, t))]
     return out
 
 

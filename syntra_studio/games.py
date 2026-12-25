@@ -194,6 +194,27 @@ def _scan_names() -> set[str]:
     return out
 
 
+def process_name(pid: int) -> str:
+    """Nome do executável pelo número, na lista do sistema (vale quando o jogo não deixa abrir o processo)."""
+    if sys.platform != "win32":
+        return ""
+    k = _kernel()
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return ""
+    try:
+        e = _ProcessEntry()
+        e.dwSize = ctypes.sizeof(_ProcessEntry)
+        ok = k.Process32First(snap, ctypes.byref(e))
+        while ok:
+            if e.th32ProcessID == pid:
+                return e.szExeFile.decode("latin-1", "ignore").lower()
+            ok = k.Process32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return ""
+
+
 _proc_lock = threading.Lock()
 _proc_cache: dict = {"procs": set(), "at": 0.0, "busy": False}
 _proc_first = threading.Event()
@@ -602,7 +623,7 @@ def parse_forza(packet: bytes) -> "GameState | None":
         return None
     return GameState(game="forza5", at=time.monotonic(), rpm=max(0.0, min(1.0, (rpm - idle) / (top - idle))),
                      speed=struct.unpack_from("<f", packet, 256)[0] * 3.6, brake=packet[316] / 255,
-                     handbrake=packet[318] > 0, gear=int(packet[319]))
+                     handbrake=packet[318] > 0, gear=None if packet[319] == 11 else int(packet[319]))  # 11 = neutro
 
 
 # ----------------------------------------------------------------- estado
@@ -973,7 +994,7 @@ class Scene:
                         leds = game_fx.render_reload(z, leds, self.t)
                     leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
             elif st is None and self.screen is not None:
-                leds = game_fx.apply_events(game_fx.render_screen(z, self.screen, self.t), game_fx.positions(z),
+                leds = game_fx.apply_events(game_fx.render_screen(z, self.screen, self.t, self.theme), game_fx.positions(z),
                                             self.events)
                 dim = 0.45
             elif st is None and self.theme is not None:
@@ -1178,9 +1199,10 @@ class GameService:
 
         self._dll = WrapperReader(self.push_chroma)  # método avançado: DLL do Chroma na pasta do jogo
         self._smooth = game_fx.ChromaSmoother()
-        self.inputs = game_actions.Inputs()
+        self.inputs = game_actions.Inputs(process_name)
         self.tracker = game_actions.Tracker()
         self.screen = screen_fx.ScreenWatcher()
+        self._screen_smooth = game_fx.ChromaSmoother()
         self.pad_input = None  # devolve os botões apertados nos controles (ligado pela janela)
         self._actions_cache: tuple[tuple, tuple] | None = None
         self._riot_last: int | None = None
@@ -1388,6 +1410,8 @@ class GameService:
         now = time.monotonic()
         with self._lock:
             if st.game == "cs2":
+                if not st.team and self._state is not None and self._state.game == "cs2":
+                    st.team = self._state.team  # morto, assistindo: o seu time continua o mesmo
                 if st.bomb == "planted":
                     if self._planted_at is None:
                         self._planted_at = now - BOMB_LATENCY
@@ -1402,6 +1426,8 @@ class GameService:
                 if st.flashed > 0 and prev == 0:
                     log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
                 self._last_win = st.win_team
+            if st.gear is None and st.rpm is not None and self._state is not None:
+                st.gear = self._state.gear  # passando pelo neutro: segue a marcha anterior
             if st.grid is None:
                 self._events = [e for e in self._events if now - e[1] < game_fx.EVENT_MAX]
                 found = game_fx.events_between(self._state, st, now)
@@ -1529,6 +1555,9 @@ class GameService:
         look = None
         if st is None and info is not None and self.screen_on(gid) and self._in_front(info):
             look, seen = self.screen.read(now)
+            if look is not None:  # a tela é lida 10x por segundo e desenhada 30x: transição suave
+                row = self._screen_smooth.step([list(look.columns)], now)[0]
+                look = dataclasses.replace(look, columns=tuple(row))
             events += [(k, now - at, 0.6) for k, at in seen]
         kc = self.keys_for(gid)
         try:
