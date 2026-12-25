@@ -492,6 +492,7 @@ class MainWindow(QMainWindow):
         self._periph_bridge.done.connect(self._periph_done)
         self.games = GameService(manager.config.games)
         manager.engine.game = self.games
+        self.games.pad_input = lambda: {b for pad in self.gamepads.pads() for b in pad.state.buttons}
         self.games.start()
         self.gamepads.running_games = lambda: self.games.snapshot().running  # perfis do controle por jogo
         self._games_seen: set[str] = set()

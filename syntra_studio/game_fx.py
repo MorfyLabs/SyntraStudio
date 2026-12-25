@@ -113,10 +113,20 @@ def render_theme(zone, theme: Theme, t: float) -> list[RGB]:
 
 
 TEAM = {"radiant": (RGB(0, 255, 70), RGB(0, 200, 255)), "dire": (RGB(255, 20, 20), RGB(255, 110, 0)),
-        "ORDER": (RGB(0, 110, 255), RGB(0, 230, 255)), "CHAOS": (RGB(255, 25, 60), RGB(255, 0, 170))}
+        "ORDER": (RGB(0, 110, 255), RGB(0, 230, 255)), "CHAOS": (RGB(255, 25, 60), RGB(255, 0, 170)),
+        "blue": (RGB(0, 90, 255), RGB(0, 210, 255)), "orange": (RGB(255, 90, 0), RGB(255, 180, 0))}
 STATUS = {"stunned": RGB(255, 230, 60), "silenced": RGB(160, 0, 255), "hexed": RGB(0, 255, 120),
           "magicimmune": RGB(255, 190, 0), "disarmed": RGB(255, 90, 0), "smoked": RGB(120, 120, 255)}
-EVENT_LIFE = {"damage": 0.6, "heal": 0.8, "kill": 1.0, "level": 1.0, "death": 1.2, "respawn": 0.9}
+EVENT_LIFE = {"damage": 0.6, "heal": 0.8, "kill": 1.0, "level": 1.0, "death": 1.2, "respawn": 0.9,
+              "headshot": 1.0, "multikill": 1.5, "ult_ready": 1.3, "shot": 0.12, "gear": 0.25, "demo": 1.2,
+              "save": 1.0, "ace": 1.5, "baron": 1.5, "countdown": 0.9, "flash": 0.7, "win": 1.5, "lose": 1.5,
+              "dragon": 1.5, "goal_blue": 1.5, "goal_orange": 1.5}
+EVENT_MAX = max(EVENT_LIFE.values())
+# eventos que são uma onda de uma cor atravessando tudo (várias voltas)
+WAVES = {"multikill": (RGB(255, 0, 140), 3), "ace": (RGB(255, 200, 0), 3), "baron": (RGB(150, 0, 255), 2),
+         "dragon": (RGB(255, 80, 0), 2), "goal_blue": (RGB(0, 110, 255), 3), "goal_orange": (RGB(255, 110, 0), 3),
+         "win": (RGB(0, 255, 60), 2), "lose": (RGB(255, 0, 0), 2), "ult_ready": (RGB(255, 190, 0), 2),
+         "save": (RGB(0, 255, 200), 1), "demo": (RGB(255, 40, 0), 2)}
 
 
 def health_color(h: float) -> RGB:
@@ -154,10 +164,8 @@ def render_live(zone, st, t: float, events, theme: Theme | None) -> list[RGB]:
         elif n >= 8:  # fitas e fans: a vida enche a partir do começo, o resto fica com o time apagado
             for i in range(n):
                 out[i] = hc if pos[i] <= h + 1e-6 else out[i].scaled(0.3)
-        if h < 0.3:  # vida baixa: batimento duplo em vermelho
-            ph = (t * 1.25) % 1
-            k = math.exp(-((ph - 0.05) / 0.06) ** 2) + 0.7 * math.exp(-((ph - 0.27) / 0.06) ** 2)
-            out = [c.lerp(RED, min(0.85, k * (1 - h / 0.3 * 0.5))) for c in out]
+        if h < 0.3:
+            out = heartbeat(out, t, h)
     for s in getattr(st, "status", ()) or ():
         sc = STATUS.get(s)
         if sc is None:
@@ -168,6 +176,33 @@ def render_live(zone, st, t: float, events, theme: Theme | None) -> list[RGB]:
         else:
             k = 0.35 + 0.15 * math.sin(t * 4)
             out = [c.lerp(sc, k) for c in out]
+    return apply_events(out, pos, events)
+
+
+def heartbeat(out: list[RGB], t: float, h: float) -> list[RGB]:
+    """Vida baixa: batimento duplo em vermelho por cima de tudo."""
+    ph = (t * 1.25) % 1
+    k = math.exp(-((ph - 0.05) / 0.06) ** 2) + 0.7 * math.exp(-((ph - 0.27) / 0.06) ** 2)
+    return [c.lerp(RED, min(0.9, k * (1 - h / 0.3 * 0.5))) for c in out]
+
+
+def render_vitals(zone, out: list[RGB], health: float | None, danger: bool, t: float) -> list[RGB]:
+    """Vida e perigo lidos da tela: barra na fileira F (os números são das ações) ou no anel/fita inteira."""
+    # vida cheia: fans e fitas continuam com as cores do jogo (no teclado a fileira F mostra sempre)
+    if health is not None and (health < 0.97 or zone.matrix):
+        hc, pos, rw = health_color(health), positions(zone), rows(zone)
+        if rw is not None:
+            out = [_bar(hc, pos[i] <= health + 1e-6) if rw[i] == 0 else c for i, c in enumerate(out)]
+        elif zone.led_count >= 8:
+            out = [hc if pos[i] <= health + 1e-6 else c.scaled(0.25) for i, c in enumerate(out)]
+    if danger:
+        out = [c.lerp(RED, 0.45) for c in out]  # o vermelho fica; o batimento vem por cima
+        out = heartbeat(out, t, min(0.29, health) if health is not None else 0.12)
+    return out
+
+
+def apply_events(out: list[RGB], pos: list[float], events) -> list[RGB]:
+    """Eventos da partida (dano, abate, gol...) atravessando os LEDs."""
     for kind, age, strength in events:
         life = EVENT_LIFE.get(kind, 1.0)
         if age >= life:
@@ -190,6 +225,22 @@ def render_live(zone, st, t: float, events, theme: Theme | None) -> list[RGB]:
             out = [c.lerp(RED, 0.9 * math.exp(-age / 0.3)) for c in out]
         elif kind == "respawn":  # clarão branco que revela a cor do time
             out = [c.lerp(WHITE, 0.85 * math.exp(-age / 0.22)) for c in out]
+        elif kind == "headshot":  # estouro branco que vira vermelho
+            k = min(1.0, 1.2 * fade)
+            col = WHITE.lerp(RED, min(1.0, age * 2.5))
+            out = [c.lerp(col, k) for c in out]
+        elif kind == "shot":  # cada tiro: piscada curta
+            out = [c.lerp(WHITE, 0.35 * fade) for c in out]
+        elif kind == "gear":  # troca de marcha
+            out = [c.lerp(WHITE, 0.6 * fade) for c in out]
+        elif kind in ("countdown", "flash"):
+            out = [c.lerp(WHITE, 0.8 * math.exp(-age / 0.2)) for c in out]
+        elif kind in WAVES:
+            col, turns = WAVES[kind]
+            x = age / life
+            front = (x * turns) % 1 * 1.3 - 0.15
+            out = [c.lerp(col, min(1.0, (math.exp(-((pos[i] - front) / 0.18) ** 2) + 0.45) * min(1.0, 2 * fade)))
+                   for i, c in enumerate(out)]
     return out
 
 
@@ -198,6 +249,17 @@ def events_between(prev, st, now: float) -> list[tuple[str, float, float]]:
     if prev is None or prev.game != st.game:
         return []
     ev = []
+    ready, before = getattr(st, "ready", None) or {}, getattr(prev, "ready", None) or {}
+    if ready.get("ult") and before.get("ult") is False:
+        ev.append(("ult_ready", now, 1.0))
+    pa, am = getattr(prev, "ammo", None), getattr(st, "ammo", None)
+    if pa is not None and am is not None and am < pa and prev.weapon == st.weapon:
+        ev.append(("shot", now, 1.0))
+    hs, phs = getattr(st, "headshots", None), getattr(prev, "headshots", None)
+    if hs is not None and phs is not None and hs > phs:
+        ev.append(("headshot", now, 1.0))
+    if getattr(st, "gear", None) is not None and getattr(prev, "gear", None) is not None and st.gear != prev.gear:
+        ev.append(("gear", now, 1.0))
     if prev.alive and not st.alive:
         ev.append(("death", now, 1.0))
     elif not prev.alive and st.alive:
@@ -215,6 +277,76 @@ def events_between(prev, st, now: float) -> list[tuple[str, float, float]]:
     if pl is not None and lv is not None and lv > pl:
         ev.append(("level", now, 1.0))
     return ev
+
+
+def render_drive(zone, st, t: float) -> list[RGB]:
+    """Carro (Forza): conta-giros enchendo, pisca no limite, freio vermelho; no teclado, a marcha na fileira de cima."""
+    pos, rw = positions(zone), rows(zone)
+    rpm = st.rpm or 0.0
+    out = []
+    for i in range(zone.led_count):
+        p = pos[i]
+        col = GREEN.lerp(YELLOW, min(1.0, p / 0.6)) if p < 0.6 else YELLOW.lerp(RED, (p - 0.6) / 0.35)
+        out.append(col if p <= rpm + 1e-6 else col.scaled(0.06))
+    if rpm > 0.9 and int(t * 14) % 2:  # hora de trocar de marcha
+        out = [RGB(0, 80, 255)] * zone.led_count
+    if st.brake > 0.05:
+        out = [c.lerp(RED, min(0.9, st.brake)) for c in out]
+    if st.handbrake:
+        out = [c.lerp(RGB(255, 90, 0), 0.75) for c in out]
+    if rw is not None and st.gear is not None:
+        keys = [k.lower() for k in zone.labels] if zone.labels else []
+        want = "r" if st.gear == 0 else str(st.gear % 10)
+        for i, k in enumerate(keys[: zone.led_count]):
+            if k == want and (st.gear == 0 or rw[i] == 1):
+                out[i] = WHITE
+    return out
+
+
+def render_boost(zone, st, t: float, events) -> list[RGB]:
+    """Rocket League: cor do time com o turbo enchendo por cima (quando o jogo informa o seu)."""
+    pos = positions(zone)
+    a, b = TEAM.get(st.team) or (RGB(150, 0, 255), RGB(0, 160, 255))
+    boost = st.mana
+    out = []
+    for i in range(zone.led_count):
+        p = pos[i]
+        base = a.lerp(b, 0.5 + 0.5 * math.sin(TAU * (p * 1.2 - t * 0.4)))
+        if boost is None:
+            out.append(base)
+        elif p <= boost + 1e-6:
+            out.append(RGB(255, 60, 0).lerp(RGB(255, 210, 0), p))
+        else:
+            out.append(base.scaled(0.25))
+    if not st.alive:  # demolido
+        out = [c.lerp(RED, 0.6) for c in out]
+    return apply_events(out, pos, events)
+
+
+def render_reload(zone, out: list[RGB], t: float) -> list[RGB]:
+    """Recarregando: uma barra âmbar correndo."""
+    pos = positions(zone)
+    front = (t * 1.6) % 1.3 - 0.15
+    return [c.lerp(RGB(255, 190, 0), 0.9 * math.exp(-((pos[i] - front) / 0.16) ** 2)) for i, c in enumerate(out)]
+
+
+def render_screen(zone, look, t: float, theme: Theme | None = None) -> list[RGB]:
+    """Cores da tela espalhadas pelo aparelho (esquerda -> direita); morto, vermelho escuro respirando."""
+    if look.dead:
+        k = 0.45 + 0.35 * (0.5 + 0.5 * math.sin(t * 2.2))
+        return [RGB(150, 0, 10).scaled(k)] * zone.led_count
+    cols = look.columns
+    last = len(cols) - 1
+    out = []
+    for p in positions(zone) if zone.led_count > 1 else [0.5]:  # um LED só: o meio da tela
+        x = max(0.0, min(1.0, p)) * last
+        i = min(int(x), last - 1)
+        out.append(cols[i].lerp(cols[i + 1], x - i))
+    bright = max(max(c.r, c.g, c.b) for c in cols)
+    if theme is not None and bright < 60:  # tela quase preta: um pouco do tema, para o PC não apagar
+        k = 0.55 * (1 - bright / 60)
+        out = [c.lerp(d, k) for c, d in zip(out, render_theme(zone, theme, t))]
+    return out
 
 
 class ChromaSmoother:

@@ -3,6 +3,8 @@
 Quatro caminhos, todos usando only APIs oficiais ou dados que o próprio jogo
 publica. Nada de ler memória nem injetar DLL (é o que faz anti-cheat banir).
 
+Além disso, cada jogo tem as suas ações (``game_actions``): as teclas marcadas por cor e um efeito ao apertar.
+
 * ``gsi``    — Game State Integration da Valve (CS2, Dota 2). O jogo manda
                JSON por HTTP para a gente depois que um ``.cfg`` é instalado
                na pasta dele.
@@ -10,6 +12,8 @@ publica. Nada de ler memória nem injetar DLL (é o que faz anti-cheat banir).
 * ``chroma`` — emulação do servidor REST do Razer Chroma. Centenas de jogos
                já mandam a iluminação para lá; aqui ela é redirecionada para
                todos os dispositivos, não só os Razer.
+* ``forza``  — telemetria "Data Out" do Forza Horizon (UDP): giros, marcha e freio.
+* ``rlstats``— Stats API oficial do Rocket League (TCP local): time, turbo, gols.
 * ``process``— só reconhece o jogo aberto e troca o perfil.
 """
 
@@ -24,6 +28,7 @@ import logging
 import math
 import socket
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -33,7 +38,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import game_fx
+from . import game_actions, game_fx, screen_fx
 from .color import BLACK, RGB
 
 log = logging.getLogger(__name__)
@@ -41,6 +46,8 @@ log = logging.getLogger(__name__)
 GSI_PORT = 3301
 CHROMA_PORT = 54235
 RIOT_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
+FORZA_PORT = 5607
+RL_PORT = 49123
 STALE_AFTER = 15.0  # sem notícia do jogo por tanto tempo: estado descartado
 
 
@@ -48,7 +55,7 @@ STALE_AFTER = 15.0  # sem notícia do jogo por tanto tempo: estado descartado
 class GameInfo:
     id: str
     name: str
-    kind: str                     # gsi | riot | chroma | process
+    kind: str                     # gsi | riot | forza | rlstats | chroma | process
     processes: tuple[str, ...]
     note: str
     install_hint: str = ""
@@ -56,13 +63,13 @@ class GameInfo:
 
 GAMES: list[GameInfo] = [
     GameInfo("cs2", "Counter-Strike 2", "gsi", ("cs2.exe",),
-             "Vida, colete, flashbang, fogo e a bomba mudam a luz.",
+             "Bomba, flash, fogo, vida, abates, headshot, tiros e recarga mudam a luz.",
              "Instala um arquivo de configuração na pasta do CS2. O jogo precisa ser reiniciado."),
     GameInfo("dota2", "Dota 2", "gsi", ("dota2.exe",),
-             "Vida e mana do seu herói, e o estado da partida.",
+             "Vida, mana, abates e quais habilidades e a ultimate estão prontas.",
              "Instala um arquivo de configuração na pasta do Dota 2. O jogo precisa ser reiniciado."),
     GameInfo("lol", "League of Legends", "riot", ("League of Legends.exe",),
-             "Vida e mana do seu campeão, pela API oficial da Riot.",
+             "Vida, mana, abates, dragão, barão, ace e o tempo para voltar, pela API oficial da Riot.",
              "Não instala nada: o jogo já publica esses dados enquanto a partida roda."),
 ]
 
@@ -80,20 +87,19 @@ for _id, _name, _procs in (
 ):
     GAMES.append(GameInfo(_id, _name, "chroma", _procs, CHROMA_NOTE, CHROMA_HINT))
 # Jogos sem dados de partida nem Chroma: o app só reconhece que estão abertos
-PROCESS_NOTE = "Reconhece o jogo aberto: as teclas destacadas e o perfil vinculado valem enquanto ele roda."
+PROCESS_NOTE = "As teclas do jogo ficam coloridas e cada ação sua tem um efeito."
 PROCESS_HINT = "Não instala nada. O jogo não publica dados da partida, então a luz não reage ao que acontece nele."
 GAMES.append(GameInfo("tlou1", "The Last of Us Part I", "process", ("tlou-i.exe", "tlou-i-l.exe"),
                       PROCESS_NOTE, PROCESS_HINT))
 GAMES.append(GameInfo("tlou2", "The Last of Us Part II", "process", ("tlou-ii.exe", "tlou-ii-l.exe"),
                       PROCESS_NOTE, PROCESS_HINT))
 # Mais jogos populares: reconhecidos pelo processo, cada um com a sua luz animada (game_fx.THEMES)
-THEME_NOTE = "Reconhece o jogo aberto e acende a luz com o tema dele, além das teclas destacadas."
+THEME_NOTE = "Tema do jogo, teclas coloridas por ação e um efeito para cada uma que você apertar."
 for _id, _name, _procs in (
     ("valorant", "VALORANT", ("valorant-win64-shipping.exe",)),
     ("gta5", "GTA V", ("gta5.exe", "gta5_enhanced.exe")),
     ("minecraft", "Minecraft", ("minecraft.windows.exe",)),
     ("eldenring", "Elden Ring", ("eldenring.exe",)),
-    ("rocketleague", "Rocket League", ("rocketleague.exe",)),
     ("pubg", "PUBG: Battlegrounds", ("tslgame.exe",)),
     ("bg3", "Baldur's Gate 3", ("bg3.exe", "bg3_dx11.exe")),
     ("rdr2", "Red Dead Redemption 2", ("rdr2.exe",)),
@@ -103,12 +109,17 @@ for _id, _name, _procs in (
     ("witcher3", "The Witcher 3", ("witcher3.exe",)),
     ("roblox", "Roblox", ("robloxplayerbeta.exe",)),
     ("genshin", "Genshin Impact", ("genshinimpact.exe",)),
-    ("forza5", "Forza Horizon 5", ("forzahorizon5.exe",)),
     ("poe2", "Path of Exile 2", ("pathofexile_x64steam.exe", "pathofexile_x64.exe", "pathofexilesteam.exe")),
     ("dbd", "Dead by Daylight", ("deadbydaylight-win64-shipping.exe",)),
     ("rust", "Rust", ("rustclient.exe",)),
 ):
     GAMES.append(GameInfo(_id, _name, "process", _procs, THEME_NOTE, PROCESS_HINT))
+GAMES.append(GameInfo("rocketleague", "Rocket League", "rlstats", ("rocketleague.exe",),
+                      "Gols, defesas, demolições, contagem e o turbo, pela Stats API oficial.",
+                      "Ativa a Stats API no arquivo do jogo. O jogo precisa ser reiniciado."))
+GAMES.append(GameInfo("forza5", "Forza Horizon 5", "forza", ("forzahorizon5.exe",),
+                      "Conta-giros, troca de marcha, freio e freio de mão do seu carro.",
+                      f"No jogo: Configurações > HUD e jogabilidade > Data Out: Ligado, IP 127.0.0.1, porta {FORZA_PORT}."))
 GAMES.append(GameInfo("chroma", "Outros jogos com Razer Chroma", "chroma", (),
                       "Qualquer outro jogo que mande luz para o Chroma pela rede local.",
                       "Não instala nada. O Razer Synapse precisa estar fechado (ele usa a mesma porta)."))
@@ -181,6 +192,27 @@ def _scan_names() -> set[str]:
     finally:
         k.CloseHandle(snap)
     return out
+
+
+def process_name(pid: int) -> str:
+    """Nome do executável pelo número, na lista do sistema (vale quando o jogo não deixa abrir o processo)."""
+    if sys.platform != "win32":
+        return ""
+    k = _kernel()
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return ""
+    try:
+        e = _ProcessEntry()
+        e.dwSize = ctypes.sizeof(_ProcessEntry)
+        ok = k.Process32First(snap, ctypes.byref(e))
+        while ok:
+            if e.th32ProcessID == pid:
+                return e.szExeFile.decode("latin-1", "ignore").lower()
+            ok = k.Process32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return ""
 
 
 _proc_lock = threading.Lock()
@@ -369,7 +401,8 @@ def gsi_cfg_path(game_id: str) -> Path | None:
     return None
 
 
-def gsi_cfg_text() -> str:
+def gsi_cfg_text(game_id: str = "cs2") -> str:
+    extra = '    "abilities"          "1"\n    "items"              "1"\n' if game_id == "dota2" else ""
     return (
         '"Syntra Studio"\n'
         "{\n"
@@ -377,7 +410,7 @@ def gsi_cfg_text() -> str:
         '  "timeout"   "5.0"\n'
         '  "buffer"    "0.0"\n'
         '  "throttle"  "0.05"\n'
-        '  "heartbeat" "30.0"\n'
+        '  "heartbeat" "5.0"\n'
         '  "data"\n'
         "  {\n"
         '    "provider"           "1"\n'
@@ -387,6 +420,7 @@ def gsi_cfg_text() -> str:
         '    "player_state"       "1"\n'
         '    "player_weapons"     "1"\n'
         '    "hero"               "1"\n'
+        + extra +
         "  }\n"
         "}\n"
     )
@@ -403,7 +437,7 @@ def install_gsi(game_id: str) -> tuple[bool, str]:
     if p is None:
         return False, "Jogo não encontrado na Steam. Instale o jogo primeiro."
     try:
-        p.write_text(gsi_cfg_text(), encoding="utf-8")
+        p.write_text(gsi_cfg_text(game_id), encoding="utf-8")
     except OSError as exc:
         return False, f"Não foi possível escrever em {p.parent}: {exc}"
     return True, "Pronto. Reinicie o jogo para ele começar a enviar os dados."
@@ -414,8 +448,8 @@ def refresh_gsi_cfgs() -> None:
     for gid in GSI_DIRS:
         p = gsi_cfg_path(gid)
         try:
-            if p is not None and p.exists() and p.read_text(encoding="utf-8") != gsi_cfg_text():
-                p.write_text(gsi_cfg_text(), encoding="utf-8")
+            if p is not None and p.exists() and p.read_text(encoding="utf-8") != gsi_cfg_text(gid):
+                p.write_text(gsi_cfg_text(gid), encoding="utf-8")
                 log.info("%s: configuração da integração atualizada", gid)
         except OSError as exc:
             log.warning("não foi possível atualizar o cfg de %s: %s", gid, exc)
@@ -430,6 +464,166 @@ def uninstall_gsi(game_id: str) -> tuple[bool, str]:
     except OSError as exc:
         return False, str(exc)
     return True, "Removido."
+
+
+# ------------------------------------------------------------- Rocket League
+def rl_config_dir() -> Path | None:
+    """Pasta ``TAGame/Config`` do Rocket League (Steam ou Epic)."""
+    for lib in steam_libraries():
+        cfg = lib / "common" / "rocketleague" / "TAGame" / "Config"
+        if cfg.is_dir():
+            return cfg
+    epic = Path("C:/ProgramData/Epic/EpicGamesLauncher/Data/Manifests")
+    for item in epic.glob("*.item") if epic.is_dir() else []:
+        try:
+            data = json.loads(item.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, ValueError):
+            continue
+        if "rocket league" in str(data.get("DisplayName", "")).lower():
+            cfg = Path(str(data.get("InstallLocation", ""))) / "TAGame" / "Config"
+            if cfg.is_dir():
+                return cfg
+    return None
+
+
+def rl_ini_text(old: str) -> str:
+    """O mesmo arquivo com a Stats API ligada (porta e 10 envios por segundo); o resto fica como estava."""
+    section, want = "[TAGame.MatchStatsExporter_TA]", {"port": f"Port={RL_PORT}", "packetsendrate": "PacketSendRate=10"}
+    out: list[str] = []
+    inside = found = False
+
+    def flush() -> None:
+        out.extend(want.values())
+        want.clear()
+
+    for line in old.splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            if inside:
+                flush()
+            inside = s.lower() == section.lower()
+            found = found or inside
+        elif inside:
+            name = s.split("=", 1)[0].strip().lower()
+            if name in want:
+                out.append(want.pop(name))
+                continue
+        out.append(line)
+    if not found:
+        out.append(section)
+    if not found or inside:
+        flush()
+    return "\n".join(out) + "\n"
+
+
+def install_rl() -> tuple[bool, str]:
+    """Liga a Stats API no arquivo do jogo, guardando uma cópia do original."""
+    cfg = rl_config_dir()
+    if cfg is None:
+        return False, "Rocket League não encontrado. Instale o jogo primeiro."
+    path = cfg / "TAStatsAPI.ini"
+    if not path.exists():
+        path = cfg / "DefaultStatsAPI.ini"
+    try:
+        old = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        new = rl_ini_text(old)
+        if new != old:
+            backup = path.with_suffix(".ini.syntra-backup")
+            if old and not backup.exists():
+                backup.write_text(old, encoding="utf-8")
+            path.write_text(new, encoding="utf-8")
+    except OSError as exc:
+        return False, f"Não foi possível escrever em {cfg}: {exc}"
+    return True, "Pronto. Reinicie o Rocket League para ele começar a enviar os dados."
+
+
+class RocketLeague:
+    """Lê as mensagens da Stats API: JSONs colados um no outro, que podem chegar partidos."""
+
+    def __init__(self, player: str = "") -> None:
+        self.player = player.strip().lower()
+        self.buf = ""
+        self.team = ""        # blue | orange, quando dá para saber qual é você
+        self.boost: float | None = None
+        self.alive = True
+        self._decoder = json.JSONDecoder()
+
+    def feed(self, chunk: str) -> list[tuple[str, dict]]:
+        self.buf += chunk
+        out = []
+        while True:
+            self.buf = self.buf.lstrip()
+            if not self.buf:
+                break
+            try:
+                msg, end = self._decoder.raw_decode(self.buf)
+            except ValueError:
+                if len(self.buf) > 1_000_000:  # lixo: descarta
+                    self.buf = ""
+                break
+            self.buf = self.buf[end:]
+            data = msg.get("Data") if isinstance(msg, dict) else None
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except ValueError:
+                    continue
+            if isinstance(data, dict):
+                out.append((str(msg.get("Event") or ""), data))
+        return out
+
+    def _me(self, data: dict) -> dict | None:
+        """Qual jogador é você: o alvo da câmera, o nome digitado ou o único que mostra o turbo."""
+        players = [p for p in data.get("Players") or [] if isinstance(p, dict)]
+        game = data.get("Game") or {}
+        target = str((game.get("Target") or {}).get("Name") or "").lower()
+        for name in (self.player, target):
+            if name:
+                for p in players:
+                    if str(p.get("Name", "")).lower() == name:
+                        return p
+        with_boost = [p for p in players if "Boost" in p]
+        return with_boost[0] if len(with_boost) == 1 else None
+
+    def handle(self, event: str, data: dict) -> list[str]:
+        """Atualiza o seu time e turbo; devolve os eventos de luz."""
+        team = lambda v: {0: "blue", 1: "orange"}.get(v, "")  # noqa: E731
+        if event == "UpdateState":
+            me = self._me(data)
+            if me is not None:
+                self.team = team(me.get("TeamNum"))
+                boost = me.get("Boost")
+                self.boost = max(0.0, min(1.0, boost / 100)) if isinstance(boost, (int, float)) else None
+                self.alive = not me.get("bDemolished")
+            return []
+        if event == "GoalScored":
+            scored = team((data.get("Scorer") or {}).get("TeamNum"))
+            return [f"goal_{scored}"] if scored else []
+        if event == "StatfeedEvent":
+            kind = str(data.get("EventName") or "").lower()
+            return ["demo"] if "demolish" in kind else ["save"] if "save" in kind else []
+        if event == "CountdownBegin":
+            return ["countdown"]
+        if event == "MatchEnded" and self.team:
+            return ["win" if team(data.get("WinnerTeamNum")) == self.team else "lose"]
+        if event in ("MatchCreated", "MatchDestroyed"):
+            self.team, self.boost, self.alive = "", None, True
+        return []
+
+    def state(self) -> "GameState":
+        return GameState(game="rocketleague", at=time.monotonic(), team=self.team, mana=self.boost, alive=self.alive)
+
+
+def parse_forza(packet: bytes) -> "GameState | None":
+    """Pacote "Data Out" do Forza Horizon (324 bytes, little-endian). ``None`` fora de uma corrida/direção."""
+    if len(packet) != 324 or not struct.unpack_from("<i", packet, 0)[0]:
+        return None
+    top, idle, rpm = struct.unpack_from("<fff", packet, 8)
+    if top <= idle:
+        return None
+    return GameState(game="forza5", at=time.monotonic(), rpm=max(0.0, min(1.0, (rpm - idle) / (top - idle))),
+                     speed=struct.unpack_from("<f", packet, 256)[0] * 3.6, brake=packet[316] / 255,
+                     handbrake=packet[318] > 0, gear=None if packet[319] == 11 else int(packet[319]))  # 11 = neutro
 
 
 # ----------------------------------------------------------------- estado
@@ -454,6 +648,18 @@ class GameState:
     kills: int | None = None
     level: int | None = None
     status: tuple[str, ...] = ()      # Dota 2: stunned, silenced, hexed...
+    ready: dict[str, bool] = field(default_factory=dict)  # ação -> pronta (Dota/LoL)
+    ammo: float | None = None         # CS2: pente, 0..1
+    bangs: int = 0                    # CS2: flashbangs no inventário
+    bang_in_hand: bool = False
+    reloading: bool = False
+    weapon: str = ""
+    headshots: int | None = None
+    rpm: float | None = None          # Forza: giros, 0..1
+    gear: int | None = None           # 0 = ré
+    speed: float = 0.0
+    brake: float = 0.0
+    handbrake: bool = False
 
     def stale(self, now: float) -> bool:
         return now - self.at > STALE_AFTER
@@ -489,10 +695,17 @@ def parse_gsi(data: dict) -> GameState | None:
         st.level = _int(hero.get("level"))
         st.status = tuple(k for k in ("stunned", "silenced", "hexed", "magicimmune", "disarmed", "smoked")
                           if hero.get(k))
+        st.ready = dota_ready(data.get("abilities") or {})
         return st
     state = player.get("state") or {}
     if not state:
         return None
+    mine, shown = (data.get("provider") or {}).get("steamid"), player.get("steamid")
+    if mine and shown and mine != shown:  # morto, assistindo outro jogador: os dados dele não são seus
+        rnd = data.get("round") or {}
+        return GameState(game="cs2", at=time.monotonic(), health=0.0, alive=False,
+                         bomb=str(rnd.get("bomb") or ""), round_phase=str(rnd.get("phase") or ""),
+                         win_team=str(rnd.get("win_team") or ""))
     st = GameState(game="cs2", at=time.monotonic())
     st.health = _f(state.get("health"), 100)
     st.armor = _f(state.get("armor"), 100)
@@ -501,6 +714,19 @@ def parse_gsi(data: dict) -> GameState | None:
     st.smoked = (_f(state.get("smoked"), 255) or 0.0)
     st.alive = (st.health or 0) > 0
     st.team = str(player.get("team") or "")
+    st.kills = _int(state.get("round_kills"))
+    st.headshots = _int(state.get("round_killhs"))
+    for w in (player.get("weapons") or {}).values():
+        if isinstance(w, dict) and w.get("name") == "weapon_flashbang":
+            st.bangs += _int(w.get("ammo_reserve")) or 1
+            st.bang_in_hand = st.bang_in_hand or w.get("state") == "active"
+        if not isinstance(w, dict) or w.get("state") not in ("active", "reloading"):
+            continue
+        st.weapon = str(w.get("name") or "")
+        st.reloading = w.get("state") == "reloading"
+        clip, full = _int(w.get("ammo_clip")), _int(w.get("ammo_clip_max"))
+        if clip is not None and full:
+            st.ammo = max(0.0, min(1.0, clip / full))
     rnd = data.get("round") or {}
     st.bomb = str(rnd.get("bomb") or "")
     st.round_phase = str(rnd.get("phase") or "")
@@ -508,6 +734,55 @@ def parse_gsi(data: dict) -> GameState | None:
     if "Dota" in provider:
         st.game = "dota2"
     return st
+
+
+def dota_ready(abilities: dict) -> dict[str, bool]:
+    """Habilidades do GSI do Dota -> ação (Q W E D F e a ultimate em R) -> pronta para usar."""
+    out: dict[str, bool] = {}
+    slots = iter(("q", "w", "e", "d", "f"))
+    for i in range(12):
+        ab = abilities.get(f"ability{i}")
+        if not isinstance(ab, dict) or ab.get("passive"):
+            continue
+        name = str(ab.get("name") or "")
+        if name.startswith(("generic_", "plus_", "seasonal_")) or name.endswith("_empty"):
+            continue
+        ready = bool(ab.get("can_cast")) and not ab.get("cooldown") and bool(ab.get("level"))
+        if ab.get("ultimate"):
+            out["ult"] = ready
+        else:
+            slot = next(slots, None)
+            if slot:
+                out[slot] = ready
+    return out
+
+
+def riot_events(data: dict, last_id: int | None, team: str) -> tuple[list[str], int]:
+    """Eventos novos da partida de LoL que acendem a luz. ``last_id`` ``None`` = primeira leitura (nada repete)."""
+    events = [e for e in ((data.get("events") or {}).get("Events") or []) if isinstance(e, dict)]
+    top = max((int(e.get("EventID", 0)) for e in events), default=-1)
+    if last_id is None or top < last_id:  # entrou no meio ou começou outra partida
+        return [], top
+    active = data.get("activePlayer") or {}
+    names = {str(n).split("#")[0].lower() for n in (active.get("riotId"), active.get("riotIdGameName"),
+                                                     active.get("summonerName")) if n}
+    mine = lambda v: str(v or "").split("#")[0].lower() in names  # noqa: E731
+    out = []
+    for e in events:
+        if int(e.get("EventID", 0)) <= last_id:
+            continue
+        name = e.get("EventName")
+        if name == "Multikill" and mine(e.get("KillerName")):
+            out.append("multikill")
+        elif name == "Ace":
+            out.append("ace" if e.get("AcingTeam") == team else "lose")
+        elif name == "DragonKill":
+            out.append("dragon")
+        elif name == "BaronKill":
+            out.append("baron")
+        elif name == "GameEnd":
+            out.append("win" if e.get("Result") == "Win" else "lose")
+    return out, top
 
 
 def parse_riot(data: dict) -> GameState | None:
@@ -524,6 +799,11 @@ def parse_riot(data: dict) -> GameState | None:
         st.mana = max(0.0, min(1.0, float(mp or 0) / float(mp_max)))
     st.alive = (st.health or 0) > 0
     st.level = _int(active.get("level"))
+    abilities = active.get("abilities") or {}
+    for key, action in (("Q", "q"), ("W", "w"), ("E", "e"), ("R", "ult")):
+        ab = abilities.get(key)
+        if isinstance(ab, dict) and "abilityLevel" in ab and not ab.get("abilityLevel"):
+            st.ready[action] = False  # ainda não aprendida (o jogo não informa a recarga)
     me = {active.get("riotId"), active.get("summonerName")} - {None, ""}
     for pl in data.get("allPlayers") or []:
         if me & {pl.get("riotId"), pl.get("summonerName")}:
@@ -542,6 +822,8 @@ TEAM_COLORS = {"CT": RGB(0, 110, 255), "T": RGB(255, 140, 0),
 NEUTRAL = RGB(150, 0, 255)  # time desconhecido
 
 BOMB_TIME = 40.0          # segundos do C4 no CS2
+FLASH_FUSE = 1.6          # segundos entre jogar a flashbang e ela estourar (aproximado)
+FLASH_HOLD, FLASH_FADE = 0.5, 0.9
 BOMB_LATENCY = 0.05       # o aviso de "plantada" chega um pouco depois do plant
 # bomba: vermelho o tempo todo; a partir de 10 s alterna com rosa, nos últimos 5 s com amarelo
 BOMB_RED = RGB(255, 0, 0)
@@ -635,6 +917,13 @@ class Scene:
     key_color: RGB = RGB(255, 255, 255)
     theme: game_fx.Theme | None = None              # luz do jogo aberto sem dados (todos menos o CS2)
     events: list[tuple[str, float, float]] = field(default_factory=list)  # (tipo, idade, força)
+    actions: tuple = ()                             # ações do jogo (game_actions)
+    presses: list = field(default_factory=list)     # efeitos em andamento
+    held: dict = field(default_factory=dict)        # ação -> teclas apertadas
+    scan: dict = field(default_factory=dict)        # layout do teclado (pontuação)
+    screen: screen_fx.Look | None = None            # o que a tela mostra (jogos sem dados, e o clarão no CS2)
+    flash: float = 0.0                              # CS2: clarão da flashbang, 0..1
+    screen_colors: bool = True
 
     def result_now(self) -> RGB | None:
         return result_color(*self.result) if self.result is not None else None
@@ -688,19 +977,59 @@ class Scene:
     def apply(self, device, frame: dict[int, list[RGB]]) -> dict[int, list[RGB]]:
         st = self.state
         bg = self.background()
-        blinded = st is not None and st.flashed > 0.3  # cegado: nem as teclas destacadas escapam do branco
+        white = self.flash
+        if st is not None and st.game == "cs2":
+            white = max(white, st.flashed, self.screen.white if self.screen is not None else 0.0)
+            if st.bomb != "planted":  # dentro da smoke fica branco (com a bomba plantada o bipe continua aparecendo)
+                white = max(white, min(1.0, st.smoked * 1.4))
+        blinded = white > 0.3  # cegado: nem as teclas destacadas escapam do branco
+        # CS2 com a bomba plantada, fim de round ou flash: nada passa por cima
+        urgent = st is not None and st.game == "cs2" and (st.bomb in ("planted", "exploded") or blinded
+                                                         or self.result is not None)
         out: dict[int, list[RGB]] = {}
         for zi, z in enumerate(device.zones):
+            dim = 0.22
             if st is not None and st.grid is not None:
                 leds = [game_fx.vivid(c) for c in self._chroma(z)]
+            elif st is not None and st.game == "forza5":
+                leds = game_fx.apply_events(game_fx.render_drive(z, st, self.t), game_fx.positions(z), self.events)
+                dim = 1.0
+            elif st is not None and st.game == "rocketleague":
+                leds = game_fx.render_boost(z, st, self.t, self.events)
+                dim = 1.0
             elif st is not None and st.game != "cs2":
                 leds = game_fx.render_live(z, st, self.t, self.events, self.theme)
+                dim = 1.0
             elif bg is not None:
                 leds = [bg] * z.led_count
+                dim = 1.0
+                if not urgent:
+                    if st.reloading:
+                        leds = game_fx.render_reload(z, leds, self.t)
+                    leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
+            elif st is None and self.screen is not None and self.screen_colors:
+                leds = game_fx.render_screen(z, self.screen, self.t, self.theme)
+                dim = 0.45
             elif st is None and self.theme is not None:
                 leds = game_fx.render_theme(z, self.theme, self.t)
             else:
                 leds = list(frame.get(zi) or [BLACK] * z.led_count)
+            if not urgent:
+                chroma = st is not None and st.grid is not None
+                if z.matrix and self.actions and not chroma:
+                    leds = self._paint_keys(z, leds, st, dim)
+                if st is not None and st.game == "cs2" and st.ammo is not None and st.ammo <= 0.25 \
+                        and z.matrix and int(self.t * 5) % 2:  # pente no fim: a tecla de recarregar pisca
+                    for idx in game_actions.key_leds(z, self.actions, self.scan).get("reload", {}).values():
+                        for i in idx:
+                            leds[i] = RGB(255, 0, 0)
+                leds = game_actions.paint_presses(z, leds, self.presses)
+                # vida, perigo e dano lidos da tela entram depois das teclas, para não saírem apagados
+                if self.screen is not None and self.screen_colors and (st is None or st.grid is not None):
+                    leds = game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger, self.t)
+                    leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
+            if white > 0:  # o clarão passa por cima de tudo
+                leds = [c.lerp(WHITE, min(1.0, white)) for c in leds]
             if z.matrix and not blinded:
                 if self.keys and (z.keys or z.labels):
                     for i in range(len(leds)):
@@ -708,6 +1037,15 @@ class Scene:
                             leds[i] = self.key_color
             out[zi] = leds
         return out
+
+    def _paint_keys(self, zone, leds: list[RGB], st: GameState | None, dim: float) -> list[RGB]:
+        ready = st.ready if st is not None else {}
+        painted = game_actions.paint_keys(zone, leds, self.actions, self.held, ready, self.scan, self.t, dim)
+        if st is not None and st.health is not None and st.game in ("dota2", "lol"):
+            rows = game_fx.rows(zone)  # as barras de vida e mana ficam como estão
+            if rows:
+                painted = [leds[i] if rows[i] in (0, 1) else c for i, c in enumerate(painted)]
+        return painted
 
 
 # ------------------------------------------------------------- servidor GSI
@@ -748,6 +1086,16 @@ def chroma_frame(device: str, body: dict) -> list[list[RGB]] | None:
     rows, cols = CHROMA_DEVICES.get(device, (6, 22))
     effect = str(body.get("effect") or "")
     param = body.get("param")
+    if effect.endswith("CUSTOM_KEY") and isinstance(param, dict):  # cores de fundo + teclas por cima
+        base, keys = param.get("color"), param.get("key")
+        if not isinstance(base, list) or not base:
+            return None
+        grid = chroma_frame(device, {"effect": "CHROMA_CUSTOM", "param": base})
+        for r, row in enumerate(keys if isinstance(keys, list) else []):
+            for c, v in enumerate(row if isinstance(row, list) else []):
+                if grid is not None and r < len(grid) and c < len(grid[r]) and int(v) & 0x01000000:
+                    grid[r][c] = _bgr(v)
+        return grid
     if effect.endswith("CUSTOM") or effect.endswith("CUSTOM2"):
         if not isinstance(param, list) or not param:
             return None
@@ -791,12 +1139,20 @@ class _ChromaHandler(BaseHTTPRequestHandler):
             self._json({"sessionid": sid, "uri": f"http://localhost:{CHROMA_PORT}/razer/chromasdk/{sid}",
                         "result": 0})
             return
+        tail = self.path.rstrip("/").rsplit("/", 1)[-1]
+        if tail in CHROMA_DEVICES:  # cria o efeito agora, aplica depois pelo id
+            self._json({"result": 0, "id": self.service.chroma_create(tail, body)})
+            return
         self._json({"result": 0})
 
     def do_PUT(self) -> None:  # noqa: N802
         body = self._body()
         tail = self.path.rstrip("/").rsplit("/", 1)[-1]
-        if tail in CHROMA_DEVICES:
+        if tail == "heartbeat":
+            self.service.chroma_touch()
+        elif tail == "effect":
+            self.service.chroma_apply([str(i) for i in body.get("ids") or [body.get("id")] if i])
+        elif tail in CHROMA_DEVICES:
             grid = chroma_frame(tail, body)
             if grid is not None and self.service is not None:
                 self.service.push_chroma(tail, grid)
@@ -862,6 +1218,18 @@ class GameService:
 
         self._dll = WrapperReader(self.push_chroma)  # método avançado: DLL do Chroma na pasta do jogo
         self._smooth = game_fx.ChromaSmoother()
+        self.inputs = game_actions.Inputs(process_name)
+        self.tracker = game_actions.Tracker()
+        self.screen = screen_fx.ScreenWatcher()
+        self._flash_at = -1e9
+        self._screen_smooth = game_fx.ChromaSmoother()
+        self.pad_input = None  # devolve os botões apertados nos controles (ligado pela janela)
+        self._actions_cache: tuple[tuple, tuple] | None = None
+        self._riot_last: int | None = None
+        self._riot_thread: threading.Thread | None = None
+        self._forza: socket.socket | None = None
+        self._rl_thread: threading.Thread | None = None
+        self._effects: dict[str, tuple[str, dict]] = {}  # efeitos do Chroma criados para aplicar depois
 
     # -- configuração -------------------------------------------------------
     def enabled(self, game_id: str) -> bool:
@@ -877,15 +1245,76 @@ class GameService:
     def set_profile(self, game_id: str, profile_id: str) -> None:
         self.config.setdefault("profiles", {})[game_id] = profile_id
 
+    def actions_config(self, game_id: str) -> dict:
+        return dict((self.config.get("actions") or {}).get(game_id) or {})
+
+    def actions_on(self, game_id: str) -> bool:
+        return self.actions_config(game_id).get("on", True)
+
+    def screen_on(self, game_id: str) -> bool:
+        """Reagir à tela: vale nos jogos que não mandam dados da partida (ligado de fábrica)."""
+        info = GAMES_BY_ID.get(game_id)
+        if info is None or info.kind not in ("process", "chroma", "gsi") or not info.processes or game_id == "dota2":
+            return False
+        return self.actions_config(game_id).get("screen", True)
+
+    def set_screen_on(self, game_id: str, on: bool) -> None:
+        self.config.setdefault("actions", {}).setdefault(game_id, {})["screen"] = bool(on)
+
+    def health_mark(self, game_id: str) -> dict | None:
+        """Barra de vida que a pessoa marcou na tela desse jogo."""
+        mark = self.actions_config(game_id).get("health")
+        if isinstance(mark, dict) and len(mark.get("rect") or ()) == 4 and len(mark.get("size") or ()) == 2 \
+                and mark.get("mask") and len(mark.get("color") or ()) == 3:
+            return mark
+        return None
+
+    def set_health_mark(self, game_id: str, mark: dict | None) -> None:
+        entry = self.config.setdefault("actions", {}).setdefault(game_id, {})
+        if mark is None:
+            entry.pop("health", None)
+        else:
+            entry["health"] = mark
+
+    def set_actions_on(self, game_id: str, on: bool) -> None:
+        self.config.setdefault("actions", {}).setdefault(game_id, {})["on"] = bool(on)
+
+    def set_action(self, game_id: str, action_id: str, keys: list[str] | None = None, color: str | None = None) -> None:
+        entry = self.config.setdefault("actions", {}).setdefault(game_id, {})
+        if keys is not None:
+            entry.setdefault("map", {})[action_id] = list(keys)
+        if color is not None:
+            entry.setdefault("colors", {})[action_id] = color
+        self._actions_cache = None
+
+    def reset_actions(self, game_id: str) -> None:
+        entry = (self.config.get("actions") or {}).get(game_id)
+        if entry:
+            entry.pop("map", None)
+            entry.pop("colors", None)
+        self._actions_cache = None
+
+    def actions_for(self, game_id: str) -> tuple:
+        """Ações do jogo com as trocas da pessoa (a mesma tupla enquanto nada muda: os LEDs são calculados uma vez)."""
+        cfg = self.actions_config(game_id)
+        key = (game_id, repr(cfg.get("map")), repr(cfg.get("colors")))
+        if self._actions_cache is None or self._actions_cache[0] != key:
+            self._actions_cache = (key, game_actions.game_actions(game_id, cfg))
+        return self._actions_cache[1]
+
     # -- ciclo de vida ------------------------------------------------------
     def start(self) -> None:
         if self._thread is not None:
             return
         self._stop.clear()
         refresh_gsi_cfgs()
+        if self.enabled("rocketleague"):
+            install_rl()
         self.sync()
         self._thread = threading.Thread(target=self._run, name="games", daemon=True)
         self._thread.start()
+        self._riot_thread = threading.Thread(target=self._run_riot, name="riot", daemon=True)
+        self._riot_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -894,6 +1323,7 @@ class GameService:
             self._thread = None
         self._close_gsi()
         self._close_chroma()
+        self._close_forza()
         self._dll.stop()
 
     def sync(self) -> None:
@@ -922,6 +1352,17 @@ class GameService:
                 self._chroma = None
         elif not want_chroma:
             self._close_chroma()
+        if self.enabled("forza5") and self._forza is None:
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.bind(("127.0.0.1", FORZA_PORT))
+                sock.settimeout(0.5)
+                self._forza = sock
+                threading.Thread(target=self._run_forza, args=(sock,), name="forza", daemon=True).start()
+            except OSError as exc:
+                err = f"Não foi possível abrir a porta {FORZA_PORT} do Forza: {exc}"
+        elif not self.enabled("forza5"):
+            self._close_forza()
         want_dll = bool(self.dll_installs()) and any(self.enabled(g.id) for g in GAMES if g.kind == "chroma")
         if want_dll:
             self._dll.start()
@@ -931,6 +1372,57 @@ class GameService:
             self._snap.gsi_ok = self._gsi is not None
             self._snap.chroma_ok = self._chroma is not None
             self._snap.error = err
+
+    def _close_forza(self) -> None:
+        sock, self._forza = self._forza, None
+        if sock is not None:
+            sock.close()
+
+    def _run_forza(self, sock: socket.socket) -> None:
+        while self._forza is sock and not self._stop.is_set():
+            try:
+                packet = sock.recv(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            st = parse_forza(packet)
+            if st is not None:
+                self.push(st)
+            elif len(packet) == 324:  # parado num menu
+                self._drop("forza5")
+
+    def _drop(self, game_id: str) -> None:
+        with self._lock:
+            if self._state is not None and self._state.game == game_id:
+                self._state = None
+
+    def _run_rocket(self) -> None:
+        """Conexão com a Stats API enquanto o Rocket League está aberto."""
+        reader = RocketLeague(str(self.config.get("rl_name") or ""))
+        try:
+            with socket.create_connection(("127.0.0.1", RL_PORT), timeout=2) as sock:
+                sock.settimeout(1.0)
+                log.info("rocket league: Stats API conectada")
+                while not self._stop.is_set() and self.enabled("rocketleague") and "rocketleague" in self._snap.running:
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    reader.player = str(self.config.get("rl_name") or "").strip().lower()
+                    for event, data in reader.feed(chunk.decode("utf-8", "ignore")):
+                        lights = reader.handle(event, data)
+                        self.push(reader.state(), lights)
+        except OSError:
+            pass
+        self._drop("rocketleague")
+
+    def _run_riot(self) -> None:
+        while not self._stop.is_set():
+            self._poll_riot()
+            self._stop.wait(0.35 if "lol" in self._snap.running else 1.0)
 
     def _close_gsi(self) -> None:
         if self._gsi is not None:
@@ -947,12 +1439,14 @@ class GameService:
         self._chroma_app = ""
 
     # -- entrada de dados ---------------------------------------------------
-    def push(self, st: GameState) -> None:
+    def push(self, st: GameState, lights: list[str] | tuple = ()) -> None:
         if not self.enabled(st.game):
             return
         now = time.monotonic()
         with self._lock:
             if st.game == "cs2":
+                if not st.team and self._state is not None and self._state.game == "cs2":
+                    st.team = self._state.team  # morto, assistindo: o seu time continua o mesmo
                 if st.bomb == "planted":
                     if self._planted_at is None:
                         self._planted_at = now - BOMB_LATENCY
@@ -963,13 +1457,23 @@ class GameService:
                     self._result = ((WIN_GREEN, WIN_LIGHT) if won else (LOSE_RED, LOSE_LIGHT), now)
                 elif st.round_phase and st.round_phase != "over":
                     self._result = None  # o próximo round começou
-                prev = self._state.flashed if self._state is not None else 0.0
-                if st.flashed > 0 and prev == 0:
+                old = self._state if self._state is not None and self._state.game == "cs2" else None
+                prev = old.flashed if old is not None else 0.0
+                if st.flashed > prev + 0.02:  # qualquer cegueira nova: branco total na hora
+                    self._flash_at = now
                     log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
+                elif old is not None and old.bang_in_hand and st.alive and st.bangs < old.bangs \
+                        and st.round_phase != "freezetime":  # a sua: estoura pouco depois de sair da mão
+                    self._flash_at = now + FLASH_FUSE
                 self._last_win = st.win_team
-            elif st.grid is None:
-                self._events = [e for e in self._events if now - e[1] < 1.5]
-                self._events += game_fx.events_between(self._state, st, now)
+            if st.gear is None and st.rpm is not None and self._state is not None:
+                st.gear = self._state.gear  # passando pelo neutro: segue a marcha anterior
+            if st.grid is None:
+                self._events = [e for e in self._events if now - e[1] < game_fx.EVENT_MAX]
+                found = game_fx.events_between(self._state, st, now)
+                if st.game == "cs2":  # nascer no round novo não é evento: a luz do time já muda
+                    found = [e for e in found if e[0] not in ("respawn", "heal")]
+                self._events += found + [(k, now, 1.0) for k in lights]
             self._state = st
 
     def chroma_session(self, title: str) -> int:
@@ -977,6 +1481,28 @@ class GameService:
             self._session += 1
             self._chroma_app = title
             return self._session
+
+    def chroma_touch(self) -> None:
+        """O jogo avisou que continua lá: o quadro parado que ele mandou não vence."""
+        with self._lock:
+            if self._state is not None and self._state.grid is not None:
+                self._state.at = time.monotonic()
+
+    def chroma_create(self, device: str, body: dict) -> str:
+        with self._lock:
+            self._session += 1
+            eid = f"syntra-{self._session}"
+            if len(self._effects) > 512:
+                self._effects.clear()
+            self._effects[eid] = (device, body)
+            return eid
+
+    def chroma_apply(self, ids: list[str]) -> None:
+        for eid in ids:
+            device, body = self._effects.get(eid, ("", {}))
+            grid = chroma_frame(device, body) if device else None
+            if grid is not None:
+                self.push_chroma(device, grid)
 
     def chroma_closed(self) -> None:
         with self._lock:
@@ -1047,16 +1573,41 @@ class GameService:
         if not gid:
             return None
         now = time.monotonic()
+        actions, presses, held, scan = (), [], {}, {}
+        info = GAMES_BY_ID.get(gid)
+        if info is not None and self.actions_on(gid):
+            actions = self.actions_for(gid)
         with self._lock:
             st = self._state
             if st is not None and st.stale(now):
                 self._state = st = None
             planted, res = self._planted_at, self._result
-            events = [(k, now - at, f) for k, at, f in self._events if now - at < 1.5]
+            events = [(k, now - at, f) for k, at, f in self._events if 0 <= now - at < game_fx.EVENT_MAX]
+            flash_age = now - self._flash_at
         if st is not None and st.game != gid:
             st = None
         if st is not None and st.grid is not None:  # Chroma: transição suave entre os quadros do jogo
             st = dataclasses.replace(st, grid=self._smooth.step(st.grid, now))
+        if actions:
+            from .layers import key_input
+
+            scan = key_input().scan_codes()
+            presses, held = self._read_actions(info, actions, st, now)
+            if gid == "genshin" and any(p.action.kind == "swap" for p in presses):
+                self.screen.hold_health(now)
+        flash = 0.0
+        if gid == "cs2" and flash_age >= 0:
+            flash = max(0.0, min(1.0, 1 - (flash_age - FLASH_HOLD) / FLASH_FADE))
+        look, colors = None, gid != "cs2"
+        # a tela vale nos jogos sem dados, junto com a luz do Chroma, e no CS2 só para o clarão
+        if info is not None and self.screen_on(gid) and (st is None or st.grid is not None or gid == "cs2") \
+                and self._in_front(info):
+            look, seen = self.screen.read(now, self.health_mark(gid))
+            if look is not None:  # a tela é lida 10x por segundo e desenhada 30x: transição suave
+                row = self._screen_smooth.step([list(look.columns)], now)[0]
+                look = dataclasses.replace(look, columns=tuple(row))
+            if colors:
+                events += [(k, now - at, 0.6) for k, at in seen if k != "flash" or st is None]
         kc = self.keys_for(gid)
         try:
             key_color = RGB.from_hex(kc.get("color") or "#ffffff")
@@ -1066,7 +1617,28 @@ class GameService:
                      bomb=now - planted if (planted is not None and st is not None) else None,
                      result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
                      keys=key_set(kc.get("keys")), key_color=key_color,
-                     theme=game_fx.THEMES.get(gid), events=events)
+                     theme=game_fx.THEMES.get(gid), events=events, actions=actions, presses=presses, held=held,
+                     scan=scan, screen=look, screen_colors=colors, flash=flash)
+
+    def _in_front(self, info: GameInfo) -> bool:
+        return self.inputs.front_process() in {p.lower() for p in info.processes}
+
+    def _read_actions(self, info: GameInfo, actions, st: GameState | None, now: float):
+        """O que a pessoa está apertando, só com a janela do jogo na frente."""
+        if not self._in_front(info):
+            self.tracker.reset()
+            return [], {}
+        vks = self.inputs.down([game_actions.KEYS[k][1] for a in actions for k in a.keys])
+        pad = set(self.pad_input()) if self.pad_input is not None else set()
+
+        def allow(a) -> bool:
+            if st is None:
+                return True
+            if st.game == "cs2" and a.kind in ("reload", "attack"):
+                return False  # o jogo informa o tiro e a recarga de verdade
+            return st.ready.get(a.id, True)  # recarregando a habilidade: sem efeito
+
+        return self.tracker.update(actions, vks, pad, now, allow)
 
     # -- laço ---------------------------------------------------------------
     def _run(self) -> None:
@@ -1082,7 +1654,10 @@ class GameService:
                 with self._lock:
                     self._snap.installed = inst
             self._scan_processes()
-            self._poll_riot()
+            if (self.enabled("rocketleague") and "rocketleague" in self._snap.running
+                    and (self._rl_thread is None or not self._rl_thread.is_alive())):
+                self._rl_thread = threading.Thread(target=self._run_rocket, name="rocket", daemon=True)
+                self._rl_thread.start()
             self._stop.wait(1.0)
 
     def _scan_processes(self) -> None:
@@ -1093,6 +1668,7 @@ class GameService:
 
     def _poll_riot(self) -> None:
         if not self.enabled("lol") or "lol" not in self._snap.running:
+            self._riot_last = None
             return
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
@@ -1104,4 +1680,5 @@ class GameService:
             return  # fora de partida: a API só responde durante o jogo
         st = parse_riot(data)
         if st is not None:
-            self.push(st)
+            lights, self._riot_last = riot_events(data, self._riot_last, st.team)
+            self.push(st, lights)

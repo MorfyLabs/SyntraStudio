@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QShortcut)
@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QFrame, 
                                QVBoxLayout, QWidget)
 
 from ..color import RGB
-from ..games import (GAMES, gsi_installed, install_gsi, installed_games, key_id, key_selected, key_set,
+from ..games import (GAMES, gsi_installed, install_gsi, install_rl, installed_games, key_id, key_selected, key_set,
                      uninstall_gsi)
 from . import glass
 from .covers import Covers
+from .game_actions_box import GameActionsBox
 from .home_page import CoverView
 from .pages import page_base, section
 from .widgets import (ColorButton, KeyMap, Section, SegmentedTabs, ThemedWidget, ToggleSwitch, button,
@@ -42,15 +43,18 @@ BADGES = (("ambiente", "Ambiente", "pulse"), ("acao", "Ação", "swords"), ("vid
           ("perigo", "Perigo", "alert"))
 
 
-def game_badges(info) -> set[str]:
+def game_badges(info, marked: bool = False) -> set[str]:
     """O que a luz de fato acompanha em cada jogo (ver ``games.py`` e ``game_fx.py``)."""
     if info.kind in ("gsi", "riot"):
         return {"ambiente", "acao", "vida", "perigo"}
     if info.id == "overwatch":
-        return {"ambiente", "acao", "vida"}
-    if info.kind == "chroma":
+        return {"ambiente", "acao", "vida", "perigo"}
+    if info.id in ("forza5", "rocketleague"):
+        return {"ambiente", "acao", "perigo"}
+    if info.id in ("chroma", "eafc"):
         return {"ambiente", "acao"}
-    return {"ambiente"}
+    # lidos da tela; a vida só depois que a pessoa marca a barra
+    return {"ambiente", "acao", "perigo", "vida"} if marked else {"ambiente", "acao", "perigo"}
 
 
 def is_on(win: "MainWindow", info) -> bool:
@@ -63,7 +67,11 @@ def toggle_game(win: "MainWindow", info) -> None:
     """Liga ou desliga um jogo (os de GSI instalam/removem o arquivo de configuração na pasta do jogo)."""
     svc = win.games
     on = is_on(win, info)
-    if info.kind != "gsi":
+    if info.kind == "rlstats" and not on:
+        ok, msg = install_rl()
+        svc.set_enabled(info.id, True)
+        win.toast(f"{info.name}: {msg}" if ok else f"{info.name}: ativado só com as teclas. {msg}")
+    elif info.kind != "gsi":
         svc.set_enabled(info.id, not on)
         win.toast(f"{info.name}: {'desativado' if on else 'ativado'}")
     elif on:
@@ -348,6 +356,10 @@ class GameDetail(QWidget):
         grid.setColumnStretch(1, 1)
         root.addLayout(grid)
 
+        self.actions_box = GameActionsBox(self.win, info) if self.win.games.actions_for(info.id) else None
+        if self.actions_box is not None:
+            root.addWidget(self.actions_box)
+
         keys, kl = _card("Teclas destacadas", "Clique nas teclas que ficam na cor escolhida enquanto o jogo está "
                                               "aberto.")
         bar = QHBoxLayout()
@@ -493,12 +505,15 @@ class GameDetail(QWidget):
             extra = f" ({snap.chroma_app})" if self.info.kind == "chroma" and snap.chroma_app else ""
             self.status.setText("Recebendo dados do jogo agora" + extra)
         elif self.info.id in snap.running:
-            self.status.setText("Jogo aberto, esperando a partida começar." if self.info.kind in ("gsi", "riot")
+            self.status.setText("Jogo aberto, esperando a partida começar." if self.info.kind in ("gsi", "riot", "forza", "rlstats")
                                 else "Jogo aberto. As teclas destacadas já valem.")
+            if self.info.kind == "forza":
+                self.status.setText(f"Sem dados ainda. {self.info.install_hint}")
         elif self.info.kind == "chroma" and not snap.chroma_ok:
             self.status.setText(snap.error or "A porta do Chroma está ocupada.")
         else:
-            self.status.setText("Ativo. Abra o jogo para a luz reagir.")
+            self.status.setText("Ativo. Abra o jogo para a luz reagir." +
+                                (f" {self.info.install_hint}" if self.info.kind in ("forza", "rlstats") else ""))
         self._dll_refresh()
     def _dll_refresh(self) -> None:
         if self.dll_status is None:
@@ -953,7 +968,7 @@ class GameHero(QWidget):
         else:
             self.pill.set("Não instalado", p.muted)
         self.note.setText(info.note)
-        active = game_badges(info)
+        active = game_badges(info, self.win.games.health_mark(info.id) is not None)
         for key, b in self.badges.items():
             b.set_on(key in active)
         if self.sync.isChecked() != on:
@@ -1210,8 +1225,17 @@ class GamesPage(QWidget):
     def reveal_detail(self) -> None:
         """Rola a página até as opções do jogo que acabaram de abrir."""
         area = self.expander._scroll_area()
-        if area is not None and self.expander.content is not None:
+        if area is None or self.expander.content is None:
+            return
+        full = self.hero.height() - self.expander.height() + self.expander._target()  # altura já aberto
+        if full + 24 <= area.viewport().height():
             area.ensureWidgetVisible(self.hero, 0, 12)
+            return
+        # opções mais altas que a janela: só sobe até o topo do card (rolar para baixo no meio da animação tremia)
+        top = self.hero.mapTo(area.widget(), QPoint(0, 0)).y() - 12
+        bar = area.verticalScrollBar()
+        if top < bar.value():
+            bar.setValue(max(0, top))
 
     def featured_game(self):
         snap = self.snap
