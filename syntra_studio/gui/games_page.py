@@ -51,9 +51,9 @@ def game_badges(info) -> set[str]:
         return {"ambiente", "acao", "vida"}
     if info.id in ("forza5", "rocketleague"):
         return {"ambiente", "acao", "perigo"}
-    if info.id == "chroma":
+    if info.id in ("chroma", "eafc"):
         return {"ambiente", "acao"}
-    return {"ambiente", "acao"}
+    return {"ambiente", "acao", "vida", "perigo"}  # lidos da tela (a vida, depois de marcar a barra)
 
 
 def is_on(win: "MainWindow", info) -> bool:

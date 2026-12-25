@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from syntra_studio import game_actions as ga
-from syntra_studio import game_fx, games, screen_fx
+from syntra_studio import game_fx, games, hud, screen_fx
 from syntra_studio.color import BLACK, RGB
 from syntra_studio.devices import ucal
 from syntra_studio.devices.base import Zone
@@ -228,11 +228,11 @@ def test_screen_paints_every_device_only_in_games_without_data():
     svc, _ = scene_for("tlou1")
     an = screen_fx.Analyzer()
     look, _ = an.feed(frame((200, 40, 10)), 0.0)
-    svc.screen.read = lambda now=None: (look, [("death", now)])
+    svc.screen.read = lambda now=None, m=None: (look, [("death", now)])
     strip = Zone("Fita", 24)
     out = svc.scene().apply(Dev([strip]), {0: [BLACK] * 24})[0]
     assert all(c.r > c.g and c.r > c.b for c in out)
-    assert not games.GameService({}).screen_on("cs2") and games.GameService({}).screen_on("eldenring")
+    assert not games.GameService({}).screen_on("dota2") and games.GameService({}).screen_on("eldenring")
     svc.set_screen_on("tlou1", False)
     assert svc.scene().screen is None
 
@@ -286,3 +286,131 @@ def test_windows_screen_grab_and_front_window():
     assert len(data) in (0, screen_fx.WIDTH * screen_fx.HEIGHT * 3)  # sem monitor no servidor: vazio
     assert isinstance(ga.Inputs(games.process_name).front_process(), str)
     assert games.process_name(os.getpid()).endswith(".exe")
+
+
+def all_white(svc):
+    kb = Zone("Teclado", 126, matrix=(6, 21), keys=[""] * 126, labels=[""] * 126)
+    zones = [kb, Zone("Fan", 16), Zone("Fita", 30)]
+    out = svc.scene().apply(Dev(zones), {i: [BLACK] * z.led_count for i, z in enumerate(zones)})
+    return all(min(c.r, c.g, c.b) >= 250 for leds in out.values() for c in leds)
+
+
+def cs2_json(flashed=0, bangs=0, hand=False, phase="live"):
+    data = {"provider": {"name": "CS2", "steamid": "1"}, "round": {"phase": phase},
+            "player": {"steamid": "1", "team": "CT", "state": {"health": 100, "flashed": flashed}, "weapons": {}}}
+    if bangs:
+        data["player"]["weapons"]["weapon_0"] = {"name": "weapon_flashbang", "ammo_reserve": bangs,
+                                                 "state": "active" if hand else "holstered"}
+    return data
+
+
+@pytest.mark.parametrize("amount", [40, 255])
+def test_cs2_any_flashbang_turns_everything_white(monkeypatch, amount):
+    svc = games.GameService({"enabled": {"cs2": True}, "rgb_on_game": True})
+    monkeypatch.setattr(svc, "current_game", lambda: "cs2")
+    svc.push(games.parse_gsi(cs2_json()))
+    assert not all_white(svc)
+    svc.push(games.parse_gsi(cs2_json(flashed=amount)))
+    assert all_white(svc)
+    svc.push(games.parse_gsi(cs2_json(flashed=0)))  # passou a cegueira: o branco ainda segura um instante
+    assert all_white(svc)
+    svc._flash_at -= 5
+    assert not all_white(svc)
+
+
+def test_cs2_own_flashbang_pops_white_after_the_fuse(monkeypatch):
+    svc = games.GameService({"enabled": {"cs2": True}, "rgb_on_game": True})
+    monkeypatch.setattr(svc, "current_game", lambda: "cs2")
+    svc.push(games.parse_gsi(cs2_json(bangs=2, hand=True)))
+    svc.push(games.parse_gsi(cs2_json(bangs=1)))
+    assert not all_white(svc)
+    svc._flash_at -= games.FLASH_FUSE
+    assert all_white(svc)
+
+
+def test_white_screen_counts_only_when_sudden():
+    an = screen_fx.Analyzer()
+    an.feed(frame((60, 80, 60)), 0.0)
+    assert an.feed(frame((250, 250, 250)), 0.1)[0].white == 1.0
+    menu = screen_fx.Analyzer()
+    assert menu.feed(frame((250, 250, 250)), 0.0)[0].white == 0.0
+
+
+def test_sustained_red_edges_are_danger_and_a_red_place_is_not():
+    an = screen_fx.Analyzer()
+    for i in range(10):
+        an.feed(frame((70, 90, 70)), i / 10)
+    looks = [an.feed(frame((70, 90, 70), edge=(110, 40, 40)), 1 + i / 10)[0] for i in range(40)]
+    assert looks[-1].danger and not looks[0].danger
+    assert not an.feed(frame((70, 90, 70)), 6.0)[0].danger
+    red = screen_fx.Analyzer()
+    assert not any(red.feed(frame((150, 40, 30)), i / 10)[0].danger for i in range(40))
+
+
+def bar_image(part, color=(40, 200, 60), w=640, h=360):
+    """Foto com uma barra em (20, 320)-(220, 330), cheia até ``part``."""
+    img = bytearray(bytes((30, 30, 40)) * (w * h))
+    for y in range(320, 330):
+        for x in range(20, 220):
+            img[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(color if x < 20 + 200 * part else (25, 25, 25))
+    return w, h, bytes(img)
+
+
+RECT = (20 / 640, 320 / 360, 200 / 640, 10 / 360)
+
+
+def test_health_bar_reading_follows_the_bar():
+    w, h, full = bar_image(1.0)
+    size = hud.crop_size(RECT, w, h)
+    mark = hud.calibrate(hud.crop(full, w, h, RECT, size), RECT, size)
+    for part in (1.0, 0.5, 0.2):
+        assert abs(hud.fill(hud.crop(bar_image(part)[2], w, h, RECT, size), mark) - part) < 0.05
+    low = hud.crop(bar_image(0.2, (220, 30, 30))[2], w, h, RECT, size)  # barra que fica vermelha no fim
+    assert abs(hud.fill(low, mark) - 0.2) < 0.05
+    assert hud.fill(hud.crop(bar_image(0.0)[2], w, h, RECT, size), mark) is None
+    reader = hud.HealthReader()
+    assert reader.feed(0.5, 10.0) == 0.5 and reader.feed(None, 11.0) == 0.5 and reader.feed(None, 13.0) is None
+
+
+def test_marked_bar_gives_damage_and_low_health_on_every_device():
+    w, h, full = bar_image(1.0)
+    size = hud.crop_size(RECT, w, h)
+    mark = hud.calibrate(hud.crop(full, w, h, RECT, size), RECT, size)
+    watch = screen_fx.ScreenWatcher()
+    watch._mark = mark
+    seen = []
+    for i, part in enumerate([1.0, 1.0, 1.0, 0.2, 0.2, 0.2]):
+        watch.feed(frame((60, 80, 60)), i / 10, hud.crop(bar_image(part)[2], w, h, RECT, size))
+        seen = [k for k, _ in watch._events]
+    look = watch._look
+    assert "damage" in seen and look.danger and abs(look.health - 0.2) < 0.05
+    svc, _ = scene_for("genshin")
+    svc.set_health_mark("genshin", mark)
+    assert svc.health_mark("genshin") == mark
+    svc.screen.read = lambda now=None, m=None: (look, [])
+    fan = Zone("Fan", 20)
+    out = svc.scene().apply(Dev([fan]), {0: [BLACK] * 20})[0]
+    assert out[0] != out[15]  # só o começo do anel fica aceso
+    svc.set_health_mark("genshin", None)
+    assert svc.health_mark("genshin") is None
+
+
+def test_health_marker_card_saves_the_picked_bar():
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QApplication
+    from syntra_studio.gui.health_marker import HealthMarker
+
+    QApplication.instance() or QApplication([])
+    svc = games.GameService({})
+    win = type("W", (), {"games": svc})()
+    saved = []
+    card = HealthMarker(win, games.GAMES_BY_ID["genshin"], lambda: saved.append(1))
+    card.capture = lambda: bar_image(1.0)
+    card.resize(640, 600)
+    card.start()
+    for _ in range(10):
+        if card.timer.isActive():
+            card._tick()
+    card.picker.resize(640, 360)
+    card.picker.choose(QRect(20, 320, 200, 10))
+    assert svc.health_mark("genshin") is not None and saved

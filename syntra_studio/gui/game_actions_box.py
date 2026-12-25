@@ -6,6 +6,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from .. import game_actions
+from .health_marker import HealthMarker
 from .widgets import ColorButton, Section, ToggleSwitch, button, label
 
 WAIT_TEXT = "Aperte a tecla… (Esc cancela)"
@@ -13,6 +14,9 @@ EFFECT_NAMES = {"move": "tecla acesa", "hold": "tecla acesa enquanto segura", "u
                 "skill": "onda colorida", "dodge": "risco rápido", "jump": "toque de luz", "attack": "faísca",
                 "heal": "brilho de cura", "reload": "barra enchendo", "use": "toque de luz", "swap": "troca de cor",
                 "boost": "turbo"}
+
+
+NO_HEALTH = {"eafc", "rocketleague", "forza5"}  # jogos sem vida
 
 
 class GameActionsBox(Section):
@@ -47,7 +51,7 @@ class GameActionsBox(Section):
         root.addWidget(label(note, "muted", wrap=True))
 
         self.screen_switch = None
-        if info.kind in ("process", "chroma") and info.processes:
+        if info.kind in ("process", "chroma") and info.processes and info.id != "dota2":
             row = QHBoxLayout()
             col = QVBoxLayout()
             col.setSpacing(2)
@@ -61,6 +65,9 @@ class GameActionsBox(Section):
             self.screen_switch.toggled.connect(self._screen_toggled)
             row.addWidget(self.screen_switch)
             root.addLayout(row)
+            if info.id not in NO_HEALTH:
+                self.health = HealthMarker(win, info, self._save)
+                root.addWidget(self.health)
 
         self.rows = QWidget()  # fechado de fábrica: o cartão fica baixo
         self.rows.setObjectName("clear")

@@ -11,8 +11,9 @@ import logging
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from . import hud
 from .color import RGB
 
 log = logging.getLogger(__name__)
@@ -20,7 +21,11 @@ log = logging.getLogger(__name__)
 WIDTH, HEIGHT = 64, 36
 COLUMNS = 8
 INTERVAL = 0.1
-RED_JUMP = 0.16        # fração das bordas que precisa ficar vermelha de repente
+RED_JUMP = 0.07        # fração das bordas que precisa ficar vermelha de repente
+RED_TINT = 1.35        # quanto o vermelho passa das outras cores para contar
+DANGER_JUMP = 0.12     # bordas vermelhas acima do costume, sem passar: vida no fim
+DANGER_AFTER = 1.2
+DANGER_MAX = 20.0      # mais que isso é o cenário que é vermelho
 DARK = 18.0            # brilho médio (0-255) de tela apagada
 DEAD_MAX = 8.0         # depois disso o escuro passa a ser o normal (renasceu num lugar escuro)
 
@@ -29,6 +34,9 @@ DEAD_MAX = 8.0         # depois disso o escuro passa a ser o normal (renasceu nu
 class Look:
     columns: tuple[RGB, ...]  # cor de cada faixa da tela, da esquerda para a direita
     dead: bool = False
+    danger: bool = False          # bordas vermelhas paradas: o jogo avisando vida baixa
+    white: float = 0.0            # 0..1: tela inteira branca de repente (clarão)
+    health: float | None = None   # barra de vida marcada pela pessoa
 
 
 class Analyzer:
@@ -47,6 +55,10 @@ class Analyzer:
         self.light: float | None = None
         self.hurt_at = self.dark_since = self.died_at = -1e9
         self.dead = False
+        self.danger = False
+        self.calm: float | None = None  # vermelho de costume, lento (não engole a vinheta de vida baixa)
+        self.tense_since: float | None = None
+        self.clear_at = self.blind_at = -1e9
         self._dark = False
 
     def feed(self, data: bytes, now: float) -> tuple[Look | None, list[str]]:
@@ -59,8 +71,9 @@ class Analyzer:
         if not self.seen:  # tela cheia exclusiva devolve preto: deixa o tema do jogo
             return None, []
         events: list[str] = []
-        red = sum(1 for i in self._edge if data[i] > 60 and data[i] > 1.7 * data[i + 1]
-                  and data[i] > 1.7 * data[i + 2]) / len(self._edge)
+        red = sum(1 for i in self._edge if data[i] > 45 and data[i] > RED_TINT * data[i + 1]
+                  and data[i] > RED_TINT * data[i + 2]) / len(self._edge)
+        white = self._white(data, now)
         if self.red is None:
             self.red, self.light = red, light
         usual = self.light or light
@@ -69,6 +82,7 @@ class Analyzer:
             events.append("damage")
         elif light - usual > 80:
             events.append("flash")
+        self._watch_danger(red, now)
         dark = light < max(DARK, usual * 0.35)
         if dark and not self._dark:
             self.dark_since = now
@@ -86,7 +100,33 @@ class Analyzer:
         if not dark:  # o costume acompanha devagar; no escuro fica como estava
             self.red += (red - self.red) * 0.12
             self.light += (light - self.light) * 0.08
-        return Look(self._columns(data), self.dead), events
+        return Look(self._columns(data), self.dead, self.danger and not self.dead, white), events
+
+    def _white(self, data: bytes, now: float) -> float:
+        """Quanto a tela está tomada de branco, só quando isso veio de repente (menu branco não conta)."""
+        dots = range(0, self.w * self.h * 3, 6)
+        part = sum(1 for i in dots if data[i] > 205 and data[i + 1] > 205 and data[i + 2] > 205) / len(dots)
+        if part < 0.35:
+            self.clear_at = now
+        if part < 0.45:
+            self.blind_at = -1e9
+            return 0.0
+        if now - self.clear_at < 0.4:
+            self.blind_at = now
+        return min(1.0, (part - 0.45) / 0.3) if now - self.blind_at < 4.0 else 0.0
+
+    def _watch_danger(self, red: float, now: float) -> None:
+        if self.calm is None:
+            self.calm = red
+        extra = red - self.calm
+        if extra > DANGER_JUMP or (self.danger and extra > DANGER_JUMP * 0.6):
+            self.tense_since = now if self.tense_since is None else self.tense_since
+            self.danger = now - self.tense_since > DANGER_AFTER
+            if now - self.tense_since > DANGER_MAX:  # é o cenário: passa a ser o costume
+                self.calm, self.danger, self.tense_since = red, False, None
+        else:
+            self.danger, self.tense_since = False, None
+            self.calm += (red - self.calm) * 0.02
 
     def _columns(self, data: bytes) -> tuple[RGB, ...]:
         """Cor viva de cada faixa vertical: os pontos coloridos pesam mais que o cinza."""
@@ -114,8 +154,10 @@ class Analyzer:
 class _Gdi:
     """Foto reduzida do monitor onde está a janela da frente."""
 
-    def __init__(self) -> None:
+    def __init__(self, width: int = WIDTH, height: int = HEIGHT, smooth: bool = False) -> None:
         from ctypes import wintypes
+
+        self.width, self.height = width, height
 
         u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
 
@@ -145,7 +187,7 @@ class _Gdi:
         self.u, self.g, self._info = u, g, MONITORINFO
         self.screen = u.GetDC(None)
         self.mem = g.CreateCompatibleDC(self.screen)
-        head = HEADER(ctypes.sizeof(HEADER), WIDTH, -HEIGHT, 1, 32, 0, 0, 0, 0, 0, 0)
+        head = HEADER(ctypes.sizeof(HEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
         self.bits = ctypes.c_void_p()
         self.bitmap = g.CreateDIBSection(self.screen, ctypes.byref(head), 0, ctypes.byref(self.bits), None, 0)
         g.DeleteDC.argtypes, g.DeleteObject.argtypes = [H], [H]
@@ -153,7 +195,7 @@ class _Gdi:
             self.close()
             raise OSError("GDI não criou a imagem")
         g.SelectObject(self.mem, self.bitmap)
-        g.SetStretchBltMode(self.mem, 3)
+        g.SetStretchBltMode(self.mem, 4 if smooth else 3)
 
     def close(self) -> None:
         if self.mem:
@@ -164,20 +206,53 @@ class _Gdi:
             self.u.ReleaseDC(None, self.screen)
         self.mem = self.bitmap = self.screen = None
 
-    def grab(self) -> bytes:
+    def monitor(self) -> tuple[int, int, int, int] | None:
+        """Esquerda, topo, largura e altura do monitor da janela da frente."""
         info = self._info()
         info.cbSize = ctypes.sizeof(info)
         monitor = self.u.MonitorFromWindow(self.u.GetForegroundWindow(), 2)
         if not self.u.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            return b""
+            return None
         r = info.rcMonitor
-        if not self.g.StretchBlt(self.mem, 0, 0, WIDTH, HEIGHT, self.screen, r.left, r.top, r.right - r.left,
-                                 r.bottom - r.top, 0x00CC0020):
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+    def grab(self, rect=None) -> bytes:
+        """O monitor inteiro (ou só ``rect``, em frações dele) no tamanho desta foto, em RGB."""
+        mon = self.monitor()
+        if mon is None:
             return b""
-        raw = ctypes.string_at(self.bits, WIDTH * HEIGHT * 4)
-        rgb = bytearray(WIDTH * HEIGHT * 3)
+        left, top, width, height = mon
+        if rect is not None:
+            left, top = left + round(rect[0] * width), top + round(rect[1] * height)
+            width, height = max(1, round(rect[2] * width)), max(1, round(rect[3] * height))
+        if not self.g.StretchBlt(self.mem, 0, 0, self.width, self.height, self.screen, left, top, width, height,
+                                 0x00CC0020):
+            return b""
+        raw = ctypes.string_at(self.bits, self.width * self.height * 4)
+        rgb = bytearray(self.width * self.height * 3)
         rgb[0::3], rgb[1::3], rgb[2::3] = raw[2::4], raw[1::4], raw[0::4]
         return bytes(rgb)
+
+
+def capture_full() -> tuple[int, int, bytes] | None:
+    """Foto em tamanho real do monitor da janela da frente, para marcar a barra de vida."""
+    if sys.platform != "win32":
+        return None
+    try:
+        probe = _Gdi(8, 8)
+        mon = probe.monitor()
+        probe.close()
+        if mon is None:
+            return None
+        gdi = _Gdi(mon[2], mon[3])
+        try:
+            data = gdi.grab()
+        finally:
+            gdi.close()
+    except (OSError, AttributeError) as exc:  # pragma: no cover
+        log.warning("não foi possível fotografar a tela: %s", exc)
+        return None
+    return (mon[2], mon[3], data) if data else None
 
 
 class ScreenWatcher:
@@ -191,11 +266,18 @@ class ScreenWatcher:
         self._wanted = 0.0
         self._broken = False  # o Windows não deixou ler a tela: não fica tentando
         self._thread: threading.Thread | None = None
+        self._mark: dict | None = None
+        self.health = hud.HealthReader()
+        self._told = ""
 
-    def read(self, now: float | None = None) -> tuple[Look | None, list[tuple[str, float]]]:
+    def read(self, now: float | None = None, mark: dict | None = None
+             ) -> tuple[Look | None, list[tuple[str, float]]]:
         """O que a tela mostra e os eventos recentes (tipo, quando). Liga a captura se estava parada."""
         now = time.monotonic() if now is None else now
         self._wanted = now
+        if mark != self._mark:
+            self._mark = mark
+            self.health.reset()
         if sys.platform == "win32" and not self._broken and (self._thread is None or not self._thread.is_alive()):
             self._thread = threading.Thread(target=self._run, name="tela", daemon=True)
             self._thread.start()
@@ -203,8 +285,24 @@ class ScreenWatcher:
             self._events = [e for e in self._events if now - e[1] < 1.5]
             return self._look, list(self._events)
 
-    def feed(self, data: bytes, now: float) -> None:
+    def feed(self, data: bytes, now: float, bar: bytes | None = None) -> None:
         look, events = self.analyzer.feed(data, now)
+        mark = self._mark
+        if look is not None and mark is not None and bar is not None:
+            before = self.health.value
+            value = self.health.feed(hud.fill(bar, mark), now)
+            if value is not None:
+                look = replace(look, health=value, danger=look.danger or (value < 0.3 and not look.dead))
+                if before is not None and value - before < -0.04:
+                    events = events + ["damage"] if "damage" not in events else events
+                elif before is not None and value - before > 0.08:
+                    events = events + ["heal"]
+        state = "lendo" if look is not None else "preta"
+        if state != self._told:  # para o registro dizer se o Windows deixa ver o jogo
+            self._told = state
+            log.info("tela: %s", "lendo o jogo" if look is not None else "só preto (tela cheia exclusiva?)")
+        for e in events:
+            log.info("tela: %s", e)
         with self.lock:
             self._look = look
             self._events += [(e, now) for e in events]
@@ -212,16 +310,27 @@ class ScreenWatcher:
     def _run(self) -> None:
         try:
             gdi = _Gdi()
+            part, size = None, None
         except (OSError, AttributeError) as exc:  # pragma: no cover
             log.warning("não foi possível ler a tela: %s", exc)
             self._broken = True
             return
         try:
             while time.monotonic() - self._wanted < 2.0:
-                self.feed(gdi.grab(), time.monotonic())
+                mark = self._mark
+                wanted = tuple(mark["size"]) if mark else None
+                if wanted != size:
+                    if part is not None:
+                        part.close()
+                    part, size = (_Gdi(*wanted), wanted) if wanted else (None, None)
+                self.feed(gdi.grab(), time.monotonic(), part.grab(mark["rect"]) if part is not None else None)
                 time.sleep(INTERVAL)
         finally:
             gdi.close()
+            if part is not None:
+                part.close()
         with self.lock:
             self._look, self._events = None, []
         self.analyzer.reset()
+        self.health.reset()
+        self._told = ""

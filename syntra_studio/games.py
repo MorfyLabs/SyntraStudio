@@ -650,6 +650,8 @@ class GameState:
     status: tuple[str, ...] = ()      # Dota 2: stunned, silenced, hexed...
     ready: dict[str, bool] = field(default_factory=dict)  # ação -> pronta (Dota/LoL)
     ammo: float | None = None         # CS2: pente, 0..1
+    bangs: int = 0                    # CS2: flashbangs no inventário
+    bang_in_hand: bool = False
     reloading: bool = False
     weapon: str = ""
     headshots: int | None = None
@@ -715,6 +717,9 @@ def parse_gsi(data: dict) -> GameState | None:
     st.kills = _int(state.get("round_kills"))
     st.headshots = _int(state.get("round_killhs"))
     for w in (player.get("weapons") or {}).values():
+        if isinstance(w, dict) and w.get("name") == "weapon_flashbang":
+            st.bangs += _int(w.get("ammo_reserve")) or 1
+            st.bang_in_hand = st.bang_in_hand or w.get("state") == "active"
         if not isinstance(w, dict) or w.get("state") not in ("active", "reloading"):
             continue
         st.weapon = str(w.get("name") or "")
@@ -817,6 +822,8 @@ TEAM_COLORS = {"CT": RGB(0, 110, 255), "T": RGB(255, 140, 0),
 NEUTRAL = RGB(150, 0, 255)  # time desconhecido
 
 BOMB_TIME = 40.0          # segundos do C4 no CS2
+FLASH_FUSE = 1.6          # segundos entre jogar a flashbang e ela estourar (aproximado)
+FLASH_HOLD, FLASH_FADE = 0.5, 0.9
 BOMB_LATENCY = 0.05       # o aviso de "plantada" chega um pouco depois do plant
 # bomba: vermelho o tempo todo; a partir de 10 s alterna com rosa, nos últimos 5 s com amarelo
 BOMB_RED = RGB(255, 0, 0)
@@ -914,7 +921,9 @@ class Scene:
     presses: list = field(default_factory=list)     # efeitos em andamento
     held: dict = field(default_factory=dict)        # ação -> teclas apertadas
     scan: dict = field(default_factory=dict)        # layout do teclado (pontuação)
-    screen: screen_fx.Look | None = None            # cores da tela (jogos sem dados)
+    screen: screen_fx.Look | None = None            # o que a tela mostra (jogos sem dados, e o clarão no CS2)
+    flash: float = 0.0                              # CS2: clarão da flashbang, 0..1
+    screen_colors: bool = True
 
     def result_now(self) -> RGB | None:
         return result_color(*self.result) if self.result is not None else None
@@ -968,7 +977,10 @@ class Scene:
     def apply(self, device, frame: dict[int, list[RGB]]) -> dict[int, list[RGB]]:
         st = self.state
         bg = self.background()
-        blinded = st is not None and st.flashed > 0.3  # cegado: nem as teclas destacadas escapam do branco
+        white = self.flash
+        if st is not None and st.game == "cs2":
+            white = max(white, st.flashed, self.screen.white if self.screen is not None else 0.0)
+        blinded = white > 0.3  # cegado: nem as teclas destacadas escapam do branco
         # CS2 com a bomba plantada, fim de round ou flash: nada passa por cima
         urgent = st is not None and st.game == "cs2" and (st.bomb in ("planted", "exploded") or blinded
                                                          or self.result is not None)
@@ -993,14 +1005,18 @@ class Scene:
                     if st.reloading:
                         leds = game_fx.render_reload(z, leds, self.t)
                     leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
-            elif st is None and self.screen is not None:
+            elif st is None and self.screen is not None and self.screen_colors:
                 leds = game_fx.apply_events(game_fx.render_screen(z, self.screen, self.t, self.theme), game_fx.positions(z),
                                             self.events)
+                leds = game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger, self.t)
                 dim = 0.45
             elif st is None and self.theme is not None:
                 leds = game_fx.render_theme(z, self.theme, self.t)
             else:
                 leds = list(frame.get(zi) or [BLACK] * z.led_count)
+            if st is not None and st.grid is not None and self.screen is not None:  # luz do jogo + vida e dano lidos
+                leds = game_fx.apply_events(game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger,
+                                                                  self.t), game_fx.positions(z), self.events)
             if not urgent:
                 chroma = st is not None and st.grid is not None
                 if z.matrix and self.actions and not chroma:
@@ -1011,6 +1027,8 @@ class Scene:
                         for i in idx:
                             leds[i] = RGB(255, 0, 0)
                 leds = game_actions.paint_presses(z, leds, self.presses)
+            if white > 0:  # o clarão passa por cima de tudo
+                leds = [c.lerp(WHITE, min(1.0, white)) for c in leds]
             if z.matrix and not blinded:
                 if self.keys and (z.keys or z.labels):
                     for i in range(len(leds)):
@@ -1202,6 +1220,7 @@ class GameService:
         self.inputs = game_actions.Inputs(process_name)
         self.tracker = game_actions.Tracker()
         self.screen = screen_fx.ScreenWatcher()
+        self._flash_at = -1e9
         self._screen_smooth = game_fx.ChromaSmoother()
         self.pad_input = None  # devolve os botões apertados nos controles (ligado pela janela)
         self._actions_cache: tuple[tuple, tuple] | None = None
@@ -1234,12 +1253,27 @@ class GameService:
     def screen_on(self, game_id: str) -> bool:
         """Reagir à tela: vale nos jogos que não mandam dados da partida (ligado de fábrica)."""
         info = GAMES_BY_ID.get(game_id)
-        if info is None or info.kind not in ("process", "chroma") or not info.processes:
+        if info is None or info.kind not in ("process", "chroma", "gsi") or not info.processes or game_id == "dota2":
             return False
         return self.actions_config(game_id).get("screen", True)
 
     def set_screen_on(self, game_id: str, on: bool) -> None:
         self.config.setdefault("actions", {}).setdefault(game_id, {})["screen"] = bool(on)
+
+    def health_mark(self, game_id: str) -> dict | None:
+        """Barra de vida que a pessoa marcou na tela desse jogo."""
+        mark = self.actions_config(game_id).get("health")
+        if isinstance(mark, dict) and len(mark.get("rect") or ()) == 4 and len(mark.get("size") or ()) == 2 \
+                and mark.get("mask") and len(mark.get("color") or ()) == 3:
+            return mark
+        return None
+
+    def set_health_mark(self, game_id: str, mark: dict | None) -> None:
+        entry = self.config.setdefault("actions", {}).setdefault(game_id, {})
+        if mark is None:
+            entry.pop("health", None)
+        else:
+            entry["health"] = mark
 
     def set_actions_on(self, game_id: str, on: bool) -> None:
         self.config.setdefault("actions", {}).setdefault(game_id, {})["on"] = bool(on)
@@ -1422,9 +1456,14 @@ class GameService:
                     self._result = ((WIN_GREEN, WIN_LIGHT) if won else (LOSE_RED, LOSE_LIGHT), now)
                 elif st.round_phase and st.round_phase != "over":
                     self._result = None  # o próximo round começou
-                prev = self._state.flashed if self._state is not None else 0.0
-                if st.flashed > 0 and prev == 0:
+                old = self._state if self._state is not None and self._state.game == "cs2" else None
+                prev = old.flashed if old is not None else 0.0
+                if st.flashed > prev + 0.02:  # qualquer cegueira nova: branco total na hora
+                    self._flash_at = now
                     log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
+                elif old is not None and old.bang_in_hand and st.alive and st.bangs < old.bangs \
+                        and st.round_phase == "live":  # a sua: estoura pouco depois de sair da mão
+                    self._flash_at = now + FLASH_FUSE
                 self._last_win = st.win_team
             if st.gear is None and st.rpm is not None and self._state is not None:
                 st.gear = self._state.gear  # passando pelo neutro: segue a marcha anterior
@@ -1542,7 +1581,8 @@ class GameService:
             if st is not None and st.stale(now):
                 self._state = st = None
             planted, res = self._planted_at, self._result
-            events = [(k, now - at, f) for k, at, f in self._events if now - at < game_fx.EVENT_MAX]
+            events = [(k, now - at, f) for k, at, f in self._events if 0 <= now - at < game_fx.EVENT_MAX]
+            flash_age = now - self._flash_at
         if st is not None and st.game != gid:
             st = None
         if st is not None and st.grid is not None:  # Chroma: transição suave entre os quadros do jogo
@@ -1552,13 +1592,19 @@ class GameService:
 
             scan = key_input().scan_codes()
             presses, held = self._read_actions(info, actions, st, now)
-        look = None
-        if st is None and info is not None and self.screen_on(gid) and self._in_front(info):
-            look, seen = self.screen.read(now)
+        flash = 0.0
+        if gid == "cs2" and flash_age >= 0:
+            flash = max(0.0, min(1.0, 1 - (flash_age - FLASH_HOLD) / FLASH_FADE))
+        look, colors = None, gid != "cs2"
+        # a tela vale nos jogos sem dados, junto com a luz do Chroma, e no CS2 só para o clarão
+        if info is not None and self.screen_on(gid) and (st is None or st.grid is not None or gid == "cs2") \
+                and self._in_front(info):
+            look, seen = self.screen.read(now, self.health_mark(gid))
             if look is not None:  # a tela é lida 10x por segundo e desenhada 30x: transição suave
                 row = self._screen_smooth.step([list(look.columns)], now)[0]
                 look = dataclasses.replace(look, columns=tuple(row))
-            events += [(k, now - at, 0.6) for k, at in seen]
+            if colors:
+                events += [(k, now - at, 0.6) for k, at in seen if k != "flash" or st is None]
         kc = self.keys_for(gid)
         try:
             key_color = RGB.from_hex(kc.get("color") or "#ffffff")
@@ -1569,7 +1615,7 @@ class GameService:
                      result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
                      keys=key_set(kc.get("keys")), key_color=key_color,
                      theme=game_fx.THEMES.get(gid), events=events, actions=actions, presses=presses, held=held,
-                     scan=scan, screen=look)
+                     scan=scan, screen=look, screen_colors=colors, flash=flash)
 
     def _in_front(self, info: GameInfo) -> bool:
         return self.inputs.front_process() in {p.lower() for p in info.processes}

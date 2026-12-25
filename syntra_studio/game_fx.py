@@ -164,10 +164,8 @@ def render_live(zone, st, t: float, events, theme: Theme | None) -> list[RGB]:
         elif n >= 8:  # fitas e fans: a vida enche a partir do começo, o resto fica com o time apagado
             for i in range(n):
                 out[i] = hc if pos[i] <= h + 1e-6 else out[i].scaled(0.3)
-        if h < 0.3:  # vida baixa: batimento duplo em vermelho
-            ph = (t * 1.25) % 1
-            k = math.exp(-((ph - 0.05) / 0.06) ** 2) + 0.7 * math.exp(-((ph - 0.27) / 0.06) ** 2)
-            out = [c.lerp(RED, min(0.85, k * (1 - h / 0.3 * 0.5))) for c in out]
+        if h < 0.3:
+            out = heartbeat(out, t, h)
     for s in getattr(st, "status", ()) or ():
         sc = STATUS.get(s)
         if sc is None:
@@ -179,6 +177,27 @@ def render_live(zone, st, t: float, events, theme: Theme | None) -> list[RGB]:
             k = 0.35 + 0.15 * math.sin(t * 4)
             out = [c.lerp(sc, k) for c in out]
     return apply_events(out, pos, events)
+
+
+def heartbeat(out: list[RGB], t: float, h: float) -> list[RGB]:
+    """Vida baixa: batimento duplo em vermelho por cima de tudo."""
+    ph = (t * 1.25) % 1
+    k = math.exp(-((ph - 0.05) / 0.06) ** 2) + 0.7 * math.exp(-((ph - 0.27) / 0.06) ** 2)
+    return [c.lerp(RED, min(0.9, k * (1 - h / 0.3 * 0.5))) for c in out]
+
+
+def render_vitals(zone, out: list[RGB], health: float | None, danger: bool, t: float) -> list[RGB]:
+    """Vida e perigo lidos da tela: barra na fileira F (os números são das ações) ou no anel/fita inteira."""
+    if health is not None:
+        hc, pos, rw = health_color(health), positions(zone), rows(zone)
+        if rw is not None:
+            out = [_bar(hc, pos[i] <= health + 1e-6) if rw[i] == 0 else c for i, c in enumerate(out)]
+        elif zone.led_count >= 8:
+            out = [hc if pos[i] <= health + 1e-6 else c.scaled(0.25) for i, c in enumerate(out)]
+    if danger:
+        out = [c.lerp(RED, 0.45) for c in out]  # o vermelho fica; o batimento vem por cima
+        out = heartbeat(out, t, min(0.29, health) if health is not None else 0.12)
+    return out
 
 
 def apply_events(out: list[RGB], pos: list[float], events) -> list[RGB]:
