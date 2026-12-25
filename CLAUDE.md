@@ -2,7 +2,7 @@
 
 App próprio (Windows) para controlar o RGB dos periféricos do usuário. Comunicação com o usuário em **português (pt-BR)**, direto ao ponto.
 
-## Situação atual (código 0.10.0, já juntado com a 0.9.33 do Gabriel; K619 com luz gravável, ainda não testado no teclado real)
+## Situação atual (código 0.10.1: 0.10.0 juntada com a 0.9.33 do Gabriel, mais o RGB ON GAME por ação; K619 com luz gravável, ainda não testado no teclado real)
 
 - **Todos os dispositivos vêm do OpenRGB 1.1 embutido.** Decisão do usuário em 27/11/2026: os drivers próprios do Razer e da Nollie foram removidos.
 - **OpenRGB 1.1 embutido**: o núcleo do OpenRGB (detecção + ~200 famílias de drivers, sem Qt) é compilado como `prisma_openrgb.dll` (`native/`) e carregado via ctypes (`syntra_studio/devices/openrgb.py`). O usuário **não quer depender do OpenRGB instalado/aberto**: foi uma decisão explícita.
