@@ -188,7 +188,8 @@ def heartbeat(out: list[RGB], t: float, h: float) -> list[RGB]:
 
 def render_vitals(zone, out: list[RGB], health: float | None, danger: bool, t: float) -> list[RGB]:
     """Vida e perigo lidos da tela: barra na fileira F (os números são das ações) ou no anel/fita inteira."""
-    if health is not None:
+    # vida cheia: fans e fitas continuam com as cores do jogo (no teclado a fileira F mostra sempre)
+    if health is not None and (health < 0.97 or zone.matrix):
         hc, pos, rw = health_color(health), positions(zone), rows(zone)
         if rw is not None:
             out = [_bar(hc, pos[i] <= health + 1e-6) if rw[i] == 0 else c for i, c in enumerate(out)]

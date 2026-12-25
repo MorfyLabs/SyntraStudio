@@ -45,6 +45,7 @@ def calibrate(data: bytes, rect, size: tuple[int, int]) -> dict | None:
     mask = [i for i, p in enumerate(pixels) if sum(abs(p[c] - color[c]) for c in range(3)) < MATCH]
     if len(mask) < MIN_PIXELS:
         return None
+    mask = mask[::max(1, -(-len(mask) // 1500))]  # ler 10x por segundo sem pesar
     return {"rect": [round(v, 5) for v in rect], "size": list(size), "color": color, "mask": mask}
 
 
@@ -57,8 +58,8 @@ def fill(data: bytes, mark: dict) -> float | None:
     on = 0
     for i in mask:
         r, g, b = data[i * 3], data[i * 3 + 1], data[i * 3 + 2]
-        # muitos jogos deixam a barra vermelha quando a vida está no fim: isso também é barra
-        if abs(r - r0) + abs(g - g0) + abs(b - b0) < MATCH or (r > 120 and r > 1.8 * g and r > 1.8 * b):
+        # muitos jogos deixam a barra amarela, laranja ou vermelha conforme a vida cai: isso também é barra
+        if abs(r - r0) + abs(g - g0) + abs(b - b0) < MATCH or (r > 140 and r - b > 100 and g < 1.15 * r):
             on += 1
     part = on / len(mask)
     return None if part < 0.03 else min(1.0, part / 0.97)

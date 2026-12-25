@@ -414,3 +414,103 @@ def test_health_marker_card_saves_the_picked_bar():
     card.picker.resize(640, 360)
     card.picker.choose(QRect(20, 320, 200, 10))
     assert svc.health_mark("genshin") is not None and saved
+
+
+def pan(color, edge=None, frames=30, start=1.0, an=None):
+    events, looks = [], []
+    for i in range(frames):
+        look, ev = an.feed(frame(color, edge), start + i / 10)
+        events += ev
+        looks.append(look)
+    return events, looks
+
+
+@pytest.mark.parametrize("scene", [((120, 85, 60), None), ((230, 110, 40), None), ((150, 30, 30), None),
+                                   ((60, 80, 60), (120, 85, 60))])
+def test_brown_sunset_and_red_room_are_not_damage(scene):
+    an = screen_fx.Analyzer()
+    pan((60, 90, 60), frames=10, start=0.0, an=an)
+    events, looks = pan(scene[0], scene[1], an=an)
+    assert "damage" not in events and not any(look.danger for look in looks)
+
+
+def test_blood_vignette_over_a_brown_scene_is_damage():
+    an = screen_fx.Analyzer()
+    pan((120, 85, 60), frames=10, start=0.0, an=an)
+    events, looks = pan((120, 85, 60), (130, 20, 20), an=an)
+    assert "damage" in events and looks[-1].danger
+
+
+def marked_watcher():
+    w, h, full = bar_image(1.0)
+    size = hud.crop_size(RECT, w, h)
+    mark = hud.calibrate(hud.crop(full, w, h, RECT, size), RECT, size)
+    assert len(mark["mask"]) <= 1500
+    watch = screen_fx.ScreenWatcher()
+    watch._mark = mark
+
+    def feed(part, t, color=(40, 200, 60), back=(60, 80, 60)):
+        watch.feed(frame(back), t, hud.crop(bar_image(part, color)[2], w, h, RECT, size))
+        return [k for k, at in watch._events if at == t]
+
+    return watch, feed
+
+
+def test_bar_that_slides_down_gives_damage_and_death_in_the_dark():
+    watch, feed = marked_watcher()
+    for i in range(5):
+        feed(1.0, i / 10)
+    got = [k for i, part in enumerate([0.97, 0.94, 0.9, 0.87, 0.84, 0.8]) for k in feed(part, 1 + i / 10)]
+    assert "damage" in got
+    died = [k for i in range(15) for k in feed(0.8, 2 + i / 10, back=(2, 2, 2))]
+    assert "death" in died
+
+
+def test_character_swap_is_not_damage():
+    watch, feed = marked_watcher()
+    for i in range(5):
+        feed(1.0, i / 10)
+    watch.hold_health(0.5)
+    assert [k for i in range(8) for k in feed(0.4, 0.6 + i / 10)] == []
+
+
+def test_bar_that_turns_yellow_and_red_is_still_read():
+    watch, feed = marked_watcher()
+    for i, (part, color) in enumerate([(1.0, (40, 200, 60)), (0.6, (230, 200, 40)), (0.6, (240, 130, 20)),
+                                       (0.2, (220, 30, 30))]):
+        for j in range(3):
+            feed(part, i + j / 10, color)
+        assert abs(watch._look.health - part) < 0.05
+
+
+def test_cs2_smoke_turns_everything_white(monkeypatch):
+    svc = games.GameService({"enabled": {"cs2": True}, "rgb_on_game": True})
+    monkeypatch.setattr(svc, "current_game", lambda: "cs2")
+    data = cs2_json()
+    data["player"]["state"]["smoked"] = 255
+    svc.push(games.parse_gsi(data))
+    assert all_white(svc)
+
+
+def test_health_on_the_keyboard_is_not_dimmed_by_the_action_keys():
+    watch, feed = marked_watcher()
+    for i in range(3):
+        feed(0.5, i / 10)
+    svc, _ = scene_for("eldenring")
+    svc.screen.read = lambda now=None, m=None: (watch._look, [])
+    kb = Zone("Teclado", 126, matrix=(6, 21), keys=[""] * 126, labels=[""] * 126)
+    out = svc.scene().apply(Dev([kb]), {0: [BLACK] * 126})[0]
+    row = out[0:21]
+    assert max(row[0].r, row[0].g) > 200 and max(row[-1].r, row[-1].g, row[-1].b) < 40
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="só no Windows")
+def test_windows_capture_of_a_part_and_of_the_whole_screen():
+    gdi = screen_fx._Gdi(40, 8)
+    try:
+        data = gdi.grab((0.1, 0.8, 0.2, 0.05))
+    finally:
+        gdi.close()
+    assert len(data) in (0, 40 * 8 * 3)
+    shot = screen_fx.capture_full()
+    assert shot is None or len(shot[2]) == shot[0] * shot[1] * 3

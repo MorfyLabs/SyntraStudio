@@ -45,8 +45,13 @@ class Analyzer:
     def __init__(self, width: int = WIDTH, height: int = HEIGHT) -> None:
         self.w, self.h = width, height
         border = max(2, height // 6)
-        self._edge = [(y * width + x) * 3 for y in range(height) for x in range(width)
+        dots = [(x, y, (y * width + x) * 3) for y in range(height) for x in range(width)]
+        self._sides = [[i for x, y, i in dots if y < border], [i for x, y, i in dots if y >= height - border],
+                       [i for x, y, i in dots if x < border], [i for x, y, i in dots if x >= width - border]]
+        self._edge = [i for x, y, i in dots
                       if x < border or x >= width - border or y < border or y >= height - border]
+        self._centre = [i for x, y, i in dots
+                        if width // 4 <= x < width - width // 4 and height // 4 <= y < height - height // 4]
         self.reset()
 
     def reset(self) -> None:
@@ -71,8 +76,7 @@ class Analyzer:
         if not self.seen:  # tela cheia exclusiva devolve preto: deixa o tema do jogo
             return None, []
         events: list[str] = []
-        red = sum(1 for i in self._edge if data[i] > 45 and data[i] > RED_TINT * data[i + 1]
-                  and data[i] > RED_TINT * data[i + 2]) / len(self._edge)
+        red = self._vignette(data)
         white = self._white(data, now)
         if self.red is None:
             self.red, self.light = red, light
@@ -101,6 +105,18 @@ class Analyzer:
             self.red += (red - self.red) * 0.12
             self.light += (light - self.light) * 0.08
         return Look(self._columns(data), self.dead, self.danger and not self.dead, white), events
+
+    def _vignette(self, data: bytes) -> float:
+        """Quanto as bordas têm de vermelho-sangue a mais que o meio, em pelo menos três lados.
+
+        Marrom, laranja de pôr do sol e sala vermelha não contam: falta o tom ou o formato de moldura."""
+        def part(dots) -> float:
+            return sum(1 for i in dots if data[i] > 45 and data[i] > RED_TINT * max(data[i + 1], data[i + 2])
+                       and data[i + 1] - data[i + 2] < 0.12 * data[i]) / len(dots)
+
+        if sum(1 for side in self._sides if part(side) > 0.05) < 3:
+            return 0.0
+        return max(0.0, part(self._edge) - part(self._centre))
 
     def _white(self, data: bytes, now: float) -> float:
         """Quanto a tela está tomada de branco, só quando isso veio de repente (menu branco não conta)."""
@@ -267,6 +283,8 @@ class ScreenWatcher:
         self._broken = False  # o Windows não deixou ler a tela: não fica tentando
         self._thread: threading.Thread | None = None
         self._mark: dict | None = None
+        self._ref: float | None = None  # vida de antes da queda atual
+        self._hold = self._hit_at = -1e9
         self.health = hud.HealthReader()
         self._told = ""
 
@@ -278,6 +296,7 @@ class ScreenWatcher:
         if mark != self._mark:
             self._mark = mark
             self.health.reset()
+            self._ref = None
         if sys.platform == "win32" and not self._broken and (self._thread is None or not self._thread.is_alive()):
             self._thread = threading.Thread(target=self._run, name="tela", daemon=True)
             self._thread.start()
@@ -285,18 +304,29 @@ class ScreenWatcher:
             self._events = [e for e in self._events if now - e[1] < 1.5]
             return self._look, list(self._events)
 
+    def hold_health(self, now: float) -> None:
+        """Troca de personagem: a barra muda sozinha, então recomeça a comparar daqui a pouco."""
+        self._hold = now + 1.0
+
     def feed(self, data: bytes, now: float, bar: bytes | None = None) -> None:
         look, events = self.analyzer.feed(data, now)
         mark = self._mark
         if look is not None and mark is not None and bar is not None:
-            before = self.health.value
             value = self.health.feed(hud.fill(bar, mark), now)
             if value is not None:
                 look = replace(look, health=value, danger=look.danger or (value < 0.3 and not look.dead))
-                if before is not None and value - before < -0.04:
-                    events = events + ["damage"] if "damage" not in events else events
-                elif before is not None and value - before > 0.08:
-                    events = events + ["heal"]
+                if self._ref is None or now < self._hold:
+                    self._ref = value
+                elif value < self._ref - 0.03:  # compara com antes da queda: barra que desce devagar conta
+                    self._ref = value
+                    self.analyzer.hurt_at = now  # vale para saber que o escuro depois é morte
+                    if now - self._hit_at > 0.4 and "damage" not in events:
+                        self._hit_at = now
+                        events = events + ["damage"]
+                elif value > self._ref:
+                    if value - self._ref > 0.08:
+                        events = events + ["heal"]
+                    self._ref = value
         state = "lendo" if look is not None else "preta"
         if state != self._told:  # para o registro dizer se o Windows deixa ver o jogo
             self._told = state

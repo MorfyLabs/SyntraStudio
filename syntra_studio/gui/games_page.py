@@ -43,17 +43,18 @@ BADGES = (("ambiente", "Ambiente", "pulse"), ("acao", "Ação", "swords"), ("vid
           ("perigo", "Perigo", "alert"))
 
 
-def game_badges(info) -> set[str]:
+def game_badges(info, marked: bool = False) -> set[str]:
     """O que a luz de fato acompanha em cada jogo (ver ``games.py`` e ``game_fx.py``)."""
     if info.kind in ("gsi", "riot"):
         return {"ambiente", "acao", "vida", "perigo"}
     if info.id == "overwatch":
-        return {"ambiente", "acao", "vida"}
+        return {"ambiente", "acao", "vida", "perigo"}
     if info.id in ("forza5", "rocketleague"):
         return {"ambiente", "acao", "perigo"}
     if info.id in ("chroma", "eafc"):
         return {"ambiente", "acao"}
-    return {"ambiente", "acao", "vida", "perigo"}  # lidos da tela (a vida, depois de marcar a barra)
+    # lidos da tela; a vida só depois que a pessoa marca a barra
+    return {"ambiente", "acao", "perigo", "vida"} if marked else {"ambiente", "acao", "perigo"}
 
 
 def is_on(win: "MainWindow", info) -> bool:
@@ -967,7 +968,7 @@ class GameHero(QWidget):
         else:
             self.pill.set("Não instalado", p.muted)
         self.note.setText(info.note)
-        active = game_badges(info)
+        active = game_badges(info, self.win.games.health_mark(info.id) is not None)
         for key, b in self.badges.items():
             b.set_on(key in active)
         if self.sync.isChecked() != on:

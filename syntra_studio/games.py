@@ -980,6 +980,8 @@ class Scene:
         white = self.flash
         if st is not None and st.game == "cs2":
             white = max(white, st.flashed, self.screen.white if self.screen is not None else 0.0)
+            if st.bomb != "planted":  # dentro da smoke fica branco (com a bomba plantada o bipe continua aparecendo)
+                white = max(white, min(1.0, st.smoked * 1.4))
         blinded = white > 0.3  # cegado: nem as teclas destacadas escapam do branco
         # CS2 com a bomba plantada, fim de round ou flash: nada passa por cima
         urgent = st is not None and st.game == "cs2" and (st.bomb in ("planted", "exploded") or blinded
@@ -1006,17 +1008,12 @@ class Scene:
                         leds = game_fx.render_reload(z, leds, self.t)
                     leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
             elif st is None and self.screen is not None and self.screen_colors:
-                leds = game_fx.apply_events(game_fx.render_screen(z, self.screen, self.t, self.theme), game_fx.positions(z),
-                                            self.events)
-                leds = game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger, self.t)
+                leds = game_fx.render_screen(z, self.screen, self.t, self.theme)
                 dim = 0.45
             elif st is None and self.theme is not None:
                 leds = game_fx.render_theme(z, self.theme, self.t)
             else:
                 leds = list(frame.get(zi) or [BLACK] * z.led_count)
-            if st is not None and st.grid is not None and self.screen is not None:  # luz do jogo + vida e dano lidos
-                leds = game_fx.apply_events(game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger,
-                                                                  self.t), game_fx.positions(z), self.events)
             if not urgent:
                 chroma = st is not None and st.grid is not None
                 if z.matrix and self.actions and not chroma:
@@ -1027,6 +1024,10 @@ class Scene:
                         for i in idx:
                             leds[i] = RGB(255, 0, 0)
                 leds = game_actions.paint_presses(z, leds, self.presses)
+                # vida, perigo e dano lidos da tela entram depois das teclas, para não saírem apagados
+                if self.screen is not None and self.screen_colors and (st is None or st.grid is not None):
+                    leds = game_fx.render_vitals(z, leds, self.screen.health, self.screen.danger, self.t)
+                    leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
             if white > 0:  # o clarão passa por cima de tudo
                 leds = [c.lerp(WHITE, min(1.0, white)) for c in leds]
             if z.matrix and not blinded:
@@ -1462,7 +1463,7 @@ class GameService:
                     self._flash_at = now
                     log.info("cs2: flashbang (%.0f%%)", st.flashed * 100)
                 elif old is not None and old.bang_in_hand and st.alive and st.bangs < old.bangs \
-                        and st.round_phase == "live":  # a sua: estoura pouco depois de sair da mão
+                        and st.round_phase != "freezetime":  # a sua: estoura pouco depois de sair da mão
                     self._flash_at = now + FLASH_FUSE
                 self._last_win = st.win_team
             if st.gear is None and st.rpm is not None and self._state is not None:
@@ -1592,6 +1593,8 @@ class GameService:
 
             scan = key_input().scan_codes()
             presses, held = self._read_actions(info, actions, st, now)
+            if gid == "genshin" and any(p.action.kind == "swap" for p in presses):
+                self.screen.hold_health(now)
         flash = 0.0
         if gid == "cs2" and flash_age >= 0:
             flash = max(0.0, min(1.0, 1 - (flash_age - FLASH_HOLD) / FLASH_FADE))
