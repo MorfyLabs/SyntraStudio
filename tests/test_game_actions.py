@@ -6,7 +6,7 @@ import struct
 import pytest
 
 from syntra_studio import game_actions as ga
-from syntra_studio import game_fx, games
+from syntra_studio import game_fx, games, screen_fx
 from syntra_studio.color import BLACK, RGB
 from syntra_studio.devices import ucal
 from syntra_studio.devices.base import Zone
@@ -192,3 +192,44 @@ def test_chroma_custom_key_and_created_effect():
     assert svc._state is None
     svc.chroma_apply([eid])
     assert svc._state.grid[0][0] == RGB(0, 255, 0)
+
+
+def frame(color, edge=None):
+    w, h = screen_fx.WIDTH, screen_fx.HEIGHT
+    out = bytearray()
+    for y in range(h):
+        for x in range(w):
+            out += bytes(edge if edge and (x < 6 or x >= w - 6 or y < 6 or y >= h - 6) else color)
+    return bytes(out)
+
+
+def test_screen_damage_death_and_respawn():
+    an = screen_fx.Analyzer()
+    assert an.feed(frame((0, 0, 0)), 0.0) == (None, [])  # tela cheia exclusiva: fica o tema
+    for i in range(10):
+        look, ev = an.feed(frame((40, 90, 60)), 1 + i / 10)
+        assert ev == []
+    assert look.columns[0].g > look.columns[0].r and len(look.columns) == screen_fx.COLUMNS
+    assert an.feed(frame((40, 90, 60), edge=(160, 20, 20)), 2.1)[1] == ["damage"]
+    events = [e for i in range(10) for e in an.feed(frame((2, 2, 2)), 2.3 + i / 10)[1]]
+    assert events == ["death"] and an.dead
+    assert an.feed(frame((40, 90, 60)), 4.0)[1] == ["respawn"]
+
+
+def test_screen_darkness_without_damage_is_not_death():
+    an = screen_fx.Analyzer()
+    an.feed(frame((80, 80, 80)), 0.0)
+    assert [e for i in range(20) for e in an.feed(frame((0, 0, 0)), 1 + i / 10)[1]] == []
+
+
+def test_screen_paints_every_device_only_in_games_without_data():
+    svc, _ = scene_for("tlou1")
+    an = screen_fx.Analyzer()
+    look, _ = an.feed(frame((200, 40, 10)), 0.0)
+    svc.screen.read = lambda now=None: (look, [("death", now)])
+    strip = Zone("Fita", 24)
+    out = svc.scene().apply(Dev([strip]), {0: [BLACK] * 24})[0]
+    assert all(c.r > c.g and c.r > c.b for c in out)
+    assert not games.GameService({}).screen_on("cs2") and games.GameService({}).screen_on("eldenring")
+    svc.set_screen_on("tlou1", False)
+    assert svc.scene().screen is None

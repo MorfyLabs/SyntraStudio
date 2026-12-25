@@ -119,7 +119,7 @@ STATUS = {"stunned": RGB(255, 230, 60), "silenced": RGB(160, 0, 255), "hexed": R
           "magicimmune": RGB(255, 190, 0), "disarmed": RGB(255, 90, 0), "smoked": RGB(120, 120, 255)}
 EVENT_LIFE = {"damage": 0.6, "heal": 0.8, "kill": 1.0, "level": 1.0, "death": 1.2, "respawn": 0.9,
               "headshot": 1.0, "multikill": 1.5, "ult_ready": 1.3, "shot": 0.12, "gear": 0.25, "demo": 1.2,
-              "save": 1.0, "ace": 1.5, "baron": 1.5, "countdown": 0.9, "win": 1.5, "lose": 1.5,
+              "save": 1.0, "ace": 1.5, "baron": 1.5, "countdown": 0.9, "flash": 0.7, "win": 1.5, "lose": 1.5,
               "dragon": 1.5, "goal_blue": 1.5, "goal_orange": 1.5}
 EVENT_MAX = max(EVENT_LIFE.values())
 # eventos que são uma onda de uma cor atravessando tudo (várias voltas)
@@ -213,7 +213,7 @@ def apply_events(out: list[RGB], pos: list[float], events) -> list[RGB]:
             out = [c.lerp(WHITE, 0.35 * fade) for c in out]
         elif kind == "gear":  # troca de marcha
             out = [c.lerp(WHITE, 0.6 * fade) for c in out]
-        elif kind == "countdown":
+        elif kind in ("countdown", "flash"):
             out = [c.lerp(WHITE, 0.8 * math.exp(-age / 0.2)) for c in out]
         elif kind in WAVES:
             col, turns = WAVES[kind]
@@ -308,6 +308,21 @@ def render_reload(zone, out: list[RGB], t: float) -> list[RGB]:
     pos = positions(zone)
     front = (t * 1.6) % 1.3 - 0.15
     return [c.lerp(RGB(255, 190, 0), 0.9 * math.exp(-((pos[i] - front) / 0.16) ** 2)) for i, c in enumerate(out)]
+
+
+def render_screen(zone, look, t: float) -> list[RGB]:
+    """Cores da tela espalhadas pelo aparelho (esquerda -> direita); morto, vermelho escuro respirando."""
+    if look.dead:
+        k = 0.25 + 0.2 * (0.5 + 0.5 * math.sin(t * 2.2))
+        return [RGB(150, 0, 10).scaled(k)] * zone.led_count
+    cols = look.columns
+    last = len(cols) - 1
+    out = []
+    for p in positions(zone):
+        x = max(0.0, min(1.0, p)) * last
+        i = min(int(x), last - 1)
+        out.append(cols[i].lerp(cols[i + 1], x - i))
+    return out
 
 
 class ChromaSmoother:

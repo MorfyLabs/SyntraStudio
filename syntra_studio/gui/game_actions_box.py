@@ -46,6 +46,22 @@ class GameActionsBox(Section):
             note += " O jogo não informa a recarga: o efeito sai quando você aperta."
         root.addWidget(label(note, "muted", wrap=True))
 
+        self.screen_switch = None
+        if info.kind in ("process", "chroma") and info.processes:
+            row = QHBoxLayout()
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            col.addWidget(label("Reagir à tela em todo o RGB", "field"))
+            col.addWidget(label("Cores do jogo na placa, fans, memória e periféricos, e efeito de dano, explosão e "
+                                "morte. É um palpite pela imagem: pode errar em cena muito vermelha ou escura.",
+                                "muted", wrap=True))
+            row.addLayout(col, 1)
+            self.screen_switch = ToggleSwitch("", win.games.screen_on(info.id))
+            self.screen_switch.setAccessibleName("Reagir à tela")
+            self.screen_switch.toggled.connect(self._screen_toggled)
+            row.addWidget(self.screen_switch)
+            root.addLayout(row)
+
         self.rows = QWidget()  # fechado de fábrica: o cartão fica baixo
         self.rows.setObjectName("clear")
         grid = QGridLayout(self.rows)
@@ -101,6 +117,10 @@ class GameActionsBox(Section):
 
     def _toggled(self, on: bool) -> None:
         self.win.games.set_actions_on(self.info.id, on)
+        self._save()
+
+    def _screen_toggled(self, on: bool) -> None:
+        self.win.games.set_screen_on(self.info.id, on)
         self._save()
 
     def _color(self, action_id: str, color: str) -> None:

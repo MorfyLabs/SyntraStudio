@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import game_actions, game_fx
+from . import game_actions, game_fx, screen_fx
 from .color import BLACK, RGB
 
 log = logging.getLogger(__name__)
@@ -893,6 +893,7 @@ class Scene:
     presses: list = field(default_factory=list)     # efeitos em andamento
     held: dict = field(default_factory=dict)        # ação -> teclas apertadas
     scan: dict = field(default_factory=dict)        # layout do teclado (pontuação)
+    screen: screen_fx.Look | None = None            # cores da tela (jogos sem dados)
 
     def result_now(self) -> RGB | None:
         return result_color(*self.result) if self.result is not None else None
@@ -971,6 +972,10 @@ class Scene:
                     if st.reloading:
                         leds = game_fx.render_reload(z, leds, self.t)
                     leds = game_fx.apply_events(leds, game_fx.positions(z), self.events)
+            elif st is None and self.screen is not None:
+                leds = game_fx.apply_events(game_fx.render_screen(z, self.screen, self.t), game_fx.positions(z),
+                                            self.events)
+                dim = 0.45
             elif st is None and self.theme is not None:
                 leds = game_fx.render_theme(z, self.theme, self.t)
             else:
@@ -1175,6 +1180,7 @@ class GameService:
         self._smooth = game_fx.ChromaSmoother()
         self.inputs = game_actions.Inputs()
         self.tracker = game_actions.Tracker()
+        self.screen = screen_fx.ScreenWatcher()
         self.pad_input = None  # devolve os botões apertados nos controles (ligado pela janela)
         self._actions_cache: tuple[tuple, tuple] | None = None
         self._riot_last: int | None = None
@@ -1202,6 +1208,16 @@ class GameService:
 
     def actions_on(self, game_id: str) -> bool:
         return self.actions_config(game_id).get("on", True)
+
+    def screen_on(self, game_id: str) -> bool:
+        """Reagir à tela: vale nos jogos que não mandam dados da partida (ligado de fábrica)."""
+        info = GAMES_BY_ID.get(game_id)
+        if info is None or info.kind not in ("process", "chroma") or not info.processes:
+            return False
+        return self.actions_config(game_id).get("screen", True)
+
+    def set_screen_on(self, game_id: str, on: bool) -> None:
+        self.config.setdefault("actions", {}).setdefault(game_id, {})["screen"] = bool(on)
 
     def set_actions_on(self, game_id: str, on: bool) -> None:
         self.config.setdefault("actions", {}).setdefault(game_id, {})["on"] = bool(on)
@@ -1510,6 +1526,10 @@ class GameService:
 
             scan = key_input().scan_codes()
             presses, held = self._read_actions(info, actions, st, now)
+        look = None
+        if st is None and info is not None and self.screen_on(gid) and self._in_front(info):
+            look, seen = self.screen.read(now)
+            events += [(k, now - at, 0.6) for k, at in seen]
         kc = self.keys_for(gid)
         try:
             key_color = RGB.from_hex(kc.get("color") or "#ffffff")
@@ -1520,12 +1540,14 @@ class GameService:
                      result=(res[0], now - res[1]) if (res is not None and st is not None) else None,
                      keys=key_set(kc.get("keys")), key_color=key_color,
                      theme=game_fx.THEMES.get(gid), events=events, actions=actions, presses=presses, held=held,
-                     scan=scan)
+                     scan=scan, screen=look)
+
+    def _in_front(self, info: GameInfo) -> bool:
+        return self.inputs.front_process() in {p.lower() for p in info.processes}
 
     def _read_actions(self, info: GameInfo, actions, st: GameState | None, now: float):
         """O que a pessoa está apertando, só com a janela do jogo na frente."""
-        front = self.inputs.front_process()
-        if front not in {p.lower() for p in info.processes}:
+        if not self._in_front(info):
             self.tracker.reset()
             return [], {}
         vks = self.inputs.down([game_actions.KEYS[k][1] for a in actions for k in a.keys])
