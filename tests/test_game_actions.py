@@ -1,0 +1,194 @@
+"""Ações de cada jogo no RGB ON GAME: teclas, efeitos, dados de Dota/LoL/CS2/Forza/Rocket League."""
+
+import json
+import struct
+
+import pytest
+
+from syntra_studio import game_actions as ga
+from syntra_studio import game_fx, games
+from syntra_studio.color import BLACK, RGB
+from syntra_studio.devices import ucal
+from syntra_studio.devices.base import Zone
+
+
+class Dev:
+    def __init__(self, zones):
+        self.zones = zones
+
+
+def keyboard():
+    names = ["Escape", "Q", "W", "E", "R", "A", "S", "D", "1", "4", "Space", "Left Shift", "F"]
+    return Zone("Teclado", len(names), matrix=(1, len(names)), labels=names, keys=names)
+
+
+def test_every_game_has_its_own_actions_with_known_keys():
+    ids = [g.id for g in games.GAMES if g.id != "chroma"]
+    assert set(ids) == set(ga.ACTIONS)
+    for gid in ids:
+        acts = ga.ACTIONS[gid]
+        assert len(acts) >= 5 and len({a.id for a in acts}) == len(acts)
+        for a in acts:
+            assert a.keys and set(a.keys) <= set(ga.KEYS), (gid, a.id)
+            assert a.kind in ga.KINDS and set(a.pad) <= set(ga.PAD_LABELS), (gid, a.id)
+    assert len({ga.ACTIONS[g] for g in ids}) == len(ids)  # nenhum jogo é cópia de outro
+
+
+def test_person_can_change_key_and_color():
+    acts = {a.id: a for a in ga.game_actions("genshin", {"map": {"ult": ["g", "nada"]}, "colors": {"ult": "#00ff00"}})}
+    assert acts["ult"].keys == ("g",) and acts["ult"].color == RGB(0, 255, 0)
+    assert acts["skill"].keys == ("e",)
+
+
+def test_press_starts_once_holds_and_expires():
+    acts = ga.game_actions("overwatch")
+    q = ga.KEYS["q"][1]
+    t = ga.Tracker()
+    presses, held = t.update(acts, {q}, set(), 10.0)
+    assert [p.action.id for p in presses] == ["ult"] and held["ult"] == {"q"}
+    presses, _ = t.update(acts, {q}, set(), 10.5)  # segurando não dispara de novo
+    assert [round(p.age, 1) for p in presses] == [0.5]
+    assert t.update(acts, set(), set(), 12.0) == ([], {})
+
+
+def test_controller_button_fires_the_action():
+    t = ga.Tracker()
+    presses, _ = t.update(ga.game_actions("genshin"), set(), {"north"}, 1.0)
+    assert [p.action.id for p in presses] == ["ult"]
+
+
+def test_every_effect_changes_a_strip():
+    strip = Zone("Fita", 30)
+    base = [RGB(20, 20, 20)] * 30
+    for acts in ga.ACTIONS.values():
+        for a in acts:
+            if ga.KINDS[a.kind]:
+                assert any(ga.paint_presses(strip, base, [ga.Press(a, ga.KINDS[a.kind] * f)]) != base
+                           for f in (0.05, 0.3, 0.6)), a
+
+
+def scene_for(gid, keys=(), front=None, state=None, config=None, monkeypatch=None):
+    svc = games.GameService({"enabled": {gid: True}, "rgb_on_game": True, **(config or {})})
+    svc._snap.running = {gid}
+    info = games.GAMES_BY_ID[gid]
+    svc.inputs.front_process = lambda: front if front is not None else info.processes[0].lower()
+    svc.inputs.down = lambda vks: {ga.KEYS[k][1] for k in keys}
+    if state is not None:
+        svc.push(state)
+    return svc, svc.scene()
+
+
+def test_ult_lights_every_device_and_only_with_the_game_in_front():
+    strip = Zone("Fita", 20)
+    frame = {0: [BLACK] * 20}
+    _, calm = scene_for("genshin")
+    calm.t = 1.0
+    _, hit = scene_for("genshin", keys=("q",))
+    hit.t = 1.0
+    assert hit.apply(Dev([strip]), frame) != calm.apply(Dev([strip]), frame)
+    _, away = scene_for("genshin", keys=("q",), front="discord.exe")
+    assert away.presses == [] and away.held == {}
+
+
+def test_keyboard_shows_each_action_in_its_color_and_can_be_turned_off():
+    z = keyboard()
+    _, sc = scene_for("genshin")
+    out = sc.apply(Dev([z]), {0: [BLACK] * z.led_count})[0]
+    assert out[z.keys.index("E")].g > 100 and out[z.keys.index("E")].r < 40       # habilidade: ciano
+    assert out[z.keys.index("Q")].r > out[z.keys.index("Q")].b                    # ultimate: dourado
+    _, off = scene_for("genshin", config={"actions": {"genshin": {"on": False}}})
+    assert off.actions == () and off.apply(Dev([z]), {0: [BLACK] * z.led_count})[0][z.keys.index("E")] != out[3]
+
+
+def test_works_on_the_ucal_keyboard():
+    zone = ucal.layout_zone()
+    leds = ga.key_leds(zone, ga.game_actions("genshin"), {})
+    assert leds["ult"]["q"] and leds["sprint"]["lshift"] and len(leds["move"]) == 4
+
+
+def gsi_cs2(**extra):
+    data = {"provider": {"name": "Counter-Strike: Global Offensive", "steamid": "1"},
+            "player": {"steamid": "1", "team": "CT", "state": {"health": 100, "round_kills": 0, "round_killhs": 0},
+                       "weapons": {"weapon_0": {"name": "weapon_ak47", "state": "active", "ammo_clip": 30,
+                                                "ammo_clip_max": 30}}},
+            "round": {"phase": "live"}}
+    for key, value in extra.items():
+        data["player"][key] = {**data["player"].get(key, {}), **value} if isinstance(value, dict) else value
+    return games.parse_gsi(data)
+
+
+def test_cs2_shots_kills_headshots_and_reload():
+    a = gsi_cs2()
+    b = gsi_cs2(state={"round_kills": 1, "round_killhs": 1},
+                weapons={"weapon_0": {"name": "weapon_ak47", "state": "reloading", "ammo_clip": 5, "ammo_clip_max": 30}})
+    assert b.reloading and b.ammo == pytest.approx(1 / 6)
+    assert {e[0] for e in game_fx.events_between(a, b, 1.0)} >= {"shot", "kill", "headshot"}
+
+
+def test_cs2_spectating_after_death_does_not_copy_the_other_player():
+    st = gsi_cs2(steamid="2", state={"health": 80, "flashed": 255, "round_kills": 3})
+    assert not st.alive and st.flashed == 0 and st.kills is None
+
+
+def test_dota_ready_abilities_and_cfg():
+    ab = {"ability0": {"name": "a", "level": 1, "can_cast": True, "cooldown": 0},
+          "ability1": {"name": "b", "level": 1, "can_cast": True, "cooldown": 5},
+          "ability2": {"name": "p", "passive": True},
+          "ability3": {"name": "r", "level": 1, "can_cast": True, "cooldown": 0, "ultimate": True}}
+    assert games.dota_ready(ab) == {"q": True, "w": False, "ult": True}
+    assert '"abilities"' in games.gsi_cfg_text("dota2") and '"abilities"' not in games.gsi_cfg_text("cs2")
+
+
+def test_lol_events_do_not_replay_old_ones():
+    data = {"activePlayer": {"riotId": "Eu#BR1"},
+            "events": {"Events": [{"EventID": 0, "EventName": "GameStart"}]}}
+    lights, last = games.riot_events(data, None, "ORDER")
+    assert lights == [] and last == 0
+    data["events"]["Events"] += [{"EventID": 1, "EventName": "DragonKill"},
+                                 {"EventID": 2, "EventName": "Multikill", "KillerName": "Eu"},
+                                 {"EventID": 3, "EventName": "Multikill", "KillerName": "Outro"}]
+    assert games.riot_events(data, last, "ORDER") == (["dragon", "multikill"], 3)
+
+
+def test_forza_packet_drives_the_tachometer():
+    packet = bytearray(324)
+    struct.pack_into("<i", packet, 0, 1)
+    struct.pack_into("<fff", packet, 8, 8000.0, 1000.0, 7900.0)
+    struct.pack_into("<f", packet, 256, 50.0)
+    packet[316], packet[319] = 255, 3
+    st = games.parse_forza(bytes(packet))
+    assert st.rpm > 0.95 and st.gear == 3 and st.speed == pytest.approx(180) and st.brake == 1
+    assert games.parse_forza(bytes(324)) is None and games.parse_forza(b"123") is None
+    assert len(game_fx.render_drive(Zone("Fita", 12), st, 0.0)) == 12
+
+
+def test_rocket_league_stream_split_in_pieces_and_goal():
+    reader = games.RocketLeague("Eu")
+    state = {"Event": "UpdateState", "Data": json.dumps({"Players": [
+        {"Name": "Eu", "TeamNum": 1, "Boost": 50}, {"Name": "Amigo", "TeamNum": 1, "Boost": 90}]})}
+    goal = {"Event": "GoalScored", "Data": {"Scorer": {"TeamNum": 0}}}
+    raw = json.dumps(state) + json.dumps(goal)
+    msgs = reader.feed(raw[:20]) + reader.feed(raw[20:])
+    lights = [x for e, d in msgs for x in reader.handle(e, d)]
+    assert (reader.team, reader.boost, lights) == ("orange", 0.5, ["goal_blue"])
+
+
+def test_rocket_league_ini_keeps_the_rest():
+    old = "[Other]\nA=1\n\n[TAGame.MatchStatsExporter_TA]\nPort=1\nPacketSendRate=0\n[Fim]\nB=2\n"
+    new = games.rl_ini_text(old)
+    assert "A=1" in new and "B=2" in new and "PacketSendRate=10" in new and "PacketSendRate=0" not in new
+    assert new.count("Port=49123") == 1 and games.rl_ini_text(new) == new
+    assert games.rl_ini_text("") == "[TAGame.MatchStatsExporter_TA]\nPort=49123\nPacketSendRate=10\n"
+
+
+def test_chroma_custom_key_and_created_effect():
+    base = [[0x0000FF] * 22 for _ in range(6)]
+    keys = [[0] * 22 for _ in range(6)]
+    keys[1][2] = 0x01000000 | 0x00FF00
+    grid = games.chroma_frame("keyboard", {"effect": "CHROMA_CUSTOM_KEY", "param": {"color": base, "key": keys}})
+    assert grid[0][0] == RGB(255, 0, 0) and grid[1][2] == RGB(0, 255, 0)
+    svc = games.GameService({"enabled": {"chroma": True}})
+    eid = svc.chroma_create("keyboard", {"effect": "CHROMA_STATIC", "param": {"color": 0x00FF00}})
+    assert svc._state is None
+    svc.chroma_apply([eid])
+    assert svc._state.grid[0][0] == RGB(0, 255, 0)
